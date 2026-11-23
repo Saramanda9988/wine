@@ -12,5 +12,3 @@ SOURCES = \
 	opengl.c \
 	window.c \
 	wine.svg
-
-EXTRA_TARGETS = wine-debug.apk

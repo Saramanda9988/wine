@@ -75,14 +75,6 @@ static void android_drawable_destroy( struct opengl_drawable *base )
     release_ioctl_window( gl->window );
 }
 
-void update_gl_drawable( HWND hwnd )
-{
-    /* clear any cached opengl drawable */
-    set_window_opengl_drawable( hwnd, NULL, TRUE );
-    set_window_opengl_drawable( hwnd, NULL, FALSE );
-    NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE );
-}
-
 static BOOL android_surface_create( HWND hwnd, int format, struct opengl_drawable **drawable )
 {
     struct gl_drawable *gl;
