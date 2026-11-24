@@ -672,6 +672,7 @@ OSS4_LIBS
 OSS4_CFLAGS
 ALSA_CFLAGS
 ALSA_LIBS
+AAUDIO_LIBS
 GSTREAMER_LIBS
 GSTREAMER_CFLAGS
 FFMPEG_LIBS
@@ -924,6 +925,7 @@ enable_maintainer_mode
 enable_sast
 enable_silent_rules
 enable_werror
+with_aaudio
 with_alsa
 with_capi
 with_coreaudio
@@ -1535,6 +1537,7 @@ enable_windows_ui
 enable_windows_web
 enable_windowscodecs
 enable_windowscodecsext
+enable_wineaaudio_drv
 enable_winealsa_drv
 enable_wineandroid_drv
 enable_winebth_sys
@@ -2551,6 +2554,7 @@ Optional Features:
 Optional Packages:
   --with-PACKAGE[=ARG]    use PACKAGE [ARG=yes]
   --without-PACKAGE       do not use PACKAGE (same as --with-PACKAGE=no)
+  --without-aaudio        do not use Android AAudio sound support
   --without-alsa          do not use the Alsa sound support
   --without-capi          do not use CAPI (ISDN support)
   --without-coreaudio     do not use the CoreAudio sound support
@@ -4309,6 +4313,13 @@ then :
   enableval=$enable_werror;
 fi
 
+
+
+# Check whether --with-aaudio was given.
+if test ${with_aaudio+y}
+then :
+  withval=$with_aaudio;
+fi
 
 
 # Check whether --with-alsa was given.
@@ -18465,6 +18476,84 @@ esac
 enable_winegstreamer=${enable_winegstreamer:-no}
 fi
 
+AAUDIO_LIBS=""
+
+case $host_os in
+  linux-android*)
+    if test "x$with_aaudio" != xno
+    then
+        ac_fn_c_check_header_compile "$LINENO" "aaudio/AAudio.h" "ac_cv_header_aaudio_AAudio_h" "$ac_includes_default"
+if test "x$ac_cv_header_aaudio_AAudio_h" = xyes
+then :
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for AAudio_createStreamBuilder in -laaudio" >&5
+printf %s "checking for AAudio_createStreamBuilder in -laaudio... " >&6; }
+if test ${ac_cv_lib_aaudio_AAudio_createStreamBuilder+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) ac_check_lib_save_LIBS=$LIBS
+LIBS="-laaudio  $LIBS"
+cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+/* Override any GCC internal prototype to avoid an error.
+   Use char because int might match the return type of a GCC
+   builtin and then its argument prototype would still apply.
+   The 'extern "C"' is for builds by C++ compilers;
+   although this is not generally supported in C code supporting it here
+   has little cost and some practical benefit (sr 110532).  */
+#ifdef __cplusplus
+extern "C"
+#endif
+char AAudio_createStreamBuilder (void);
+int
+main (void)
+{
+return AAudio_createStreamBuilder ();
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+  ac_cv_lib_aaudio_AAudio_createStreamBuilder=yes
+else case e in #(
+  e) ac_cv_lib_aaudio_AAudio_createStreamBuilder=no ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+LIBS=$ac_check_lib_save_LIBS ;;
+esac
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_aaudio_AAudio_createStreamBuilder" >&5
+printf "%s\n" "$ac_cv_lib_aaudio_AAudio_createStreamBuilder" >&6; }
+if test "x$ac_cv_lib_aaudio_AAudio_createStreamBuilder" = xyes
+then :
+  AAUDIO_LIBS="-laaudio"
+fi
+
+fi
+
+    fi
+    if test -z "$AAUDIO_LIBS"
+then :
+  case "x$with_aaudio" in
+  x)   as_fn_append wine_notices "|Android AAudio development files not found, AAudio won't be supported." ;;
+  xno) ;;
+  *)   as_fn_error $? "Android AAudio development files not found, AAudio won't be supported.
+This is an error since --with-aaudio was requested." "$LINENO" 5 ;;
+esac
+enable_wineaaudio_drv=${enable_wineaaudio_drv:-no}
+fi ;;
+  *)
+    if test "x$with_aaudio" = xyes
+    then
+        as_fn_error $? "AAudio requires an Android host." "$LINENO" 5
+    fi
+    enable_wineaaudio_drv=no ;;
+esac
+
 ALSA_LIBS=""
 
 if test "x$with_alsa" != "xno"
@@ -19849,8 +19938,8 @@ enable_netapi=${enable_netapi:-no}
 fi
 
 
-if test "x$enable_winealsa_drv$enable_winecoreaudio_drv$enable_winepulse_drv$enable_wineoss_drv$enable_wineandroid_drv" = xnonononono -a \
-        "x$with_alsa$with_coreaudio$with_oss$with_pulse" != xnononono
+if test "x$enable_winealsa_drv$enable_winecoreaudio_drv$enable_winepulse_drv$enable_wineoss_drv$enable_wineaaudio_drv" = xnonononono -a \
+        "x$with_alsa$with_coreaudio$with_oss$with_pulse${with_aaudio:-$enable_wineaaudio_drv}" != xnonononono
 then
     as_fn_append wine_warnings "|No sound system was found. Windows applications will be silent."
 fi
@@ -23211,6 +23300,7 @@ wine_fn_config_makefile dlls/windowscodecs enable_windowscodecs
 wine_fn_config_makefile dlls/windowscodecs/tests enable_tests
 wine_fn_config_makefile dlls/windowscodecsext enable_windowscodecsext
 wine_fn_config_makefile dlls/windowscodecsext/tests enable_tests
+wine_fn_config_makefile dlls/wineaaudio.drv enable_wineaaudio_drv
 wine_fn_config_makefile dlls/winealsa.drv enable_winealsa_drv
 wine_fn_config_makefile dlls/wineandroid.drv enable_wineandroid_drv
 wine_fn_config_makefile dlls/winebth.sys enable_winebth_sys
@@ -24549,6 +24639,7 @@ FFMPEG_CFLAGS = $FFMPEG_CFLAGS
 FFMPEG_LIBS = $FFMPEG_LIBS
 GSTREAMER_CFLAGS = $GSTREAMER_CFLAGS
 GSTREAMER_LIBS = $GSTREAMER_LIBS
+AAUDIO_LIBS = $AAUDIO_LIBS
 ALSA_LIBS = $ALSA_LIBS
 ALSA_CFLAGS = $ALSA_CFLAGS
 OSS4_CFLAGS = $OSS4_CFLAGS

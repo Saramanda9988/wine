@@ -1,0 +1,1297 @@
+/* Android AAudio render driver. WoW64 marshaling follows winepulse.drv.
+ *
+ * Copyright 2011-2012 Maarten Lankhorst
+ * Copyright 2010-2011 Maarten Lankhorst for CodeWeavers
+ * Copyright 2011 Andrew Eikum for CodeWeavers
+ * Copyright 2022 Huw Davies
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+ */
+
+#if 0
+#pragma makedep unix
+#endif
+
+#include <aaudio/AAudio.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
+#include "winternl.h"
+#include "initguid.h"
+#include "mmddk.h"
+#include "ks.h"
+#include "ksmedia.h"
+#include "wine/debug.h"
+#include "wine/unixlib.h"
+#include "../mmdevapi/unixlib.h"
+
+WINE_DEFAULT_DEBUG_CHANNEL(aaudio);
+
+static const REFERENCE_TIME default_period = 100000, minimum_period = 50000;
+static ULONG_PTR zero_bits;
+
+struct stream
+{
+    pthread_mutex_t lock; /* Serializes Wine calls and AAudio stream control. */
+    AAudioStream *output;
+    aaudio_format_t format;
+    HANDLE event, wake_event;
+    REFERENCE_TIME period;
+    unsigned int rate, channels, align, capacity, reserved;
+    DWORD flags;
+    UINT64 device_base, device_position;
+    BOOL started, invalid, quit;
+    BYTE *local_buffer, *wrap_buffer;
+
+    /* One producer (ReleaseBuffer), one consumer (the AAudio callback).
+     * Publish samples before advancing written, and finish copying before
+     * advancing played. Only Reset, with the callback stopped, rewinds them. */
+    _Atomic UINT64 written, played;
+    _Atomic float gain[2];
+    _Atomic int disconnected;
+};
+
+C_ASSERT(__atomic_always_lock_free(sizeof(UINT64), 0));
+C_ASSERT(__atomic_always_lock_free(sizeof(float), 0));
+
+static struct stream *get_stream(stream_handle handle)
+{
+    return (struct stream *)(UINT_PTR)handle;
+}
+
+static NTSTATUS finish(struct stream *s, HRESULT *result, HRESULT hr)
+{
+    *result = hr;
+    pthread_mutex_unlock(&s->lock);
+    return STATUS_SUCCESS;
+}
+
+static BOOL is_output(EDataFlow flow, const char *device)
+{
+    return flow == eRender && !strcmp(device, "default");
+}
+
+static NTSTATUS aaudio_process_attach(void *args)
+{
+#ifdef _WIN64
+    if (NtCurrentTeb()->WowTebOffset)
+    {
+        SYSTEM_BASIC_INFORMATION info;
+        NTSTATUS status = NtQuerySystemInformation(SystemEmulationBasicInformation, &info, sizeof(info), NULL);
+        if (status) return status;
+        zero_bits = (ULONG_PTR)info.HighestUserAddress | 0x7fffffff;
+    }
+#endif
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_noop(void *args)
+{
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_test_connect(void *args)
+{
+    struct test_connect_params *p = args;
+    AAudioStreamBuilder *builder;
+    p->priority = Priority_Unavailable;
+    if (AAudio_createStreamBuilder(&builder) == AAUDIO_OK)
+    {
+        AAudioStreamBuilder_delete(builder);
+        p->priority = Priority_Preferred;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_main_loop(void *args)
+{
+    struct main_loop_params *p = args;
+    return NtSetEvent(p->event, NULL);
+}
+
+static NTSTATUS aaudio_get_endpoint_ids(void *args)
+{
+    static const WCHAR name[] = {'A','n','d','r','o','i','d',' ','A','A','u','d','i','o',' ','O','u','t','p','u','t',0};
+    static const char device[] = "default";
+    struct get_endpoint_ids_params *p = args;
+    struct endpoint *ep = p->endpoints;
+    unsigned int size = sizeof(*ep) + sizeof(name) + sizeof(device);
+
+    p->default_idx = 0;
+    p->num = p->flow == eRender;
+    p->result = S_OK;
+    if (!p->num) return STATUS_SUCCESS;
+    if (p->size < size)
+    {
+        p->size = size;
+        p->result = HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+        return STATUS_SUCCESS;
+    }
+    ep->name = sizeof(*ep);
+    ep->device = ep->name + sizeof(name);
+    memcpy((char *)ep + ep->name, name, sizeof(name));
+    memcpy((char *)ep + ep->device, device, sizeof(device));
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_get_mix_format(void *args)
+{
+    struct get_mix_format_params *p = args;
+    WAVEFORMATEXTENSIBLE *fmt = p->fmt;
+    p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+    if (!is_output(p->flow, p->device)) return STATUS_SUCCESS;
+    fmt->Format = (WAVEFORMATEX){WAVE_FORMAT_EXTENSIBLE, 2, 48000, 384000, 8, 32, sizeof(*fmt) - sizeof(fmt->Format)};
+    fmt->Samples.wValidBitsPerSample = 32;
+    fmt->dwChannelMask = KSAUDIO_SPEAKER_STEREO;
+    fmt->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+    p->result = S_OK;
+    return STATUS_SUCCESS;
+}
+
+static HRESULT check_format(EDataFlow flow, const char *device, AUDCLNT_SHAREMODE share, const WAVEFORMATEX *fmt)
+{
+    const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *)fmt;
+    WORD tag = fmt->wFormatTag;
+    if (!is_output(flow, device)) return AUDCLNT_E_DEVICE_INVALIDATED;
+    if (share != AUDCLNT_SHAREMODE_SHARED) return AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
+    if (fmt->nChannels < 1 || fmt->nChannels > 2 || fmt->nSamplesPerSec < 8000 || fmt->nSamplesPerSec > 192000)
+        return S_FALSE;
+    if (tag == WAVE_FORMAT_EXTENSIBLE)
+    {
+        if (fmt->cbSize < sizeof(*ext) - sizeof(*fmt)) return E_INVALIDARG;
+        if (ext->Samples.wValidBitsPerSample != fmt->wBitsPerSample ||
+            (ext->dwChannelMask && ext->dwChannelMask != (fmt->nChannels == 2 ? KSAUDIO_SPEAKER_STEREO : KSAUDIO_SPEAKER_MONO)))
+            return S_FALSE;
+        if (IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM)) tag = WAVE_FORMAT_PCM;
+        else if (IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) tag = WAVE_FORMAT_IEEE_FLOAT;
+        else return S_FALSE;
+    }
+    if (!(tag == WAVE_FORMAT_PCM && fmt->wBitsPerSample == 16) &&
+        !(tag == WAVE_FORMAT_IEEE_FLOAT && fmt->wBitsPerSample == 32)) return S_FALSE;
+    if (fmt->nBlockAlign != fmt->nChannels * fmt->wBitsPerSample / 8 ||
+        fmt->nAvgBytesPerSec != fmt->nSamplesPerSec * fmt->nBlockAlign) return S_FALSE;
+    return S_OK;
+}
+
+static NTSTATUS aaudio_is_format_supported(void *args)
+{
+    struct is_format_supported_params *p = args;
+    p->result = check_format(p->flow, p->device, p->share, p->fmt_in);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_get_device_period(void *args)
+{
+    struct get_device_period_params *p = args;
+    p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+    if (!is_output(p->flow, p->device)) return STATUS_SUCCESS;
+    if (p->def_period) *p->def_period = default_period;
+    if (p->min_period) *p->min_period = minimum_period;
+    p->result = S_OK;
+    return STATUS_SUCCESS;
+}
+
+static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *user, void *data, int32_t count)
+{
+    struct stream *s = user;
+    UINT64 played = atomic_load_explicit(&s->played, memory_order_relaxed);
+    UINT64 written = atomic_load_explicit(&s->written, memory_order_acquire);
+    unsigned int frames = min(written - played, (unsigned int)count), offset = played % s->capacity;
+    unsigned int first = min(frames, s->capacity - offset), channel, i;
+
+    memcpy(data, s->local_buffer + (size_t)offset * s->align, (size_t)first * s->align);
+    memcpy((BYTE *)data + (size_t)first * s->align, s->local_buffer, (size_t)(frames - first) * s->align);
+    atomic_store_explicit(&s->played, played + frames, memory_order_release);
+    for (channel = 0; channel < s->channels; ++channel)
+    {
+        float gain = atomic_load_explicit(&s->gain[channel], memory_order_relaxed);
+        if (gain == 1.0f) continue;
+        if (s->format == AAUDIO_FORMAT_PCM_FLOAT)
+            for (i = channel; i < frames * s->channels; i += s->channels) ((float *)data)[i] *= gain;
+        else
+            for (i = channel; i < frames * s->channels; i += s->channels) ((INT16 *)data)[i] *= gain;
+    }
+    memset((BYTE *)data + (size_t)frames * s->align, 0, (size_t)(count - frames) * s->align);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+static void error_callback(AAudioStream *output, void *user, aaudio_result_t error)
+{
+    struct stream *s = user;
+    atomic_store(&s->disconnected, error);
+}
+
+static aaudio_result_t open_output(struct stream *s)
+{
+    AAudioStreamBuilder *builder;
+    aaudio_result_t ret = AAudio_createStreamBuilder(&builder);
+    if (ret != AAUDIO_OK) return ret;
+    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+    AAudioStreamBuilder_setSampleRate(builder, s->rate);
+    AAudioStreamBuilder_setChannelCount(builder, s->channels);
+    AAudioStreamBuilder_setFormat(builder, s->format);
+    AAudioStreamBuilder_setDataCallback(builder, data_callback, s);
+    AAudioStreamBuilder_setErrorCallback(builder, error_callback, s);
+    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    if ((ret = AAudioStreamBuilder_openStream(builder, &s->output)) != AAUDIO_OK)
+    {
+        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
+        ret = AAudioStreamBuilder_openStream(builder, &s->output);
+    }
+    AAudioStreamBuilder_delete(builder);
+    return ret;
+}
+
+static void destroy_stream(struct stream *s)
+{
+    SIZE_T size = 0;
+    if (s->output) AAudioStream_close(s->output);
+    if (s->wake_event) NtClose(s->wake_event);
+    if (s->local_buffer) NtFreeVirtualMemory(GetCurrentProcess(), (void **)&s->local_buffer, &size, MEM_RELEASE);
+    pthread_mutex_destroy(&s->lock);
+    free(s);
+}
+
+static NTSTATUS aaudio_create_stream(void *args)
+{
+    struct create_stream_params *p = args;
+    const WAVEFORMATEX *fmt = p->fmt;
+    UINT64 frames, duration = max(p->duration, 400000);
+    struct stream *s;
+    aaudio_result_t ret;
+    SIZE_T size;
+
+    *p->stream = 0;
+    p->result = check_format(p->flow, p->device, p->share, fmt);
+    if (p->result == S_FALSE) p->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
+    if (p->result != S_OK) return STATUS_SUCCESS;
+    if (duration > (UINT64)UINT32_MAX * 10000000 / fmt->nSamplesPerSec)
+    {
+        p->result = AUDCLNT_E_BUFFER_SIZE_ERROR;
+        return STATUS_SUCCESS;
+    }
+    frames = (duration * fmt->nSamplesPerSec + 9999999) / 10000000;
+    if (frames > SIZE_MAX / 2 / fmt->nBlockAlign)
+    {
+        p->result = E_OUTOFMEMORY;
+        return STATUS_SUCCESS;
+    }
+    p->result = E_OUTOFMEMORY;
+    if (!(s = calloc(1, sizeof(*s)))) return STATUS_SUCCESS;
+    if (pthread_mutex_init(&s->lock, NULL))
+    {
+        free(s);
+        return STATUS_SUCCESS;
+    }
+    s->rate = fmt->nSamplesPerSec;
+    s->channels = fmt->nChannels;
+    s->align = fmt->nBlockAlign;
+    s->capacity = frames;
+    s->period = p->period;
+    s->flags = p->flags;
+    s->format = fmt->wBitsPerSample == 32 ? AAUDIO_FORMAT_PCM_FLOAT : AAUDIO_FORMAT_PCM_I16;
+    atomic_init(&s->gain[0], 1.0f);
+    atomic_init(&s->gain[1], 1.0f);
+    atomic_init(&s->played, 0);
+    atomic_init(&s->written, 0);
+    atomic_init(&s->disconnected, AAUDIO_OK);
+    size = (SIZE_T)frames * s->align * 2;
+    if (NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&s->local_buffer, zero_bits, &size,
+                                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) goto failed;
+    s->wrap_buffer = s->local_buffer + (SIZE_T)frames * s->align;
+    if (NtCreateEvent(&s->wake_event, EVENT_ALL_ACCESS, NULL, SynchronizationEvent, FALSE)) goto failed;
+    if ((ret = open_output(s)) != AAUDIO_OK)
+    {
+        WARN("Cannot open output: %s\n", AAudio_convertResultToText(ret));
+        p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        goto failed;
+    }
+    *p->stream = (UINT_PTR)s;
+    *p->channel_count = s->channels;
+    p->result = S_OK;
+    return STATUS_SUCCESS;
+failed:
+    destroy_stream(s);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_release_stream(void *args)
+{
+    struct release_stream_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    if (p->timer_thread)
+    {
+        pthread_mutex_lock(&s->lock);
+        s->quit = TRUE;
+        pthread_mutex_unlock(&s->lock);
+        NtSetEvent(s->wake_event, NULL);
+        NtWaitForSingleObject(p->timer_thread, FALSE, NULL);
+        NtClose(p->timer_thread);
+    }
+    destroy_stream(s);
+    p->result = S_OK;
+    return STATUS_SUCCESS;
+}
+
+/* Only Wine threads open or close streams. Closing the old stream quiesces
+ * its callbacks before publishing a replacement on Android's default route. */
+static void recover_output(struct stream *s)
+{
+    aaudio_result_t ret;
+    if (s->invalid || !atomic_load(&s->disconnected)) return;
+    AAudioStream_close(s->output);
+    s->output = NULL;
+    atomic_store(&s->disconnected, AAUDIO_OK);
+    s->device_base = s->device_position;
+    ret = open_output(s);
+    if (ret == AAUDIO_OK && s->started) ret = AAudioStream_requestStart(s->output);
+    if (ret != AAUDIO_OK)
+    {
+        WARN("Cannot reopen default output: %s\n", AAudio_convertResultToText(ret));
+        s->invalid = TRUE;
+        if (s->event) NtSetEvent(s->event, NULL);
+    }
+}
+
+static NTSTATUS aaudio_timer_loop(void *args)
+{
+    struct timer_loop_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    LARGE_INTEGER delay;
+    delay.QuadPart = -s->period;
+    for (;;)
+    {
+        BOOL active;
+        pthread_mutex_lock(&s->lock);
+        if (s->quit)
+        {
+            pthread_mutex_unlock(&s->lock);
+            break;
+        }
+        recover_output(s);
+        active = s->started && !s->invalid;
+        if (active && s->event && atomic_load(&s->written) - atomic_load(&s->played) < s->capacity)
+            NtSetEvent(s->event, NULL);
+        pthread_mutex_unlock(&s->lock);
+        NtWaitForSingleObject(s->wake_event, FALSE, active ? &delay : NULL);
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_start(void *args)
+{
+    struct start_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    recover_output(s);
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (s->started) return finish(s, &p->result, AUDCLNT_E_NOT_STOPPED);
+    if ((s->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) && !s->event)
+        return finish(s, &p->result, AUDCLNT_E_EVENTHANDLE_NOT_SET);
+    if (AAudioStream_requestStart(s->output) != AAUDIO_OK)
+        return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    s->started = TRUE;
+    NtSetEvent(s->wake_event, NULL);
+    return finish(s, &p->result, S_OK);
+}
+
+static BOOL wait_for_state(AAudioStream *output, aaudio_stream_state_t target)
+{
+    aaudio_stream_state_t state = AAudioStream_getState(output);
+    while (state != target)
+    {
+        if (state == AAUDIO_STREAM_STATE_DISCONNECTED || state == AAUDIO_STREAM_STATE_CLOSED) return FALSE;
+        if (AAudioStream_waitForStateChange(output, state, &state, 1000000000) != AAUDIO_OK) return FALSE;
+    }
+    return TRUE;
+}
+
+static NTSTATUS aaudio_stop(void *args)
+{
+    struct stop_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (!s->started) return finish(s, &p->result, S_FALSE);
+    s->started = FALSE;
+    NtSetEvent(s->wake_event, NULL);
+    if (AAudioStream_requestPause(s->output) != AAUDIO_OK || !wait_for_state(s->output, AAUDIO_STREAM_STATE_PAUSED))
+    {
+        /* A fresh, stopped stream also guarantees that Reset can rewind the ring. */
+        atomic_store(&s->disconnected, AAUDIO_ERROR_INVALID_STATE);
+        recover_output(s);
+    }
+    return finish(s, &p->result, s->invalid ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
+}
+
+static NTSTATUS aaudio_reset(void *args)
+{
+    struct reset_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (s->started) return finish(s, &p->result, AUDCLNT_E_NOT_STOPPED);
+    if (s->reserved) return finish(s, &p->result, AUDCLNT_E_BUFFER_OPERATION_PENDING);
+    if (AAudioStream_getState(s->output) == AAUDIO_STREAM_STATE_PAUSED &&
+        (AAudioStream_requestFlush(s->output) != AAUDIO_OK || !wait_for_state(s->output, AAUDIO_STREAM_STATE_FLUSHED)))
+        return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    atomic_store(&s->written, 0);
+    atomic_store(&s->played, 0);
+    return finish(s, &p->result, S_OK);
+}
+
+static NTSTATUS aaudio_get_render_buffer(void *args)
+{
+    struct get_render_buffer_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    UINT64 written;
+    unsigned int offset;
+    pthread_mutex_lock(&s->lock);
+    *p->data = NULL;
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (s->reserved) return finish(s, &p->result, AUDCLNT_E_OUT_OF_ORDER);
+    if (!p->frames) return finish(s, &p->result, S_OK);
+    written = atomic_load(&s->written);
+    if (p->frames > s->capacity - (written - atomic_load(&s->played)))
+        return finish(s, &p->result, AUDCLNT_E_BUFFER_TOO_LARGE);
+    offset = written % s->capacity;
+    s->reserved = p->frames;
+    *p->data = p->frames > s->capacity - offset ? s->wrap_buffer : s->local_buffer + (SIZE_T)offset * s->align;
+    memset(*p->data, 0, (SIZE_T)p->frames * s->align);
+    return finish(s, &p->result, S_OK);
+}
+
+static NTSTATUS aaudio_release_render_buffer(void *args)
+{
+    struct release_render_buffer_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    unsigned int frames = p->written_frames, offset, first;
+    UINT64 written;
+    BYTE *dst;
+    pthread_mutex_lock(&s->lock);
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (frames && !s->reserved) return finish(s, &p->result, AUDCLNT_E_OUT_OF_ORDER);
+    if (frames > s->reserved) return finish(s, &p->result, AUDCLNT_E_INVALID_SIZE);
+    written = atomic_load(&s->written);
+    offset = written % s->capacity;
+    first = min(frames, s->capacity - offset);
+    dst = s->local_buffer + (SIZE_T)offset * s->align;
+    if (p->flags & AUDCLNT_BUFFERFLAGS_SILENT)
+    {
+        memset(dst, 0, (SIZE_T)first * s->align);
+        memset(s->local_buffer, 0, (SIZE_T)(frames - first) * s->align);
+    }
+    else if (s->reserved > s->capacity - offset)
+    {
+        memcpy(dst, s->wrap_buffer, (SIZE_T)first * s->align);
+        memcpy(s->local_buffer, s->wrap_buffer + (SIZE_T)first * s->align, (SIZE_T)(frames - first) * s->align);
+    }
+    atomic_store_explicit(&s->written, written + frames, memory_order_release);
+    s->reserved = 0;
+    return finish(s, &p->result, S_OK);
+}
+
+static NTSTATUS aaudio_get_buffer_size(void *args)
+{
+    struct get_buffer_size_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    *p->frames = s->capacity;
+    return finish(s, &p->result, s->invalid ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
+}
+
+static NTSTATUS aaudio_get_current_padding(void *args)
+{
+    struct get_current_padding_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    *p->padding = atomic_load(&s->written) - atomic_load(&s->played);
+    return finish(s, &p->result, s->invalid ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
+}
+
+static NTSTATUS aaudio_get_latency(void *args)
+{
+    struct get_latency_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    *p->latency = s->period + (REFERENCE_TIME)AAudioStream_getBufferSizeInFrames(s->output) * 10000000 / s->rate;
+    return finish(s, &p->result, S_OK);
+}
+
+static NTSTATUS aaudio_get_frequency(void *args)
+{
+    struct get_frequency_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    *p->freq = s->rate * s->align; /* Shared-mode IAudioClock uses bytes. */
+    return finish(s, &p->result, s->invalid ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
+}
+
+static NTSTATUS aaudio_get_position(void *args)
+{
+    struct get_position_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    LARGE_INTEGER counter, frequency;
+    struct timespec now;
+    int64_t frame, ns, age = 0;
+    HRESULT hr = S_OK;
+    pthread_mutex_lock(&s->lock);
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (p->device)
+    {
+        if (AAudioStream_getTimestamp(s->output, CLOCK_MONOTONIC, &frame, &ns) == AAUDIO_OK)
+        {
+            s->device_position = s->device_base + frame;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            age = ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec - ns) / 100;
+        }
+        else hr = S_FALSE; /* No hardware timestamp before the first burst. */
+        *p->pos = s->device_position;
+    }
+    else *p->pos = atomic_load(&s->played) * s->align;
+    if (p->qpctime)
+    {
+        NtQueryPerformanceCounter(&counter, &frequency);
+        *p->qpctime = counter.QuadPart / frequency.QuadPart * 10000000 +
+                      counter.QuadPart % frequency.QuadPart * 10000000 / frequency.QuadPart - age;
+    }
+    return finish(s, &p->result, hr);
+}
+
+static NTSTATUS aaudio_set_volumes(void *args)
+{
+    struct set_volumes_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    unsigned int i;
+    for (i = 0; i < s->channels; ++i)
+    {
+        float volume = p->master_volume * p->volumes[i] * p->session_volumes[i];
+        atomic_store_explicit(&s->gain[i], volume >= 0.0f ? min(volume, 1.0f) : 0.0f, memory_order_relaxed);
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_set_event_handle(void *args)
+{
+    struct set_event_handle_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (!(s->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) return finish(s, &p->result, AUDCLNT_E_EVENTHANDLE_NOT_EXPECTED);
+    if (s->event) return finish(s, &p->result, HRESULT_FROM_WIN32(ERROR_INVALID_NAME));
+    s->event = p->event;
+    return finish(s, &p->result, S_OK);
+}
+
+static NTSTATUS aaudio_is_started(void *args)
+{
+    struct is_started_params *p = args;
+    struct stream *s = get_stream(p->stream);
+    pthread_mutex_lock(&s->lock);
+    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    return finish(s, &p->result, s->started ? S_OK : S_FALSE);
+}
+
+static NTSTATUS aaudio_get_prop_value(void *args)
+{
+    struct get_prop_value_params *p = args;
+    if (!is_output(p->flow, p->device)) p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+    else if (IsEqualPropertyKey(*p->prop, PKEY_AudioEndpoint_PhysicalSpeakers) ||
+             IsEqualPropertyKey(*p->prop, PKEY_AudioEndpoint_FormFactor))
+    {
+        p->value->vt = VT_UI4;
+        p->value->ulVal = IsEqualPropertyKey(*p->prop, PKEY_AudioEndpoint_FormFactor) ? Speakers : KSAUDIO_SPEAKER_STEREO;
+        p->result = S_OK;
+    }
+    else p->result = E_NOTIMPL;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_get_loopback_capture_device(void *args)
+{
+    struct get_loopback_capture_device_params *p = args;
+    p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_get_capture_buffer(void *args)
+{
+    struct get_capture_buffer_params *p = args;
+    p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_release_capture_buffer(void *args)
+{
+    struct release_capture_buffer_params *p = args;
+    p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_get_next_packet_size(void *args)
+{
+    struct get_next_packet_size_params *p = args;
+    p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_set_sample_rate(void *args)
+{
+    struct set_sample_rate_params *p = args;
+    p->result = E_NOTIMPL;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_midi_get_driver(void *args)
+{
+    WCHAR *name = args;
+    *name = 0;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_midi_init(void *args)
+{
+    struct midi_init_params *p = args;
+    *p->err = DRV_SUCCESS;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_midi_notify_wait(void *args)
+{
+    struct midi_notify_wait_params *p = args;
+    *p->quit = TRUE;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_midi_out_message(void *args)
+{
+    struct midi_out_message_params *p = args;
+    p->notify->send_notify = FALSE;
+    *p->err = p->msg == MODM_GETNUMDEVS ? 0 : MMSYSERR_NOTSUPPORTED;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_midi_in_message(void *args)
+{
+    struct midi_in_message_params *p = args;
+    p->notify->send_notify = FALSE;
+    *p->err = p->msg == MIDM_GETNUMDEVS ? 0 : MMSYSERR_NOTSUPPORTED;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_aux_message(void *args)
+{
+    struct aux_message_params *p = args;
+    *p->err = p->msg == AUXDM_GETNUMDEVS ? 0 : MMSYSERR_NOTSUPPORTED;
+    return STATUS_SUCCESS;
+}
+
+const unixlib_entry_t __wine_unix_call_funcs[] =
+{
+    [process_attach] = aaudio_process_attach,
+    [process_detach] = aaudio_noop,
+    [main_loop] = aaudio_main_loop,
+    [get_endpoint_ids] = aaudio_get_endpoint_ids,
+    [create_stream] = aaudio_create_stream,
+    [release_stream] = aaudio_release_stream,
+    [start] = aaudio_start,
+    [stop] = aaudio_stop,
+    [reset] = aaudio_reset,
+    [timer_loop] = aaudio_timer_loop,
+    [get_render_buffer] = aaudio_get_render_buffer,
+    [release_render_buffer] = aaudio_release_render_buffer,
+    [get_capture_buffer] = aaudio_get_capture_buffer,
+    [release_capture_buffer] = aaudio_release_capture_buffer,
+    [is_format_supported] = aaudio_is_format_supported,
+    [get_loopback_capture_device] = aaudio_get_loopback_capture_device,
+    [get_mix_format] = aaudio_get_mix_format,
+    [get_device_period] = aaudio_get_device_period,
+    [get_buffer_size] = aaudio_get_buffer_size,
+    [get_latency] = aaudio_get_latency,
+    [get_current_padding] = aaudio_get_current_padding,
+    [get_next_packet_size] = aaudio_get_next_packet_size,
+    [get_frequency] = aaudio_get_frequency,
+    [get_position] = aaudio_get_position,
+    [set_volumes] = aaudio_set_volumes,
+    [set_event_handle] = aaudio_set_event_handle,
+    [set_sample_rate] = aaudio_set_sample_rate,
+    [test_connect] = aaudio_test_connect,
+    [is_started] = aaudio_is_started,
+    [get_prop_value] = aaudio_get_prop_value,
+    [midi_get_driver] = aaudio_midi_get_driver,
+    [midi_init] = aaudio_midi_init,
+    [midi_release] = aaudio_noop,
+    [midi_out_message] = aaudio_midi_out_message,
+    [midi_in_message] = aaudio_midi_in_message,
+    [midi_notify_wait] = aaudio_midi_notify_wait,
+    [aux_message] = aaudio_aux_message,
+};
+
+C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+
+#ifdef _WIN64
+
+typedef UINT PTR32;
+
+static NTSTATUS aaudio_wow64_main_loop(void *args)
+{
+    struct
+    {
+        PTR32 event;
+    } *params32 = args;
+    struct main_loop_params params =
+    {
+        .event = ULongToHandle(params32->event)
+    };
+    return aaudio_main_loop(&params);
+}
+
+static NTSTATUS aaudio_wow64_get_endpoint_ids(void *args)
+{
+    struct
+    {
+        EDataFlow flow;
+        PTR32 endpoints;
+        unsigned int size;
+        HRESULT result;
+        unsigned int num;
+        unsigned int default_idx;
+    } *params32 = args;
+    struct get_endpoint_ids_params params =
+    {
+        .flow = params32->flow,
+        .endpoints = ULongToPtr(params32->endpoints),
+        .size = params32->size
+    };
+    aaudio_get_endpoint_ids(&params);
+    params32->size = params.size;
+    params32->result = params.result;
+    params32->num = params.num;
+    params32->default_idx = params.default_idx;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_create_stream(void *args)
+{
+    struct
+    {
+        PTR32 name;
+        PTR32 device;
+        EDataFlow flow;
+        AUDCLNT_SHAREMODE share;
+        DWORD flags;
+        REFERENCE_TIME duration;
+        REFERENCE_TIME period;
+        PTR32 fmt;
+        HRESULT result;
+        PTR32 channel_count;
+        PTR32 stream;
+    } *params32 = args;
+    struct create_stream_params params =
+    {
+        .name = ULongToPtr(params32->name),
+        .device = ULongToPtr(params32->device),
+        .flow = params32->flow,
+        .share = params32->share,
+        .flags = params32->flags,
+        .duration = params32->duration,
+        .period = params32->period,
+        .fmt = ULongToPtr(params32->fmt),
+        .channel_count = ULongToPtr(params32->channel_count),
+        .stream = ULongToPtr(params32->stream)
+    };
+    aaudio_create_stream(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_release_stream(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        PTR32 timer_thread;
+        HRESULT result;
+    } *params32 = args;
+    struct release_stream_params params =
+    {
+        .stream = params32->stream,
+        .timer_thread = ULongToHandle(params32->timer_thread)
+    };
+    aaudio_release_stream(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_render_buffer(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        UINT32 frames;
+        HRESULT result;
+        PTR32 data;
+    } *params32 = args;
+    BYTE *data = NULL;
+    struct get_render_buffer_params params =
+    {
+        .stream = params32->stream,
+        .frames = params32->frames,
+        .data = &data
+    };
+    aaudio_get_render_buffer(&params);
+    params32->result = params.result;
+    *(unsigned int *)ULongToPtr(params32->data) = PtrToUlong(data);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_capture_buffer(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        HRESULT result;
+        PTR32 data;
+        PTR32 frames;
+        PTR32 flags;
+        PTR32 devpos;
+        PTR32 qpcpos;
+    } *params32 = args;
+    BYTE *data = NULL;
+    struct get_capture_buffer_params params =
+    {
+        .stream = params32->stream,
+        .data = &data,
+        .frames = ULongToPtr(params32->frames),
+        .flags = ULongToPtr(params32->flags),
+        .devpos = ULongToPtr(params32->devpos),
+        .qpcpos = ULongToPtr(params32->qpcpos)
+    };
+    aaudio_get_capture_buffer(&params);
+    params32->result = params.result;
+    *(unsigned int *)ULongToPtr(params32->data) = PtrToUlong(data);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_is_format_supported(void *args)
+{
+    struct
+    {
+        PTR32 device;
+        EDataFlow flow;
+        AUDCLNT_SHAREMODE share;
+        PTR32 fmt_in;
+        HRESULT result;
+    } *params32 = args;
+    struct is_format_supported_params params =
+    {
+        .device = ULongToPtr(params32->device),
+        .flow = params32->flow,
+        .share = params32->share,
+        .fmt_in = ULongToPtr(params32->fmt_in),
+    };
+    aaudio_is_format_supported(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_loopback_capture_device(void *args)
+{
+    struct
+    {
+        PTR32 name;
+        PTR32 device;
+        PTR32 ret_device;
+        UINT32 ret_device_len;
+        HRESULT result;
+    } *params32 = args;
+
+    struct get_loopback_capture_device_params params =
+    {
+        .name = ULongToPtr(params32->name),
+        .device = ULongToPtr(params32->device),
+        .ret_device = ULongToPtr(params32->ret_device),
+        .ret_device_len = params32->ret_device_len,
+    };
+
+    aaudio_get_loopback_capture_device(&params);
+    params32->result = params.result;
+    params32->ret_device_len = params.ret_device_len;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_mix_format(void *args)
+{
+    struct
+    {
+        PTR32 device;
+        EDataFlow flow;
+        PTR32 fmt;
+        HRESULT result;
+    } *params32 = args;
+    struct get_mix_format_params params =
+    {
+        .device = ULongToPtr(params32->device),
+        .flow = params32->flow,
+        .fmt = ULongToPtr(params32->fmt),
+    };
+    aaudio_get_mix_format(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_device_period(void *args)
+{
+    struct
+    {
+        PTR32 device;
+        EDataFlow flow;
+        HRESULT result;
+        PTR32 def_period;
+        PTR32 min_period;
+    } *params32 = args;
+    struct get_device_period_params params =
+    {
+        .device = ULongToPtr(params32->device),
+        .flow = params32->flow,
+        .def_period = ULongToPtr(params32->def_period),
+        .min_period = ULongToPtr(params32->min_period),
+    };
+    aaudio_get_device_period(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_buffer_size(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        HRESULT result;
+        PTR32 frames;
+    } *params32 = args;
+    struct get_buffer_size_params params =
+    {
+        .stream = params32->stream,
+        .frames = ULongToPtr(params32->frames)
+    };
+    aaudio_get_buffer_size(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_latency(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        HRESULT result;
+        PTR32 latency;
+    } *params32 = args;
+    struct get_latency_params params =
+    {
+        .stream = params32->stream,
+        .latency = ULongToPtr(params32->latency)
+    };
+    aaudio_get_latency(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_current_padding(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        HRESULT result;
+        PTR32 padding;
+    } *params32 = args;
+    struct get_current_padding_params params =
+    {
+        .stream = params32->stream,
+        .padding = ULongToPtr(params32->padding)
+    };
+    aaudio_get_current_padding(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_next_packet_size(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        HRESULT result;
+        PTR32 frames;
+    } *params32 = args;
+    struct get_next_packet_size_params params =
+    {
+        .stream = params32->stream,
+        .frames = ULongToPtr(params32->frames)
+    };
+    aaudio_get_next_packet_size(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_frequency(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        HRESULT result;
+        PTR32 freq;
+    } *params32 = args;
+    struct get_frequency_params params =
+    {
+        .stream = params32->stream,
+        .freq = ULongToPtr(params32->freq)
+    };
+    aaudio_get_frequency(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_position(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        BOOL device;
+        HRESULT result;
+        PTR32 pos;
+        PTR32 qpctime;
+    } *params32 = args;
+    struct get_position_params params =
+    {
+        .stream = params32->stream,
+        .device = params32->device,
+        .pos = ULongToPtr(params32->pos),
+        .qpctime = ULongToPtr(params32->qpctime)
+    };
+    aaudio_get_position(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_set_volumes(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        float master_volume;
+        PTR32 volumes;
+        PTR32 session_volumes;
+    } *params32 = args;
+    struct set_volumes_params params =
+    {
+        .stream = params32->stream,
+        .master_volume = params32->master_volume,
+        .volumes = ULongToPtr(params32->volumes),
+        .session_volumes = ULongToPtr(params32->session_volumes),
+    };
+    return aaudio_set_volumes(&params);
+}
+
+static NTSTATUS aaudio_wow64_set_event_handle(void *args)
+{
+    struct
+    {
+        stream_handle stream;
+        PTR32 event;
+        HRESULT result;
+    } *params32 = args;
+    struct set_event_handle_params params =
+    {
+        .stream = params32->stream,
+        .event = ULongToHandle(params32->event)
+    };
+    aaudio_set_event_handle(&params);
+    params32->result = params.result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_test_connect(void *args)
+{
+    struct
+    {
+        PTR32 name;
+        enum driver_priority priority;
+    } *params32 = args;
+    struct test_connect_params params =
+    {
+        .name = ULongToPtr(params32->name),
+    };
+    aaudio_test_connect(&params);
+    params32->priority = params.priority;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_get_prop_value(void *args)
+{
+    struct propvariant32
+    {
+        WORD vt;
+        WORD pad1, pad2, pad3;
+        union
+        {
+            ULONG ulVal;
+            PTR32 ptr;
+            ULARGE_INTEGER uhVal;
+        };
+    } *value32;
+    struct
+    {
+        PTR32 device;
+        EDataFlow flow;
+        PTR32 guid;
+        PTR32 prop;
+        HRESULT result;
+        PTR32 value;
+        PTR32 buffer; /* caller allocated buffer to hold value's strings */
+        PTR32 buffer_size;
+    } *params32 = args;
+    PROPVARIANT value;
+    struct get_prop_value_params params =
+    {
+        .device = ULongToPtr(params32->device),
+        .flow = params32->flow,
+        .guid = ULongToPtr(params32->guid),
+        .prop = ULongToPtr(params32->prop),
+        .value = &value,
+        .buffer = ULongToPtr(params32->buffer),
+        .buffer_size = ULongToPtr(params32->buffer_size)
+    };
+    aaudio_get_prop_value(&params);
+    params32->result = params.result;
+    if (SUCCEEDED(params.result))
+    {
+        value32 = UlongToPtr(params32->value);
+        value32->vt = value.vt;
+        switch (value.vt)
+        {
+        case VT_UI4:
+            value32->ulVal = value.ulVal;
+            break;
+        case VT_LPWSTR:
+            value32->ptr = params32->buffer;
+            break;
+        default:
+            FIXME("Unhandled vt %04x\n", value.vt);
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_midi_init(void *args)
+{
+    struct { PTR32 err; } *p = args;
+    struct midi_init_params params = { ULongToPtr(p->err) };
+    return aaudio_midi_init(&params);
+}
+
+static NTSTATUS aaudio_wow64_midi_notify_wait(void *args)
+{
+    struct { PTR32 quit, notify; } *p = args;
+    struct midi_notify_wait_params params = { ULongToPtr(p->quit), NULL };
+    return aaudio_midi_notify_wait(&params);
+}
+
+struct midi_message32
+{
+    UINT dev_id, msg;
+    PTR32 user, param_1, param_2, err, notify;
+};
+
+static NTSTATUS aaudio_wow64_midi_out_message(void *args)
+{
+    struct midi_message32 *p = args;
+    struct notify_context notify;
+    struct midi_out_message_params params = { .msg = p->msg, .err = ULongToPtr(p->err), .notify = &notify };
+    aaudio_midi_out_message(&params);
+    *(BOOL *)ULongToPtr(p->notify) = notify.send_notify;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_midi_in_message(void *args)
+{
+    struct midi_message32 *p = args;
+    struct notify_context notify;
+    struct midi_in_message_params params = { .msg = p->msg, .err = ULongToPtr(p->err), .notify = &notify };
+    aaudio_midi_in_message(&params);
+    *(BOOL *)ULongToPtr(p->notify) = notify.send_notify;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_aux_message(void *args)
+{
+    struct { UINT dev_id, msg; PTR32 user, param_1, param_2, err; } *p = args;
+    struct aux_message_params params = { .msg = p->msg, .err = ULongToPtr(p->err) };
+    return aaudio_aux_message(&params);
+}
+
+
+const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+{
+    [process_attach] = aaudio_process_attach,
+    [process_detach] = aaudio_noop,
+    [main_loop] = aaudio_wow64_main_loop,
+    [get_endpoint_ids] = aaudio_wow64_get_endpoint_ids,
+    [create_stream] = aaudio_wow64_create_stream,
+    [release_stream] = aaudio_wow64_release_stream,
+    [start] = aaudio_start,
+    [stop] = aaudio_stop,
+    [reset] = aaudio_reset,
+    [timer_loop] = aaudio_timer_loop,
+    [get_render_buffer] = aaudio_wow64_get_render_buffer,
+    [release_render_buffer] = aaudio_release_render_buffer,
+    [get_capture_buffer] = aaudio_wow64_get_capture_buffer,
+    [release_capture_buffer] = aaudio_release_capture_buffer,
+    [is_format_supported] = aaudio_wow64_is_format_supported,
+    [get_loopback_capture_device] = aaudio_wow64_get_loopback_capture_device,
+    [get_mix_format] = aaudio_wow64_get_mix_format,
+    [get_device_period] = aaudio_wow64_get_device_period,
+    [get_buffer_size] = aaudio_wow64_get_buffer_size,
+    [get_latency] = aaudio_wow64_get_latency,
+    [get_current_padding] = aaudio_wow64_get_current_padding,
+    [get_next_packet_size] = aaudio_wow64_get_next_packet_size,
+    [get_frequency] = aaudio_wow64_get_frequency,
+    [get_position] = aaudio_wow64_get_position,
+    [set_volumes] = aaudio_wow64_set_volumes,
+    [set_event_handle] = aaudio_wow64_set_event_handle,
+    [set_sample_rate] = aaudio_set_sample_rate,
+    [test_connect] = aaudio_wow64_test_connect,
+    [is_started] = aaudio_is_started,
+    [get_prop_value] = aaudio_wow64_get_prop_value,
+    [midi_get_driver] = aaudio_midi_get_driver,
+    [midi_init] = aaudio_wow64_midi_init,
+    [midi_release] = aaudio_noop,
+    [midi_out_message] = aaudio_wow64_midi_out_message,
+    [midi_in_message] = aaudio_wow64_midi_in_message,
+    [midi_notify_wait] = aaudio_wow64_midi_notify_wait,
+    [aux_message] = aaudio_wow64_aux_message,
+};
+
+C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);
+
+#endif /* _WIN64 */
