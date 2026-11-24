@@ -460,10 +460,25 @@ static void init_paths(void)
     }
     else
     {
+#ifdef __ANDROID__
+        const char *env;
+#endif
         if (!(dll_dir = remove_tail( ntdll_dir, get_so_dir(current_machine) ))) dll_dir = ntdll_dir;
         bin_dir = build_relative_path( dll_dir, LIBDIR "/wine", BINDIR );
         data_dir = build_relative_path( dll_dir, LIBDIR "/wine", DATADIR "/wine" );
         wineloader = build_path( ntdll_dir, "wine" );
+#ifdef __ANDROID__
+        if ((env = getenv( "WINE_DLL_DIR" )) && *env) dll_dir = strdup( env );
+        if ((env = getenv( "WINE_DATA_DIR" )) && *env) data_dir = strdup( env );
+        else if ((env = getenv( "WINEDATADIR" )) && env[0] == '/') data_dir = strdup( env );
+        if ((env = getenv( "WINELOADER" )) && *env) wineloader = strdup( env );
+        else if (access( wineloader, X_OK ))
+        {
+            char *alt = build_path( ntdll_dir, "libwine_unix.so" );
+            if (!access( alt, X_OK )) wineloader = alt;
+            else free( alt );
+        }
+#endif
     }
 
     set_dll_path();
@@ -581,6 +596,9 @@ static int exec_wineserver( pid_t *pid, char **argv )
 
     if (!build_path_and_exec( pid, bin_dir, "wineserver", argv )) return 0;
     if ((path = getenv( "WINESERVER" )) && !build_path_and_exec( pid, "", path, argv )) return 0;
+#ifdef __ANDROID__
+    if (ntdll_dir && !build_path_and_exec( pid, ntdll_dir, "libwineserver.so", argv )) return 0;
+#endif
 
     if ((path = getenv( "PATH" )))
     {
@@ -1359,6 +1377,28 @@ done:
     if (NT_SUCCESS(status) && ext)
     {
         strcpy( ext, ".so" );
+#ifdef __ANDROID__
+        {
+            const char *base = strrchr( ptr, '/' );
+            const char *unix_dir = getenv( "WINEUNIXLIBDIR" );
+            if (!unix_dir || !*unix_dir) unix_dir = ntdll_dir;
+            if (base && unix_dir)
+            {
+                char *android_so;
+                if (asprintf( &android_so, "%s/libwine_%s", unix_dir, base + 1 ) != -1)
+                {
+                    if (!access( android_so, R_OK ))
+                    {
+                        load_builtin_unixlib( *module, android_so );
+                        free( android_so );
+                        free( file );
+                        return status;
+                    }
+                    free( android_so );
+                }
+            }
+        }
+#endif
         load_builtin_unixlib( *module, ptr );
     }
     free( file );

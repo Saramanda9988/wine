@@ -147,13 +147,10 @@ static const char *get_self_exe(void)
     return NULL;
 }
 
-static void *try_dlopen( const char *argv0 )
+static void *try_dlopen_dir( const char *dir )
 {
-    char *dir, *path, *p;
+    char *path, *p;
     void *handle;
-
-    if (!argv0) return NULL;
-    if (!(dir = realpath_dirname( argv0 ))) return NULL;
 
     if ((p = remove_tail( dir, "/loader" )))
         path = build_path( p, "dlls/ntdll/ntdll.so" );
@@ -161,9 +158,29 @@ static void *try_dlopen( const char *argv0 )
         path = build_path( dir, "ntdll.so" );
 
     handle = dlopen( path, RTLD_NOW );
+#ifdef __ANDROID__
+    if (!handle && !p)
+    {
+        free( path );
+        path = build_path( dir, "libwine_ntdll.so" );
+        handle = dlopen( path, RTLD_NOW );
+    }
+#endif
     free( p );
-    free( dir );
     free( path );
+    return handle;
+}
+
+static void *try_dlopen( const char *argv0 )
+{
+    char *dir;
+    void *handle;
+
+    if (!argv0) return NULL;
+    if (!(dir = realpath_dirname( argv0 ))) return NULL;
+
+    handle = try_dlopen_dir( dir );
+    free( dir );
     return handle;
 }
 
@@ -174,10 +191,17 @@ static void *try_dlopen( const char *argv0 )
 int main( int argc, char *argv[] )
 {
     void *handle;
+#ifdef __ANDROID__
+    const char *unix_dir = getenv( "WINEUNIXLIBDIR" );
+#endif
 
     init_reserved_areas();
 
-    if ((handle = try_dlopen( get_self_exe() )) ||
+    if (
+#ifdef __ANDROID__
+        (unix_dir && *unix_dir && (handle = try_dlopen_dir( unix_dir ))) ||
+#endif
+        (handle = try_dlopen( get_self_exe() )) ||
         (handle = try_dlopen( argv[0] )))
     {
         void (*init_func)(int, char **) = dlsym( handle, "__wine_main" );

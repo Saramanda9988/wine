@@ -2368,6 +2368,12 @@ static NTSTATUS map_file_into_view( struct file_view *view, int fd, size_t start
     if (map_addr + map_size >= (char *)view->base + view->size) host_size = map_size;
     else host_size = ROUND_SIZE( 0, map_size, host_page_mask );
 
+#ifdef __ANDROID__
+    /* Android SELinux W^X denies mprotect(PROT_EXEC) on app_data_file-backed
+     * mappings; read private executable views into anonymous memory instead. */
+    if ((vprot & VPROT_EXEC) && !(flags & MAP_SHARED)) removable = TRUE;
+#endif
+
     /* only try mmap if media is not removable (or if we require write access),
        and if alignment is correct */
     if ((!removable || (flags & MAP_SHARED)) && host_addr == map_addr && host_size == map_size)
@@ -3036,6 +3042,12 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
     INT_PTR delta;
 
     TRACE_(module)( "mapping PE file %s at %p-%p\n", debugstr_us(nt_name), ptr, ptr + total_size );
+
+#ifdef __ANDROID__
+    /* Android SELinux W^X (targetSdk >= 29) forbids PROT_EXEC on file-backed
+     * mappings under app_data_file. Force pread() into anonymous memory. */
+    removable = TRUE;
+#endif
 
     /* map the header */
 

@@ -525,7 +525,8 @@ static HRESULT android_init( void *arg )
     JavaVM *java_vm;
     void *ntdll;
 
-    if (!(ntdll = dlopen( "ntdll.so", RTLD_NOW ))) return STATUS_UNSUCCESSFUL;
+    if (!(ntdll = dlopen( "ntdll.so", RTLD_NOW )) &&
+        !(ntdll = dlopen( "libwine_ntdll.so", RTLD_NOW ))) return STATUS_UNSUCCESSFUL;
 
     p_java_vm = dlsym( ntdll, "java_vm" );
     p_java_object = dlsym( ntdll, "java_object" );
