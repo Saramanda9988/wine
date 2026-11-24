@@ -70,13 +70,14 @@ void init_monitors( int width, int height )
     RECT rect;
     HWND hwnd;
 
-    RtlInitUnicodeString( &name, trayW );
-    hwnd = NtUserFindWindowEx( 0, 0, &name, NULL, 0 );
-
     virtual_screen_rect.right = width;
     virtual_screen_rect.bottom = height;
     monitor_rc_work = virtual_screen_rect;
 
+    /* Driver registration runs under the loader lock, before the desktop exists. */
+    if (umeshu_bridge_is_active()) return;
+    RtlInitUnicodeString( &name, trayW );
+    hwnd = NtUserFindWindowEx( 0, 0, &name, NULL, 0 );
     if (!hwnd || !NtUserIsWindowVisible( hwnd )) return;
     if (!NtUserGetWindowRect( hwnd, &rect, NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI ) )) return;
     if (rect.top) monitor_rc_work.bottom = rect.top;
@@ -169,7 +170,7 @@ void set_screen_dpi( DWORD dpi )
  */
 static void fetch_display_metrics(void)
 {
-    if (*p_java_vm) return;  /* for Java threads it will be set when the top view is created */
+    if (umeshu_bridge_is_active() || *p_java_vm) return;  /* for Java threads it will be set when the top view is created */
 
     SERVER_START_REQ( get_window_rectangles )
     {
@@ -309,6 +310,8 @@ static const struct user_driver_funcs android_drv_funcs =
     .pUpdateDisplayDevices = ANDROID_UpdateDisplayDevices,
     .pCreateDesktop = ANDROID_CreateDesktop,
     .pCreateWindow = ANDROID_CreateWindow,
+    .pActivateWindow = umeshu_bridge_activate,
+    .pThreadDetach = umeshu_bridge_thread_detach,
     .pDesktopWindowProc = ANDROID_DesktopWindowProc,
     .pDestroyWindow = ANDROID_DestroyWindow,
     .pProcessEvents = ANDROID_ProcessEvents,
@@ -493,12 +496,12 @@ static void load_android_libs(void)
 {
     void *libandroid, *liblog;
 
-    if (!(libandroid = dlopen( "libandroid.so", RTLD_GLOBAL )))
+    if (!(libandroid = dlopen( "libandroid.so", RTLD_NOW | RTLD_GLOBAL )))
     {
         ERR( "failed to load libandroid.so: %s\n", dlerror() );
         return;
     }
-    if (!(liblog = dlopen( "liblog.so", RTLD_GLOBAL )))
+    if (!(liblog = dlopen( "liblog.so", RTLD_NOW | RTLD_GLOBAL )))
     {
         ERR( "failed to load liblog.so: %s\n", dlerror() );
         return;
@@ -522,8 +525,10 @@ static HRESULT android_init( void *arg )
     jclass class;
     jobject object;
     JNIEnv *jni_env;
+    static JavaVM *standalone_vm;
     JavaVM *java_vm;
     void *ntdll;
+    const char *socket_path = getenv( "UMESHU_HOST_SOCKET" );
 
     if (!(ntdll = dlopen( "ntdll.so", RTLD_NOW )) &&
         !(ntdll = dlopen( "libwine_ntdll.so", RTLD_NOW ))) return STATUS_UNSUCCESSFUL;
@@ -532,9 +537,12 @@ static HRESULT android_init( void *arg )
     p_java_object = dlsym( ntdll, "java_object" );
     p_java_gdt_sel = dlsym( ntdll, "java_gdt_sel" );
 
-    object = *p_java_object;
-
-    load_hardware_libs();
+    /* Android ntdll builds with hidden visibility may omit both globals from
+     * .dynsym. Standalone Wine never needs a JNI object. */
+    if (!p_java_vm && socket_path && *socket_path) p_java_vm = &standalone_vm;
+    if (!p_java_vm || (*p_java_vm && !p_java_object)) return STATUS_UNSUCCESSFUL;
+    object = p_java_object ? *p_java_object : NULL;
+    if (*p_java_vm || !socket_path || !*socket_path) load_hardware_libs();
 
     pthread_mutexattr_init( &attr );
     pthread_mutexattr_settype( &attr, PTHREAD_MUTEX_RECURSIVE );
@@ -559,6 +567,12 @@ static HRESULT android_init( void *arg )
         /* the Java VM hijacks %fs for its own purposes, restore it */
         __asm__( "mov %0,%%fs" :: "r" (old_fs) );
 #endif
+    }
+    else if (socket_path && *socket_path)
+    {
+        load_android_libs();
+        if (!umeshu_bridge_init( socket_path )) return STATUS_UNSUCCESSFUL;
+        init_monitors( screen_width, screen_height );
     }
     __wine_set_user_driver( &android_drv_funcs, WINE_GDI_DRIVER_VERSION );
     return STATUS_SUCCESS;

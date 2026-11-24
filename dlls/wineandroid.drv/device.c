@@ -1193,6 +1193,7 @@ static int android_ioctl( enum android_ioctl code, void *in, DWORD in_size, void
     IO_STATUS_BLOCK iosb;
     NTSTATUS status;
 
+    if (umeshu_bridge_is_active()) return -ENODEV;
     if (!device)
     {
         OBJECT_ATTRIBUTES attr;

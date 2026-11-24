@@ -10,5 +10,6 @@ SOURCES = \
 	init.c \
 	keyboard.c \
 	opengl.c \
+	umeshu_bridge.c \
 	window.c \
 	wine.svg

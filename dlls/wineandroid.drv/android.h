@@ -78,6 +78,16 @@ extern int ioctl_set_cursor( int id, int width, int height,
  * USER driver
  */
 
+extern BOOL umeshu_bridge_init( const char *path );
+extern BOOL umeshu_bridge_is_active(void);
+extern BOOL umeshu_bridge_process_events(void);
+extern void umeshu_bridge_thread_detach(void);
+extern void umeshu_bridge_destroy_window( HWND hwnd );
+extern void umeshu_bridge_activate( HWND hwnd, HWND previous );
+extern void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *rects, UINT style );
+extern BOOL umeshu_bridge_attach_native_window( uint32_t generation, ANativeWindow *window );
+extern BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *rect, const RECT *dirty,
+                                         const BITMAPINFO *info, const DWORD *bits, const RECT *clips, UINT count );
 extern pthread_mutex_t win_data_mutex;
 extern INT ANDROID_GetKeyNameText( LONG lparam, LPWSTR buffer, INT size );
 extern UINT ANDROID_MapVirtualKeyEx( UINT code, UINT maptype, HKL hkl );

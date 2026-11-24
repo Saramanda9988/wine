@@ -174,7 +174,7 @@ struct java_event
 
 static struct list event_queue = LIST_INIT( event_queue );
 static struct java_event *current_event;
-static int event_pipe[2];
+static int event_pipe[2] = {-1, -1};
 static DWORD desktop_tid;
 
 /***********************************************************************
@@ -184,9 +184,10 @@ int send_event( const union event_data *data )
 {
     int res;
 
+    if (event_pipe[1] < 0) return -1;
     if ((res = write( event_pipe[1], data, sizeof(*data) )) != sizeof(*data))
     {
-        p__android_log_print( ANDROID_LOG_ERROR, "wine", "failed to send event" );
+        if (p__android_log_print) p__android_log_print( ANDROID_LOG_ERROR, "wine", "failed to send event" );
         return -1;
     }
     return 0;
@@ -588,6 +589,7 @@ static void android_surface_set_clip( struct window_surface *window_surface, con
 
     free( surface->clip_rects );
     surface->clip_rects = NULL;
+    surface->clip_count = 0;
 
     if (!count || !(surface->clip_rects = malloc( count * sizeof(*rects) ))) return;
     memcpy( surface->clip_rects, rects, count * sizeof(*rects) );
@@ -604,6 +606,10 @@ static BOOL android_surface_flush( struct window_surface *window_surface, const 
     struct android_window_surface *surface = get_android_surface( window_surface );
     ANativeWindow_Buffer buffer;
     ARect rc;
+
+    if (umeshu_bridge_is_active())
+        return umeshu_bridge_flush_surface( window_surface, rect, dirty, color_info, color_bits,
+                                            surface->clip_rects, surface->clip_count );
 
     rc.left   = dirty->left;
     rc.top    = dirty->top;
@@ -674,7 +680,7 @@ static void android_surface_destroy( struct window_surface *window_surface )
     TRACE( "freeing %p\n", surface );
 
     free( surface->clip_rects );
-    release_ioctl_window( surface->window );
+    if (surface->window) release_ioctl_window( surface->window );
 }
 
 static const struct window_surface_funcs android_surface_funcs =
@@ -708,7 +714,7 @@ static struct window_surface *create_surface( HWND hwnd, const RECT *rect )
     if ((window_surface = window_surface_create( sizeof(*surface), &android_surface_funcs, hwnd, rect, info, 0 )))
     {
         surface = get_android_surface( window_surface );
-        surface->window = get_ioctl_window( hwnd );
+        if (!umeshu_bridge_is_active()) surface->window = get_ioctl_window( hwnd );
     }
 
     return window_surface;
@@ -943,7 +949,7 @@ LRESULT ANDROID_DesktopWindowProc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
     switch (msg)
     {
     case WM_PARENTNOTIFY:
-        if (LOWORD(wp) == WM_DESTROY) destroy_ioctl_window( (HWND)lp, FALSE );
+        if (!umeshu_bridge_is_active() && LOWORD(wp) == WM_DESTROY) destroy_ioctl_window( (HWND)lp, FALSE );
         break;
     }
     return NtUserMessageCall( hwnd, msg, wp, lp, 0, NtUserDefWindowProc, FALSE );
@@ -955,6 +961,7 @@ LRESULT ANDROID_DesktopWindowProc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
  */
 BOOL ANDROID_ProcessEvents( DWORD mask )
 {
+    if (umeshu_bridge_is_active()) return umeshu_bridge_process_events();
     if (GetCurrentThreadId() == desktop_tid)
     {
         /* don't process nested events */
@@ -971,6 +978,7 @@ BOOL ANDROID_CreateWindow( HWND hwnd )
 {
     TRACE( "%p\n", hwnd );
 
+    if (umeshu_bridge_is_active()) return TRUE;
     if (hwnd == NtUserGetDesktopWindow())
     {
         struct android_win_data *data;
@@ -991,6 +999,7 @@ void ANDROID_DestroyWindow( HWND hwnd )
 {
     struct android_win_data *data;
 
+    if (umeshu_bridge_is_active()) { umeshu_bridge_destroy_window( hwnd ); return; }
     if (!(data = get_win_data( hwnd ))) return;
     free_win_data( data );
 }
@@ -1021,8 +1030,10 @@ static struct android_win_data *create_win_data( HWND hwnd, const struct window_
  */
 BOOL ANDROID_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const struct window_rects *rects )
 {
-    struct android_win_data *data = get_win_data( hwnd );
+    struct android_win_data *data;
 
+    if (umeshu_bridge_is_active()) return NtUserGetAncestor( hwnd, GA_PARENT ) == NtUserGetDesktopWindow();
+    data = get_win_data( hwnd );
     TRACE( "hwnd %p, swp_flags %#x, shaped %u, rects %s\n", hwnd, swp_flags, shaped, debugstr_window_rects( rects ) );
 
     if (!data && !(data = create_win_data( hwnd, rects ))) return FALSE; /* use default surface */
@@ -1043,6 +1054,12 @@ BOOL ANDROID_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_r
     TRACE( "hwnd %p, layered %u, surface_rect %s, surface %p\n", hwnd, layered, wine_dbgstr_rect( surface_rect ), surface );
 
     if ((previous = *surface) && previous->funcs == &android_surface_funcs) return TRUE;
+    if (umeshu_bridge_is_active())
+    {
+        if (previous) window_surface_release( previous );
+        *surface = create_surface( hwnd, surface_rect );
+        return !!*surface;
+    }
     if (!(data = get_win_data( hwnd ))) return TRUE; /* use default surface */
     if (previous) window_surface_release( previous );
 
@@ -1062,6 +1079,12 @@ void ANDROID_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UI
     struct android_win_data *data;
     UINT new_style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
     HWND owner = 0;
+
+    if (umeshu_bridge_is_active())
+    {
+        umeshu_bridge_window_changed( hwnd, new_rects, new_style );
+        return;
+    }
 
     if (!(data = get_win_data( hwnd ))) return;
     data->rects = *new_rects;
@@ -1101,6 +1124,11 @@ void ANDROID_SetParent( HWND hwnd, HWND parent, HWND old_parent )
 {
     struct android_win_data *data;
 
+    if (umeshu_bridge_is_active())
+    {
+        if (parent != NtUserGetDesktopWindow()) umeshu_bridge_destroy_window( hwnd );
+        return;
+    }
     if (parent == old_parent) return;
     if (!(data = get_win_data( hwnd ))) return;
 
@@ -1117,6 +1145,7 @@ void ANDROID_SetParent( HWND hwnd, HWND parent, HWND old_parent )
  */
 void ANDROID_SetCapture( HWND hwnd, UINT flags )
 {
+    if (umeshu_bridge_is_active()) return;
     if (!(flags & (GUI_INMOVESIZE | GUI_INMENUMODE))) return;
     ioctl_set_capture( hwnd );
 }
@@ -1149,6 +1178,7 @@ static BOOL get_icon_info( HICON handle, ICONINFOEXW *ret )
  */
 void ANDROID_SetCursor( HWND hwnd, HCURSOR handle )
 {
+    if (umeshu_bridge_is_active()) return;
     if (handle)
     {
         unsigned int width = 0, height = 0, *bits = NULL;

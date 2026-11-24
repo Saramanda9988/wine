@@ -204,6 +204,7 @@ UINT ANDROID_OpenGLInit( UINT version, const struct opengl_funcs *opengl_funcs, 
         ERR( "version mismatch, opengl32 wants %u but driver has %u\n", version, WINE_OPENGL_DRIVER_VERSION );
         return STATUS_INVALID_PARAMETER;
     }
+    if (umeshu_bridge_is_active()) return STATUS_NOT_SUPPORTED;
     if (!opengl_funcs->egl_handle) return STATUS_NOT_SUPPORTED;
     if (!(opengl_handle = dlopen( SONAME_LIBGLESV2, RTLD_NOW|RTLD_GLOBAL )))
     {
