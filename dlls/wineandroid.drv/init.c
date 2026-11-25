@@ -589,3 +589,53 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
 
 
 C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
+
+#ifdef _WIN64
+
+static NTSTATUS wow64_dispatch_ioctl( void *arg )
+{
+    return STATUS_NOT_SUPPORTED;
+}
+
+static NTSTATUS wow64_init( void *arg )
+{
+    struct
+    {
+        ULONG register_window_callback;
+        UINT64 start_device_callback;
+    } *params32 = arg;
+    struct init_params params;
+
+    params.register_window_callback = (PNTAPCFUNC)UlongToPtr( params32->register_window_callback );
+    params.start_device_callback = params32->start_device_callback;
+    return android_init( &params );
+}
+
+static NTSTATUS wow64_register_window( void *arg )
+{
+    struct
+    {
+        ULONG arg1;
+        ULONG arg2;
+        ULONG arg3;
+    } *params32 = arg;
+    struct register_window_params params;
+
+    params.arg1 = params32->arg1;
+    params.arg2 = params32->arg2;
+    params.arg3 = params32->arg3;
+    return android_register_window( &params );
+}
+
+const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+{
+    wow64_dispatch_ioctl,
+    wow64_init,
+    android_java_init,
+    android_java_uninit,
+    wow64_register_window,
+};
+
+C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
+
+#endif /* _WIN64 */
