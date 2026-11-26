@@ -184,14 +184,25 @@ static typeof(ANativeWindow_unlockAndPost) *post_window;
 static typeof(ANativeWindow_setBuffersGeometry) *set_geometry;
 static int (*create_shared_memory)( const char *, size_t );
 
+#define UMESHU_RING_SLOTS 4
+struct shared_slot
+{
+    DWORD *bits;
+    size_t size;
+    uint32_t generation;
+    int width, height;
+    BOOL dirty_full;
+    RECT dirty;
+};
+
 static struct
 {
     DWORD *bits;
     size_t size;
     int width, height;
     uint32_t slot;
-    uint64_t digest;
-} buffer = {.slot = UMESHU_MAX_SWAPCHAIN_SLOTS - 1};
+} buffer = {.slot = UMESHU_RING_SLOTS - 1};
+static struct shared_slot ring_slots[UMESHU_RING_SLOTS];
 
 BOOL umeshu_bridge_is_active(void) { return enabled; }
 
@@ -427,11 +438,22 @@ void umeshu_bridge_thread_detach(void)
     pthread_mutex_unlock( &mutex );
 }
 
+static void discard_ring_slots(void)
+{
+    unsigned int i;
+    for (i = 0; i < UMESHU_RING_SLOTS; ++i)
+    {
+        if (ring_slots[i].bits) munmap( ring_slots[i].bits, ring_slots[i].size );
+        memset( &ring_slots[i], 0, sizeof(ring_slots[i]) );
+    }
+    buffer.slot = UMESHU_RING_SLOTS - 1;
+}
+
 static void discard_buffer(void)
 {
+    discard_ring_slots();
     if (buffer.bits) munmap( buffer.bits, buffer.size );
     buffer.bits = NULL;
-    buffer.digest = 0;
     full_redraw = TRUE;
 }
 
@@ -616,33 +638,110 @@ static BOOL prepare_buffer( int width, int height )
     return TRUE;
 }
 
-/* v2 has no consumer-done fence for a CPU slot. A slow host can still be
- * reading a previous FRAME_PRESENT after sendmsg returns. Keep the converted
- * image across flushes but publish a stable snapshot for each shared frame. */
-static BOOL register_snapshot(void)
+static void union_rect( RECT *dst, const RECT *a, const RECT *b )
 {
-    struct umeshu_buffer_register_payload reg = {.window_id = 1, .generation = delivery.surface_generation,
-        .width = buffer.width, .height = buffer.height, .stride_pixels = buffer.width,
-        .slot_index = (buffer.slot + 1) % UMESHU_MAX_SWAPCHAIN_SLOTS, .ahb_format = WINDOW_FORMAT_RGBA_8888};
-    BOOL ok = FALSE;
-    void *bits;
-    int fd = -1;
-#ifdef __NR_memfd_create
-    fd = syscall( __NR_memfd_create, "umeshu_gdi", MFD_CLOEXEC );
-    if (fd >= 0 && ftruncate( fd, buffer.size )) { close( fd ); fd = -1; }
-#endif
-    if (fd < 0 && create_shared_memory) fd = create_shared_memory( "umeshu_gdi", buffer.size );
-    if (fd < 0) return FALSE;
-    bits = mmap( NULL, buffer.size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0 );
-    if (bits != MAP_FAILED)
+    if (IsRectEmpty( a )) { *dst = *b; return; }
+    if (IsRectEmpty( b )) { *dst = *a; return; }
+    dst->left = min( a->left, b->left );
+    dst->top = min( a->top, b->top );
+    dst->right = max( a->right, b->right );
+    dst->bottom = max( a->bottom, b->bottom );
+}
+
+static void copy_rect_pixels( DWORD *dst, const DWORD *src, int width, const RECT *r )
+{
+    int y, row_w = r->right - r->left;
+    if (row_w <= 0 || r->bottom <= r->top) return;
+    if (r->left == 0 && r->right == width)
     {
-        memcpy( bits, buffer.bits, buffer.size );
-        munmap( bits, buffer.size );
-        ok = send_packet( control_fd, UMESHU_MSG_BUFFER_REGISTER, &reg, sizeof(reg), fd );
-        if (ok) buffer.slot = reg.slot_index;
+        memcpy( dst + (size_t)r->top * width,
+                src + (size_t)r->top * width,
+                (size_t)(r->bottom - r->top) * width * sizeof(DWORD) );
+        return;
     }
-    close( fd );
-    return ok;
+    for (y = r->top; y < r->bottom; ++y)
+        memcpy( dst + (size_t)y * width + r->left,
+                src + (size_t)y * width + r->left,
+                (size_t)row_w * sizeof(DWORD) );
+}
+
+/* Reuse a ring of persistent shared-memory slots registered once per
+ * (generation, width, height) so steady-state frames avoid per-frame
+ * memfd_create, page faults, mmap/munmap, and SCM_RIGHTS fd passing. */
+static BOOL publish_ring_frame( const RECT *damage, BOOL full )
+{
+    uint32_t next_slot = (buffer.slot + 1) % UMESHU_RING_SLOTS;
+    struct shared_slot *slot = &ring_slots[next_slot];
+    unsigned int i;
+
+    if (!slot->bits || slot->generation != delivery.surface_generation ||
+        slot->width != buffer.width || slot->height != buffer.height)
+    {
+        struct umeshu_buffer_register_payload reg = {
+            .window_id = 1,
+            .generation = delivery.surface_generation,
+            .width = buffer.width,
+            .height = buffer.height,
+            .stride_pixels = buffer.width,
+            .slot_index = next_slot,
+            .ahb_format = WINDOW_FORMAT_RGBA_8888,
+        };
+        void *bits;
+        int fd = -1;
+
+        if (slot->bits) munmap( slot->bits, slot->size );
+        memset( slot, 0, sizeof(*slot) );
+#ifdef __NR_memfd_create
+        fd = syscall( __NR_memfd_create, "umeshu_gdi", MFD_CLOEXEC );
+        if (fd >= 0 && ftruncate( fd, buffer.size )) { close( fd ); fd = -1; }
+#endif
+        if (fd < 0 && create_shared_memory) fd = create_shared_memory( "umeshu_gdi", buffer.size );
+        if (fd < 0) return FALSE;
+        bits = mmap( NULL, buffer.size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0 );
+        if (bits == MAP_FAILED)
+        {
+            close( fd );
+            return FALSE;
+        }
+        memcpy( bits, buffer.bits, buffer.size );
+        if (!send_packet( control_fd, UMESHU_MSG_BUFFER_REGISTER, &reg, sizeof(reg), fd ))
+        {
+            close( fd );
+            munmap( bits, buffer.size );
+            return FALSE;
+        }
+        close( fd );
+        slot->bits = bits;
+        slot->size = buffer.size;
+        slot->generation = delivery.surface_generation;
+        slot->width = buffer.width;
+        slot->height = buffer.height;
+        slot->dirty_full = FALSE;
+        SetRectEmpty( &slot->dirty );
+    }
+    else
+    {
+        if (full || slot->dirty_full)
+            memcpy( slot->bits, buffer.bits, buffer.size );
+        else
+        {
+            RECT sync;
+            union_rect( &sync, &slot->dirty, damage );
+            copy_rect_pixels( slot->bits, buffer.bits, buffer.width, &sync );
+        }
+        slot->dirty_full = FALSE;
+        SetRectEmpty( &slot->dirty );
+    }
+
+    for (i = 0; i < UMESHU_RING_SLOTS; ++i)
+    {
+        if (i == next_slot || !ring_slots[i].bits) continue;
+        if (full) ring_slots[i].dirty_full = TRUE;
+        else if (!ring_slots[i].dirty_full) union_rect( &ring_slots[i].dirty, &ring_slots[i].dirty, damage );
+    }
+    __atomic_thread_fence( __ATOMIC_RELEASE );
+    buffer.slot = next_slot;
+    return TRUE;
 }
 
 /* Android may return a larger damage rectangle after acquiring an older
@@ -696,34 +795,110 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
         if (!full_redraw) goto done;
         SetRectEmpty( &area );
     }
-    if (full_redraw) { memset( buffer.bits, 0, buffer.size ); buffer.digest = 0; }
-    for (y = area.top; y < area.bottom; ++y)
+    if (full_redraw) memset( buffer.bits, 0, buffer.size );
     {
-        const DWORD *src = bits + (size_t)(y - rect->top) * src_width + (area.left - rect->left);
-        size_t index = (size_t)(y - crop.top) * width + (area.left - crop.left);
-        const RECT *span;
-        if (clips) while (band < clips + count && band->bottom <= y) ++band;
-        span = band;
-        for (x = area.left; x < area.right; ++x, ++src, ++index)
+        RECT changed = {0, 0, 0, 0};
+        BOOL any_changed = FALSE;
+
+        if (!surface->clip_region && !surface->alpha_mask && alpha == 255 && surface->color_key == CLR_INVALID)
         {
-            DWORD pixel = *src, r = (pixel >> 16) & 255, g = (pixel >> 8) & 255, b = pixel & 255;
-            DWORD a = surface->alpha_mask ? pixel >> 24 : alpha;
-            if (!surface->alpha_mask && alpha != 255) { r = r * a / 255; g = g * a / 255; b = b * a / 255; }
-            if (clips) while (span < clips + count && span->top <= y && span->right <= x) ++span;
-            if ((surface->clip_region && (!span || span == clips + count || span->top > y || span->left > x)) ||
-                (pixel & 0xffffff) == surface->color_key) pixel = 0;
-            else pixel = (a << 24) | (b << 16) | (g << 8) | r;
-            /* Position-weighted incremental digest of the complete image. */
-            buffer.digest += ((uint64_t)pixel - buffer.bits[index]) * (2 * (uint64_t)index + 1);
-            buffer.bits[index] = pixel;
+            for (y = area.top; y < area.bottom; ++y)
+            {
+                const DWORD *src = bits + (size_t)(y - rect->top) * src_width + (area.left - rect->left);
+                DWORD *dst = buffer.bits + (size_t)(y - crop.top) * width + (area.left - crop.left);
+                int n = area.right - area.left;
+                if (full_redraw)
+                {
+                    for (x = 0; x < n; ++x)
+                    {
+                        DWORD p = src[x];
+                        dst[x] = 0xff000000u | ((p & 0x00ff0000u) >> 16) | (p & 0x0000ff00u) | ((p & 0x000000ffu) << 16);
+                    }
+                }
+                else
+                {
+                    int first = -1, last = -1;
+                    for (x = 0; x < n; ++x)
+                    {
+                        DWORD p = src[x];
+                        DWORD rgba = 0xff000000u | ((p & 0x00ff0000u) >> 16) | (p & 0x0000ff00u) | ((p & 0x000000ffu) << 16);
+                        if (dst[x] != rgba)
+                        {
+                            dst[x] = rgba;
+                            if (first < 0) first = x;
+                            last = x;
+                        }
+                    }
+                    if (first >= 0)
+                    {
+                        int row_y = y - crop.top;
+                        int left_x = (area.left - crop.left) + first;
+                        int right_x = (area.left - crop.left) + last + 1;
+                        if (!any_changed)
+                        {
+                            SetRect( &changed, left_x, row_y, right_x, row_y + 1 );
+                            any_changed = TRUE;
+                        }
+                        else
+                        {
+                            if (left_x < changed.left) changed.left = left_x;
+                            if (right_x > changed.right) changed.right = right_x;
+                            changed.bottom = row_y + 1;
+                        }
+                    }
+                }
+            }
         }
+        else
+        {
+            for (y = area.top; y < area.bottom; ++y)
+            {
+                const DWORD *src = bits + (size_t)(y - rect->top) * src_width + (area.left - rect->left);
+                size_t index = (size_t)(y - crop.top) * width + (area.left - crop.left);
+                const RECT *span;
+                if (clips) while (band < clips + count && band->bottom <= y) ++band;
+                span = band;
+                for (x = area.left; x < area.right; ++x, ++src, ++index)
+                {
+                    DWORD pixel = *src, r = (pixel >> 16) & 255, g = (pixel >> 8) & 255, b = pixel & 255;
+                    DWORD a = surface->alpha_mask ? pixel >> 24 : alpha;
+                    if (!surface->alpha_mask && alpha != 255) { r = r * a / 255; g = g * a / 255; b = b * a / 255; }
+                    if (clips) while (span < clips + count && span->top <= y && span->right <= x) ++span;
+                    if ((surface->clip_region && (!span || span == clips + count || span->top > y || span->left > x)) ||
+                        (pixel & 0xffffff) == surface->color_key) pixel = 0;
+                    else pixel = (a << 24) | (b << 16) | (g << 8) | r;
+                    if (buffer.bits[index] != pixel)
+                    {
+                        buffer.bits[index] = pixel;
+                        if (!full_redraw)
+                        {
+                            int px = x - crop.left, py = y - crop.top;
+                            if (!any_changed)
+                            {
+                                SetRect( &changed, px, py, px + 1, py + 1 );
+                                any_changed = TRUE;
+                            }
+                            else
+                            {
+                                if (px < changed.left) changed.left = px;
+                                if (px + 1 > changed.right) changed.right = px + 1;
+                                if (py < changed.top) changed.top = py;
+                                if (py + 1 > changed.bottom) changed.bottom = py + 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!full_redraw && !any_changed) goto done;
+        if (full_redraw) SetRect( &damage, 0, 0, width, height );
+        else damage = changed;
     }
-    if (full_redraw) SetRect( &damage, 0, 0, width, height );
-    else { damage = area; OffsetRect( &damage, -crop.left, -crop.top ); }
     if (native_window) ok = umeshu_bridge_present_native_window( &damage );
-    else if ((ok = register_snapshot()))
+    else if ((ok = publish_ring_frame( &damage, full_redraw )))
     {
-        frame.frame_digest = buffer.digest;
+        frame.frame_digest = frame_number + 1;
         frame.slot_index = buffer.slot;
         frame.generation = delivery.surface_generation;
         frame.width = width;
