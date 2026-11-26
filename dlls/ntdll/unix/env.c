@@ -720,6 +720,25 @@ static const NLS_LOCALE_DATA *get_win_locale( const NLS_LOCALE_HEADER *header, c
 }
 
 
+#ifdef __ANDROID__
+static BOOL is_bionic_default_locale( const char *name )
+{
+    return !name || !name[0] || !strcmp( name, "C" ) ||
+           !strcmp( name, "POSIX" ) || !strncmp( name, "C.", 2 );
+}
+
+static const char *android_locale_fallback( const char *unix_name, const char *category_env )
+{
+    const char *env;
+
+    if (!is_bionic_default_locale( unix_name )) return unix_name;
+    if ((env = getenv( "LC_ALL" )) && env[0]) return env;
+    if ((env = getenv( category_env )) && env[0]) return env;
+    if ((env = getenv( "LANG" )) && env[0]) return env;
+    return unix_name;
+}
+#endif
+
 /******************************************************************
  *		init_locale
  */
@@ -731,8 +750,17 @@ static void init_locale(void)
     char *p;
 
     setlocale( LC_ALL, "" );
+#ifdef __ANDROID__
+    if (!unix_to_win_locale( android_locale_fallback( setlocale( LC_CTYPE, NULL ), "LC_CTYPE" ),
+                             system_locale ))
+        system_locale[0] = 0;
+    if (!unix_to_win_locale( android_locale_fallback( setlocale( LC_MESSAGES, NULL ), "LC_MESSAGES" ),
+                             user_locale ))
+        user_locale[0] = 0;
+#else
     if (!unix_to_win_locale( setlocale( LC_CTYPE, NULL ), system_locale )) system_locale[0] = 0;
     if (!unix_to_win_locale( setlocale( LC_MESSAGES, NULL ), user_locale )) user_locale[0] = 0;
+#endif
 
 #ifdef __APPLE__
     if (!system_locale[0])
