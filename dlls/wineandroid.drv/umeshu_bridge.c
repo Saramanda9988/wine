@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdbool.h>
 #include <linux/memfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -16,7 +17,10 @@
 #include <unistd.h>
 #include "android.h"
 #include "umeshu_protocol.h"
+#include "wine/debug.h"
 #include "wine/server.h"
+
+WINE_DEFAULT_DEBUG_CHANNEL(android);
 
 #define CHECK_SIZE(name, n) _Static_assert(sizeof(struct umeshu_##name) == (n), #name)
 CHECK_SIZE(packet_header, 16);
@@ -183,6 +187,34 @@ static typeof(ANativeWindow_lock) *lock_window;
 static typeof(ANativeWindow_unlockAndPost) *post_window;
 static typeof(ANativeWindow_setBuffersGeometry) *set_geometry;
 static int (*create_shared_memory)( const char *, size_t );
+
+struct AHardwareBuffer;
+
+struct umeshu_ahb_desc
+{
+    uint32_t width;
+    uint32_t height;
+    uint32_t layers;
+    uint32_t format;
+    uint64_t usage;
+    uint32_t stride;
+    uint32_t rfu0;
+    uint64_t rfu1;
+};
+_Static_assert(sizeof(struct umeshu_ahb_desc) == 40, "AHardwareBuffer_Desc");
+
+#define UMESHU_AHB_FORMAT_R8G8B8A8_UNORM     1u
+#define UMESHU_AHB_USAGE_GPU_SAMPLED_IMAGE   (1ULL << 8)
+#define UMESHU_AHB_USAGE_GPU_FRAMEBUFFER     (1ULL << 9)
+#define UMESHU_AHB_USAGE_COMPOSER_OVERLAY    (1ULL << 11)
+#define UMESHU_AHB_USAGE_REQUIRED            (UMESHU_AHB_USAGE_GPU_SAMPLED_IMAGE | \
+                                              UMESHU_AHB_USAGE_GPU_FRAMEBUFFER | \
+                                              UMESHU_AHB_USAGE_COMPOSER_OVERLAY)
+
+static int  (*ahb_allocate)( const struct umeshu_ahb_desc *desc, struct AHardwareBuffer **out );
+static void (*ahb_release)( struct AHardwareBuffer *buffer );
+static void (*ahb_describe)( const struct AHardwareBuffer *buffer, struct umeshu_ahb_desc *out );
+static int  (*ahb_send_handle)( const struct AHardwareBuffer *buffer, int socket_fd );
 
 #define UMESHU_RING_SLOTS 4
 struct shared_slot
@@ -490,7 +522,8 @@ static void *control_reader( void *unused )
             if (p.delivery.surface_generation == delivery.surface_generation && !attached) break;
             if (p.delivery.surface_generation != delivery.surface_generation) drop_surface();
             delivery = p.delivery;
-            if (delivery.producer != UMESHU_BACKEND_GDI_SURFACE) { drop_surface(); break; }
+            if (delivery.producer != UMESHU_BACKEND_GDI_SURFACE &&
+                delivery.producer != UMESHU_BACKEND_VULKAN_SWAPCHAIN) { drop_surface(); break; }
             if (pending_window && pending_generation <= delivery.surface_generation)
             {
                 if (pending_generation == delivery.surface_generation)
@@ -574,6 +607,10 @@ BOOL umeshu_bridge_init( const char *path )
     RESOLVE( set_geometry, ANativeWindow_setBuffersGeometry );
     RESOLVE( lock_window, ANativeWindow_lock );
     RESOLVE( post_window, ANativeWindow_unlockAndPost );
+    RESOLVE( ahb_allocate, AHardwareBuffer_allocate );
+    RESOLVE( ahb_release, AHardwareBuffer_release );
+    RESOLVE( ahb_describe, AHardwareBuffer_describe );
+    RESOLVE( ahb_send_handle, AHardwareBuffer_sendHandleToUnixSocket );
 #undef RESOLVE
     if (android) create_shared_memory = dlsym( android, "ASharedMemory_create" );
     control_fd = fd;
@@ -916,4 +953,717 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
 done:
     pthread_mutex_unlock( &mutex );
     return ok;
+}
+
+/* Virtual ANativeWindow backed by AHardwareBuffer slots for Vulkan WSI.
+ * Lock order: never hold both vk_window->lock and the global bridge mutex
+ * simultaneously so deadlocks with control_reader or GDI flushes are impossible. */
+enum
+{
+    UMESHU_NWQ_CONSUMER_USAGE_BITS               = 10,
+    UMESHU_NWQ_STICKY_TRANSFORM                  = 11,
+    UMESHU_NWQ_DEFAULT_DATASPACE                 = 12,
+    UMESHU_NWQ_BUFFER_AGE                        = 13,
+    UMESHU_NWQ_LAST_DEQUEUE_DURATION             = 14,
+    UMESHU_NWQ_LAST_QUEUE_DURATION               = 15,
+    UMESHU_NWQ_LAYER_COUNT                       = 16,
+    UMESHU_NWQ_IS_VALID                          = 17,
+    UMESHU_NWQ_FRAME_TIMESTAMPS_SUPPORTS_PRESENT = 18,
+    UMESHU_NWQ_CONSUMER_IS_PROTECTED             = 19,
+    UMESHU_NWQ_DATASPACE                         = 20,
+    UMESHU_NWQ_MAX_BUFFER_COUNT                  = 21,
+};
+
+enum
+{
+    UMESHU_NWP_SET_BUFFERS_STICKY_TRANSFORM   = 17,
+    UMESHU_NWP_SET_BUFFERS_DATASPACE          = 19,
+    UMESHU_NWP_SET_SURFACE_DAMAGE             = 20,
+    UMESHU_NWP_SET_SHARED_BUFFER_MODE         = 21,
+    UMESHU_NWP_SET_AUTO_REFRESH               = 22,
+    UMESHU_NWP_ENABLE_FRAME_TIMESTAMPS        = 25,
+    UMESHU_NWP_GET_WIDE_COLOR_SUPPORT         = 28,
+    UMESHU_NWP_GET_HDR_SUPPORT                = 29,
+    UMESHU_NWP_SET_USAGE64                    = 30,
+    UMESHU_NWP_GET_CONSUMER_USAGE64           = 31,
+    UMESHU_NWP_SET_AUTO_PREROTATION           = 35,
+    UMESHU_NWP_SET_DEQUEUE_TIMEOUT            = 37,
+    UMESHU_NWP_SET_FRAME_RATE                 = 40,
+    UMESHU_NWP_ALLOCATE_BUFFERS               = 45,
+    UMESHU_NWP_SET_FRAME_TIMELINE_INFO        = 48,
+    UMESHU_NWP_SET_BUFFERS_ADDITIONAL_OPTIONS = 50,
+};
+
+struct umeshu_vk_slot
+{
+    struct AHardwareBuffer *ahb;
+    uint32_t width;
+    uint32_t height;
+    uint32_t req_format;
+    uint32_t ahb_format;
+    uint64_t usage;
+    uint32_t stride;
+    uint32_t registered_gen;
+    BOOL dequeued;
+};
+
+struct umeshu_vk_window
+{
+    struct ANativeWindow base;
+    int32_t ref;
+    pthread_mutex_t lock;
+    HWND hwnd;
+    uint32_t user_width;
+    uint32_t user_height;
+    uint32_t default_width;
+    uint32_t default_height;
+    uint32_t format;
+    uint64_t usage;
+    uint32_t buffer_count;
+    uint32_t next_slot;
+    int swap_interval;
+    int connected_api;
+    uint32_t last_geom_width;
+    uint32_t last_geom_height;
+    uint32_t last_geom_gen;
+    struct umeshu_vk_slot slots[UMESHU_MAX_SWAPCHAIN_SLOTS];
+};
+
+_Static_assert(offsetof(struct umeshu_vk_window, base) == 0, "umeshu_vk_window base offset");
+
+static void vk_window_get_hwnd_size( HWND hwnd, uint32_t *out_w, uint32_t *out_h )
+{
+    RECT rc;
+    if (hwnd && NtUserGetClientRect( hwnd, &rc, NtUserGetDpiForWindow( hwnd ) ) &&
+        rc.right > rc.left && rc.bottom > rc.top)
+    {
+        *out_w = (uint32_t)(rc.right - rc.left);
+        *out_h = (uint32_t)(rc.bottom - rc.top);
+        return;
+    }
+    *out_w = screen_width ? screen_width : 1280;
+    *out_h = screen_height ? screen_height : 720;
+}
+
+static void vk_window_inc_ref( struct android_native_base_t *base )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)base;
+    __atomic_add_fetch( &win->ref, 1, __ATOMIC_RELAXED );
+}
+
+static void vk_window_dec_ref( struct android_native_base_t *base )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)base;
+    if (__atomic_sub_fetch( &win->ref, 1, __ATOMIC_ACQ_REL ) == 0)
+    {
+        unsigned int i;
+        for (i = 0; i < UMESHU_MAX_SWAPCHAIN_SLOTS; ++i)
+        {
+            if (win->slots[i].ahb) ahb_release( win->slots[i].ahb );
+        }
+        pthread_mutex_destroy( &win->lock );
+        free( win );
+    }
+}
+
+static int vk_window_set_swap_interval( struct ANativeWindow *window, int interval )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)window;
+    pthread_mutex_lock( &win->lock );
+    win->swap_interval = interval;
+    pthread_mutex_unlock( &win->lock );
+    return 0;
+}
+
+static int vk_window_query( const struct ANativeWindow *window, int what, int *value )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)window;
+    int ret = 0;
+
+    if (!value) return -EINVAL;
+    pthread_mutex_lock( &win->lock );
+    switch (what)
+    {
+    case NATIVE_WINDOW_WIDTH:
+        *value = (int)(win->user_width ? win->user_width : win->default_width);
+        break;
+    case NATIVE_WINDOW_HEIGHT:
+        *value = (int)(win->user_height ? win->user_height : win->default_height);
+        break;
+    case NATIVE_WINDOW_FORMAT:
+        *value = (int)(win->format ? win->format : UMESHU_AHB_FORMAT_R8G8B8A8_UNORM);
+        break;
+    case NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS:
+        *value = 1;
+        break;
+    case NATIVE_WINDOW_QUEUES_TO_WINDOW_COMPOSER:
+        *value = 1;
+        break;
+    case NATIVE_WINDOW_CONCRETE_TYPE:
+        *value = 1;
+        break;
+    case NATIVE_WINDOW_DEFAULT_WIDTH:
+        *value = (int)win->default_width;
+        break;
+    case NATIVE_WINDOW_DEFAULT_HEIGHT:
+        *value = (int)win->default_height;
+        break;
+    case NATIVE_WINDOW_TRANSFORM_HINT:
+        *value = 0;
+        break;
+    case NATIVE_WINDOW_CONSUMER_RUNNING_BEHIND:
+        *value = 0;
+        break;
+    case UMESHU_NWQ_CONSUMER_USAGE_BITS:
+        *value = (int)UMESHU_AHB_USAGE_REQUIRED;
+        break;
+    case UMESHU_NWQ_STICKY_TRANSFORM:
+    case UMESHU_NWQ_DEFAULT_DATASPACE:
+    case UMESHU_NWQ_BUFFER_AGE:
+    case UMESHU_NWQ_LAST_DEQUEUE_DURATION:
+    case UMESHU_NWQ_LAST_QUEUE_DURATION:
+    case UMESHU_NWQ_FRAME_TIMESTAMPS_SUPPORTS_PRESENT:
+    case UMESHU_NWQ_CONSUMER_IS_PROTECTED:
+    case UMESHU_NWQ_DATASPACE:
+        *value = 0;
+        break;
+    case UMESHU_NWQ_LAYER_COUNT:
+    case UMESHU_NWQ_IS_VALID:
+        *value = 1;
+        break;
+    case UMESHU_NWQ_MAX_BUFFER_COUNT:
+        *value = UMESHU_MAX_SWAPCHAIN_SLOTS;
+        break;
+    default:
+        WARN( "unsupported vk window query %d\n", what );
+        ret = -EINVAL;
+        break;
+    }
+    pthread_mutex_unlock( &win->lock );
+    return ret;
+}
+
+static int vk_window_perform( struct ANativeWindow *window, int operation, ... )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)window;
+    struct AHardwareBuffer *to_release[UMESHU_MAX_SWAPCHAIN_SLOTS];
+    unsigned int release_count = 0, i;
+    va_list ap;
+    int ret = 0;
+
+    va_start( ap, operation );
+    pthread_mutex_lock( &win->lock );
+    switch (operation)
+    {
+    case NATIVE_WINDOW_SET_USAGE:
+        win->usage = (uint32_t)va_arg( ap, int );
+        break;
+    case UMESHU_NWP_SET_USAGE64:
+        win->usage = va_arg( ap, uint64_t );
+        break;
+    case NATIVE_WINDOW_SET_BUFFER_COUNT:
+    {
+        size_t count = va_arg( ap, size_t );
+        if (count < 1) count = 1;
+        if (count > UMESHU_MAX_SWAPCHAIN_SLOTS) count = UMESHU_MAX_SWAPCHAIN_SLOTS;
+        win->buffer_count = (uint32_t)count;
+        if (win->next_slot >= win->buffer_count) win->next_slot = 0;
+        break;
+    }
+    case NATIVE_WINDOW_SET_BUFFERS_DIMENSIONS:
+    case NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS:
+    {
+        int w = va_arg( ap, int );
+        int h = va_arg( ap, int );
+        if (w < 0 || h < 0) { ret = -EINVAL; break; }
+        win->user_width = (uint32_t)w;
+        win->user_height = (uint32_t)h;
+        break;
+    }
+    case NATIVE_WINDOW_SET_BUFFERS_GEOMETRY:
+    {
+        int w = va_arg( ap, int );
+        int h = va_arg( ap, int );
+        int fmt = va_arg( ap, int );
+        if (w < 0 || h < 0) { ret = -EINVAL; break; }
+        win->user_width = (uint32_t)w;
+        win->user_height = (uint32_t)h;
+        win->format = fmt > 0 ? (uint32_t)fmt : UMESHU_AHB_FORMAT_R8G8B8A8_UNORM;
+        break;
+    }
+    case NATIVE_WINDOW_SET_BUFFERS_FORMAT:
+    {
+        int fmt = va_arg( ap, int );
+        win->format = fmt > 0 ? (uint32_t)fmt : UMESHU_AHB_FORMAT_R8G8B8A8_UNORM;
+        break;
+    }
+    case NATIVE_WINDOW_API_CONNECT:
+        win->connected_api = va_arg( ap, int );
+        break;
+    case NATIVE_WINDOW_API_DISCONNECT:
+        (void)va_arg( ap, int );
+        win->connected_api = 0;
+        win->next_slot = 0;
+        win->last_geom_width = 0;
+        win->last_geom_height = 0;
+        win->last_geom_gen = 0;
+        for (i = 0; i < UMESHU_MAX_SWAPCHAIN_SLOTS; ++i)
+        {
+            if (win->slots[i].ahb) to_release[release_count++] = win->slots[i].ahb;
+            memset( &win->slots[i], 0, sizeof(win->slots[i]) );
+        }
+        break;
+    case NATIVE_WINDOW_SET_CROP:
+    case NATIVE_WINDOW_SET_POST_TRANSFORM_CROP:
+        (void)va_arg( ap, const android_native_rect_t * );
+        break;
+    case NATIVE_WINDOW_SET_BUFFERS_TRANSFORM:
+    case NATIVE_WINDOW_SET_SCALING_MODE:
+    case UMESHU_NWP_SET_BUFFERS_STICKY_TRANSFORM:
+    case UMESHU_NWP_SET_BUFFERS_DATASPACE:
+    case UMESHU_NWP_SET_SHARED_BUFFER_MODE:
+    case UMESHU_NWP_SET_AUTO_REFRESH:
+    case UMESHU_NWP_ENABLE_FRAME_TIMESTAMPS:
+    case UMESHU_NWP_SET_AUTO_PREROTATION:
+        (void)va_arg( ap, int );
+        break;
+    case NATIVE_WINDOW_SET_BUFFERS_TIMESTAMP:
+    case UMESHU_NWP_SET_DEQUEUE_TIMEOUT:
+        (void)va_arg( ap, int64_t );
+        break;
+    case UMESHU_NWP_SET_SURFACE_DAMAGE:
+        (void)va_arg( ap, const android_native_rect_t * );
+        (void)va_arg( ap, size_t );
+        break;
+    case UMESHU_NWP_SET_FRAME_RATE:
+    case UMESHU_NWP_ALLOCATE_BUFFERS:
+    case UMESHU_NWP_SET_FRAME_TIMELINE_INFO:
+    case UMESHU_NWP_SET_BUFFERS_ADDITIONAL_OPTIONS:
+        break;
+    case UMESHU_NWP_GET_WIDE_COLOR_SUPPORT:
+    case UMESHU_NWP_GET_HDR_SUPPORT:
+    {
+        bool *out = va_arg( ap, bool * );
+        if (out) *out = false;
+        break;
+    }
+    case UMESHU_NWP_GET_CONSUMER_USAGE64:
+    {
+        uint64_t *out = va_arg( ap, uint64_t * );
+        if (out) *out = UMESHU_AHB_USAGE_REQUIRED;
+        break;
+    }
+    default:
+        WARN( "unsupported vk window perform op %d\n", operation );
+        ret = -ENOSYS;
+        break;
+    }
+    pthread_mutex_unlock( &win->lock );
+    va_end( ap );
+
+    for (i = 0; i < release_count; ++i) ahb_release( to_release[i] );
+    return ret;
+}
+
+/* Serialize an AHardwareBuffer handle through a local socketpair and send
+ * UMESHU_MSG_BUFFER_REGISTER with the peer fd attached via SCM_RIGHTS.
+ * Must be called WITHOUT holding global bridge mutex or win->lock. */
+static BOOL vk_window_register_slot( uint32_t slot_index, struct AHardwareBuffer *ahb,
+                                     uint32_t width, uint32_t height, uint32_t stride,
+                                     uint32_t format, uint32_t *registered_gen_out )
+{
+    int pair[2], err;
+    BOOL ok = FALSE;
+
+    if (socketpair( AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair ) != 0)
+    {
+        ERR( "socketpair failed for vk slot %u: %s\n", slot_index, strerror( errno ) );
+        return FALSE;
+    }
+    if ((err = ahb_send_handle( ahb, pair[0] )) != 0)
+    {
+        ERR( "AHardwareBuffer_sendHandleToUnixSocket failed for vk slot %u: %d\n", slot_index, err );
+        close( pair[0] );
+        close( pair[1] );
+        return FALSE;
+    }
+    close( pair[0] );
+
+    pthread_mutex_lock( &mutex );
+    if (control_fd >= 0 && attached && !shutdown_requested && delivery.surface_generation)
+    {
+        struct umeshu_buffer_register_payload reg = {
+            .window_id = 1,
+            .slot_index = slot_index,
+            .generation = delivery.surface_generation,
+            .width = width,
+            .height = height,
+            .stride_pixels = stride,
+            .ahb_format = format,
+        };
+        if (send_packet( control_fd, UMESHU_MSG_BUFFER_REGISTER, &reg, sizeof(reg), pair[1] ))
+        {
+            *registered_gen_out = delivery.surface_generation;
+            ok = TRUE;
+        }
+        else
+        {
+            ERR( "failed to send UMESHU_MSG_BUFFER_REGISTER for vk slot %u\n", slot_index );
+        }
+    }
+    else
+    {
+        ok = TRUE;
+    }
+    pthread_mutex_unlock( &mutex );
+    close( pair[1] );
+    return ok;
+}
+
+static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativeWindowBuffer **out_buf, int *out_fence )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)window;
+    struct AHardwareBuffer *ahb = NULL, *old_ahb = NULL;
+    uint32_t count, i, chosen = UMESHU_MAX_SWAPCHAIN_SLOTS;
+    uint32_t w, h, fmt, stride = 0, ahb_fmt = 0, reg_gen = 0, current_gen = 0;
+    uint64_t usage;
+    BOOL need_alloc;
+
+    if (!out_buf || !out_fence) return -EINVAL;
+
+    pthread_mutex_lock( &win->lock );
+    count = win->buffer_count;
+    if (count < 1 || count > UMESHU_MAX_SWAPCHAIN_SLOTS) count = 3;
+    for (i = 0; i < count; ++i)
+    {
+        uint32_t idx = (win->next_slot + i) % count;
+        if (!win->slots[idx].dequeued)
+        {
+            chosen = idx;
+            break;
+        }
+    }
+    if (chosen >= count)
+    {
+        pthread_mutex_unlock( &win->lock );
+        return -EAGAIN;
+    }
+
+    w = win->user_width ? win->user_width : win->default_width;
+    h = win->user_height ? win->user_height : win->default_height;
+    if (!w) w = screen_width ? screen_width : 1280;
+    if (!h) h = screen_height ? screen_height : 720;
+    fmt = win->format ? win->format : UMESHU_AHB_FORMAT_R8G8B8A8_UNORM;
+    usage = win->usage | UMESHU_AHB_USAGE_REQUIRED;
+
+    win->slots[chosen].dequeued = TRUE;
+    win->next_slot = (chosen + 1) % count;
+
+    need_alloc = !win->slots[chosen].ahb ||
+                 win->slots[chosen].width != w ||
+                 win->slots[chosen].height != h ||
+                 win->slots[chosen].req_format != fmt ||
+                 win->slots[chosen].usage != usage;
+
+    if (need_alloc)
+    {
+        old_ahb = win->slots[chosen].ahb;
+        win->slots[chosen].ahb = NULL;
+        win->slots[chosen].registered_gen = 0;
+    }
+    else
+    {
+        ahb = win->slots[chosen].ahb;
+        stride = win->slots[chosen].stride;
+        ahb_fmt = win->slots[chosen].ahb_format;
+        reg_gen = win->slots[chosen].registered_gen;
+    }
+    pthread_mutex_unlock( &win->lock );
+
+    if (old_ahb) ahb_release( old_ahb );
+
+    if (need_alloc)
+    {
+        struct umeshu_ahb_desc req = {
+            .width = w,
+            .height = h,
+            .layers = 1,
+            .format = fmt,
+            .usage = usage,
+        };
+        struct umeshu_ahb_desc desc;
+        int err;
+
+        if ((err = ahb_allocate( &req, &ahb )) != 0 || !ahb)
+        {
+            ERR( "AHardwareBuffer_allocate(%ux%u fmt=%u usage=0x%llx) failed: %d\n",
+                 w, h, fmt, (unsigned long long)usage, err );
+            pthread_mutex_lock( &win->lock );
+            win->slots[chosen].dequeued = FALSE;
+            pthread_mutex_unlock( &win->lock );
+            return -ENOMEM;
+        }
+        if ((unsigned)((struct ANativeWindowBuffer *)ahb)->common.magic != ANDROID_NATIVE_BUFFER_MAGIC)
+        {
+            ERR( "AHardwareBuffer %p magic %#x != ANDROID_NATIVE_BUFFER_MAGIC (%#x)\n",
+                 ahb, ((struct ANativeWindowBuffer *)ahb)->common.magic, ANDROID_NATIVE_BUFFER_MAGIC );
+            ahb_release( ahb );
+            pthread_mutex_lock( &win->lock );
+            win->slots[chosen].dequeued = FALSE;
+            pthread_mutex_unlock( &win->lock );
+            return -EINVAL;
+        }
+
+        memset( &desc, 0, sizeof(desc) );
+        ahb_describe( ahb, &desc );
+        stride = desc.stride ? desc.stride : w;
+        ahb_fmt = desc.format ? desc.format : fmt;
+        reg_gen = 0;
+
+        pthread_mutex_lock( &win->lock );
+        win->slots[chosen].ahb = ahb;
+        win->slots[chosen].width = w;
+        win->slots[chosen].height = h;
+        win->slots[chosen].req_format = fmt;
+        win->slots[chosen].ahb_format = ahb_fmt;
+        win->slots[chosen].usage = usage;
+        win->slots[chosen].stride = stride;
+        win->slots[chosen].registered_gen = 0;
+        pthread_mutex_unlock( &win->lock );
+    }
+
+    pthread_mutex_lock( &mutex );
+    current_gen = (control_fd >= 0 && attached && !shutdown_requested) ? delivery.surface_generation : 0;
+    pthread_mutex_unlock( &mutex );
+
+    if (current_gen && (need_alloc || reg_gen != current_gen))
+    {
+        uint32_t new_reg_gen = reg_gen;
+        if (vk_window_register_slot( chosen, ahb, w, h, stride, ahb_fmt, &new_reg_gen ) && new_reg_gen)
+        {
+            pthread_mutex_lock( &win->lock );
+            if (win->slots[chosen].ahb == ahb)
+                win->slots[chosen].registered_gen = new_reg_gen;
+            pthread_mutex_unlock( &win->lock );
+        }
+    }
+
+    *out_buf = (struct ANativeWindowBuffer *)ahb;
+    *out_fence = -1;
+    return 0;
+}
+
+static int vk_window_queue_buffer( struct ANativeWindow *window, struct ANativeWindowBuffer *buffer, int fence_fd )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)window;
+    struct AHardwareBuffer *ahb = NULL;
+    uint32_t chosen = UMESHU_MAX_SWAPCHAIN_SLOTS, i;
+    uint32_t sw = 0, sh = 0, sstride = 0, sfmt = 0, reg_gen = 0, current_gen = 0;
+    uint32_t last_geom_w = 0, last_geom_h = 0, last_geom_gen = 0, sent_geom_gen = 0;
+    BOOL can_present = FALSE;
+
+    pthread_mutex_lock( &win->lock );
+    for (i = 0; i < UMESHU_MAX_SWAPCHAIN_SLOTS; ++i)
+    {
+        if (win->slots[i].ahb && (struct ANativeWindowBuffer *)win->slots[i].ahb == buffer)
+        {
+            chosen = i;
+            ahb = win->slots[i].ahb;
+            sw = win->slots[i].width;
+            sh = win->slots[i].height;
+            sstride = win->slots[i].stride;
+            sfmt = win->slots[i].ahb_format;
+            reg_gen = win->slots[i].registered_gen;
+            last_geom_w = win->last_geom_width;
+            last_geom_h = win->last_geom_height;
+            last_geom_gen = win->last_geom_gen;
+            break;
+        }
+    }
+    pthread_mutex_unlock( &win->lock );
+
+    if (chosen >= UMESHU_MAX_SWAPCHAIN_SLOTS)
+    {
+        if (fence_fd >= 0) close( fence_fd );
+        return -EINVAL;
+    }
+
+    pthread_mutex_lock( &mutex );
+    can_present = (control_fd >= 0 && foreground && attached && !shutdown_requested && delivery.surface_generation != 0);
+    current_gen = can_present ? delivery.surface_generation : 0;
+    pthread_mutex_unlock( &mutex );
+
+    if (can_present)
+    {
+        if (reg_gen != current_gen)
+        {
+            uint32_t new_reg_gen = reg_gen;
+            if (vk_window_register_slot( chosen, ahb, sw, sh, sstride, sfmt, &new_reg_gen ) && new_reg_gen)
+            {
+                reg_gen = new_reg_gen;
+                pthread_mutex_lock( &win->lock );
+                if (win->slots[chosen].ahb == ahb)
+                    win->slots[chosen].registered_gen = new_reg_gen;
+                pthread_mutex_unlock( &win->lock );
+            }
+        }
+
+        pthread_mutex_lock( &mutex );
+        if (control_fd >= 0 && foreground && attached && !shutdown_requested &&
+            delivery.surface_generation && reg_gen == delivery.surface_generation)
+        {
+            if (last_geom_w != sw || last_geom_h != sh || last_geom_gen != delivery.surface_generation)
+            {
+                struct umeshu_window_geometry_payload g = {
+                    .window_id = 1,
+                    .client_x = 0,
+                    .client_y = 0,
+                    .width = sw,
+                    .height = sh,
+                    .state = UMESHU_WINDOW_VISIBLE_PRIMARY,
+                };
+                if (send_packet( control_fd, UMESHU_MSG_WINDOW_GEOMETRY, &g, sizeof(g), -1 ))
+                    sent_geom_gen = delivery.surface_generation;
+            }
+            {
+                struct umeshu_frame_present_payload frame = {
+                    .window_id = 1,
+                    .frame_digest = frame_number + 1,
+                    .slot_index = chosen,
+                    .generation = delivery.surface_generation,
+                    .width = sw,
+                    .height = sh,
+                    .backend = UMESHU_BACKEND_VULKAN_SWAPCHAIN,
+                    .dirty_count = 1,
+                };
+                frame.dirty_rects[0] = (struct umeshu_dirty_rect){0, 0, sw, sh};
+                if (send_packet( control_fd, UMESHU_MSG_FRAME_PRESENT, &frame, sizeof(frame),
+                                 fence_fd >= 0 ? fence_fd : -1 ))
+                {
+                    ++frame_number;
+                }
+            }
+        }
+        pthread_mutex_unlock( &mutex );
+    }
+
+    pthread_mutex_lock( &win->lock );
+    if (sent_geom_gen)
+    {
+        win->last_geom_width = sw;
+        win->last_geom_height = sh;
+        win->last_geom_gen = sent_geom_gen;
+    }
+    if (win->slots[chosen].ahb == ahb)
+        win->slots[chosen].dequeued = FALSE;
+    pthread_mutex_unlock( &win->lock );
+
+    if (fence_fd >= 0) close( fence_fd );
+    return 0;
+}
+
+static int vk_window_cancel_buffer( struct ANativeWindow *window, struct ANativeWindowBuffer *buffer, int fence_fd )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)window;
+    unsigned int i;
+
+    pthread_mutex_lock( &win->lock );
+    for (i = 0; i < UMESHU_MAX_SWAPCHAIN_SLOTS; ++i)
+    {
+        if (win->slots[i].ahb && (struct ANativeWindowBuffer *)win->slots[i].ahb == buffer)
+        {
+            win->slots[i].dequeued = FALSE;
+            break;
+        }
+    }
+    pthread_mutex_unlock( &win->lock );
+
+    if (fence_fd >= 0) close( fence_fd );
+    return 0;
+}
+
+static int vk_window_dequeue_buffer_deprecated( struct ANativeWindow *window, struct ANativeWindowBuffer **buffer )
+{
+    int fence = -1, ret = vk_window_dequeue_buffer( window, buffer, &fence );
+    if (fence >= 0) close( fence );
+    return ret;
+}
+
+static int vk_window_lock_buffer_deprecated( struct ANativeWindow *window, struct ANativeWindowBuffer *buffer )
+{
+    return 0;
+}
+
+static int vk_window_queue_buffer_deprecated( struct ANativeWindow *window, struct ANativeWindowBuffer *buffer )
+{
+    return vk_window_queue_buffer( window, buffer, -1 );
+}
+
+static int vk_window_cancel_buffer_deprecated( struct ANativeWindow *window, struct ANativeWindowBuffer *buffer )
+{
+    return vk_window_cancel_buffer( window, buffer, -1 );
+}
+
+struct ANativeWindow *umeshu_bridge_create_vulkan_window( HWND hwnd )
+{
+    struct umeshu_vk_window *win;
+
+    if (!enabled || !ahb_allocate || !ahb_release || !ahb_describe || !ahb_send_handle)
+    {
+        WARN( "Umeshu Vulkan bridge unavailable (enabled=%d, ahb=%d%d%d%d)\n",
+              enabled, !!ahb_allocate, !!ahb_release, !!ahb_describe, !!ahb_send_handle );
+        return NULL;
+    }
+
+    if (!(win = calloc( 1, sizeof(*win) ))) return NULL;
+    if (pthread_mutex_init( &win->lock, NULL ) != 0)
+    {
+        free( win );
+        return NULL;
+    }
+
+    win->base.common.magic             = ANDROID_NATIVE_WINDOW_MAGIC;
+    win->base.common.version           = sizeof(struct ANativeWindow);
+    win->base.common.incRef            = vk_window_inc_ref;
+    win->base.common.decRef            = vk_window_dec_ref;
+    win->base.minSwapInterval          = 0;
+    win->base.maxSwapInterval          = 1;
+    win->base.xdpi                     = 96.0f;
+    win->base.ydpi                     = 96.0f;
+    win->base.setSwapInterval          = vk_window_set_swap_interval;
+    win->base.dequeueBuffer_DEPRECATED = vk_window_dequeue_buffer_deprecated;
+    win->base.lockBuffer_DEPRECATED    = vk_window_lock_buffer_deprecated;
+    win->base.queueBuffer_DEPRECATED   = vk_window_queue_buffer_deprecated;
+    win->base.query                    = vk_window_query;
+    win->base.perform                  = vk_window_perform;
+    win->base.cancelBuffer_DEPRECATED  = vk_window_cancel_buffer_deprecated;
+    win->base.dequeueBuffer            = vk_window_dequeue_buffer;
+    win->base.queueBuffer              = vk_window_queue_buffer;
+    win->base.cancelBuffer             = vk_window_cancel_buffer;
+
+    win->ref = 1;
+    win->hwnd = hwnd;
+    win->format = UMESHU_AHB_FORMAT_R8G8B8A8_UNORM;
+    win->buffer_count = 3;
+    vk_window_get_hwnd_size( hwnd, &win->default_width, &win->default_height );
+
+    TRACE( "created virtual ANativeWindow %p for hwnd %p (%ux%u)\n",
+           &win->base, hwnd, win->default_width, win->default_height );
+    return &win->base;
+}
+
+void umeshu_bridge_update_vulkan_window( struct ANativeWindow *window, HWND hwnd )
+{
+    struct umeshu_vk_window *win = (struct umeshu_vk_window *)window;
+    RECT rc;
+
+    if (!win || !hwnd) return;
+    if (NtUserGetClientRect( hwnd, &rc, NtUserGetDpiForWindow( hwnd ) ) &&
+        rc.right > rc.left && rc.bottom > rc.top)
+    {
+        pthread_mutex_lock( &win->lock );
+        win->default_width = (uint32_t)(rc.right - rc.left);
+        win->default_height = (uint32_t)(rc.bottom - rc.top);
+        pthread_mutex_unlock( &win->lock );
+    }
 }

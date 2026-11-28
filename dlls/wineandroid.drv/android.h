@@ -57,6 +57,14 @@ extern UINT ANDROID_OpenGLInit( UINT version, const struct opengl_funcs *opengl_
 
 
 /**************************************************************************
+ * Vulkan driver
+ */
+
+struct vulkan_driver_funcs;
+extern UINT ANDROID_VulkanInit( UINT version, void *vulkan_handle, const struct vulkan_driver_funcs **driver_funcs );
+
+
+/**************************************************************************
  * Android pseudo-device
  */
 
@@ -88,6 +96,8 @@ extern void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *
 extern BOOL umeshu_bridge_attach_native_window( uint32_t generation, ANativeWindow *window );
 extern BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *rect, const RECT *dirty,
                                          const BITMAPINFO *info, const DWORD *bits, const RECT *clips, UINT count );
+extern struct ANativeWindow *umeshu_bridge_create_vulkan_window( HWND hwnd );
+extern void umeshu_bridge_update_vulkan_window( struct ANativeWindow *win, HWND hwnd );
 extern pthread_mutex_t win_data_mutex;
 extern INT ANDROID_GetKeyNameText( LONG lparam, LPWSTR buffer, INT size );
 extern UINT ANDROID_MapVirtualKeyEx( UINT code, UINT maptype, HKL hkl );
