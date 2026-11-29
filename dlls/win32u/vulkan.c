@@ -26,6 +26,7 @@
 
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "ntstatus.h"
@@ -2998,16 +2999,28 @@ static void vulkan_init_once(void)
 {
     struct vulkan_instance_extensions extensions = {0};
     VkExtensionProperties *properties = NULL;
+    const char *lib_path = getenv( "UMESHU_VULKAN_LIBRARY" );
     uint32_t count = 0;
     VkResult res;
 
+    if (!lib_path || !lib_path[0])
+    {
 #ifdef SONAME_LIBVULKAN
-    vulkan_handle = dlopen( SONAME_LIBVULKAN, RTLD_NOW );
-    if (!vulkan_handle) ERR( "Failed to load %s\n", SONAME_LIBVULKAN );
+        lib_path = SONAME_LIBVULKAN;
 #else
-    ERR( "Wine was built without Vulkan support.\n" );
+        ERR( "Wine was built without Vulkan support.\n" );
+        return;
 #endif
-    if (!vulkan_handle) return;
+    }
+
+    TRACE( "Loading Vulkan library %s\n", debugstr_a( lib_path ) );
+    vulkan_handle = dlopen( lib_path, RTLD_NOW );
+    if (!vulkan_handle)
+    {
+        const char *err = dlerror();
+        ERR( "Failed to load %s: %s\n", lib_path, err ? err : "unknown error" );
+        return;
+    }
 
 #define LOAD_FUNCPTR( f )                                                                          \
     if (!(p_##f = dlsym( vulkan_handle, #f )))                                                     \
