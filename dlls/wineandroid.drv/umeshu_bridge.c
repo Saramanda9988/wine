@@ -215,6 +215,8 @@ static int  (*ahb_allocate)( const struct umeshu_ahb_desc *desc, struct AHardwar
 static void (*ahb_release)( struct AHardwareBuffer *buffer );
 static void (*ahb_describe)( const struct AHardwareBuffer *buffer, struct umeshu_ahb_desc *out );
 static int  (*ahb_send_handle)( const struct AHardwareBuffer *buffer, int socket_fd );
+static struct ANativeWindowBuffer *(*ahb_to_anb)( struct AHardwareBuffer *buffer );
+static const void *(*ahb_get_native_handle)( const struct AHardwareBuffer *buffer );
 
 #define UMESHU_RING_SLOTS 4
 struct shared_slot
@@ -611,6 +613,8 @@ BOOL umeshu_bridge_init( const char *path )
     RESOLVE( ahb_release, AHardwareBuffer_release );
     RESOLVE( ahb_describe, AHardwareBuffer_describe );
     RESOLVE( ahb_send_handle, AHardwareBuffer_sendHandleToUnixSocket );
+    RESOLVE( ahb_to_anb, _ZN7android38AHardwareBuffer_to_ANativeWindowBufferEP15AHardwareBuffer );
+    RESOLVE( ahb_get_native_handle, AHardwareBuffer_getNativeHandle );
 #undef RESOLVE
     if (android) create_shared_memory = dlsym( android, "ASharedMemory_create" );
     control_fd = fd;
@@ -997,6 +1001,8 @@ enum
 struct umeshu_vk_slot
 {
     struct AHardwareBuffer *ahb;
+    struct ANativeWindowBuffer *anb;
+    struct ANativeWindowBuffer anb_fallback;
     uint32_t width;
     uint32_t height;
     uint32_t req_format;
@@ -1006,6 +1012,11 @@ struct umeshu_vk_slot
     uint32_t registered_gen;
     BOOL dequeued;
 };
+
+static void vk_fallback_anb_ref( struct android_native_base_t *base )
+{
+    (void)base;
+}
 
 struct umeshu_vk_window
 {
@@ -1324,6 +1335,7 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
 {
     struct umeshu_vk_window *win = (struct umeshu_vk_window *)window;
     struct AHardwareBuffer *ahb = NULL, *old_ahb = NULL;
+    struct ANativeWindowBuffer *anb = NULL;
     uint32_t count, i, chosen = UMESHU_MAX_SWAPCHAIN_SLOTS;
     uint32_t w, h, fmt, stride = 0, ahb_fmt = 0, reg_gen = 0, current_gen = 0;
     uint64_t usage;
@@ -1360,6 +1372,7 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
     win->next_slot = (chosen + 1) % count;
 
     need_alloc = !win->slots[chosen].ahb ||
+                 !win->slots[chosen].anb ||
                  win->slots[chosen].width != w ||
                  win->slots[chosen].height != h ||
                  win->slots[chosen].req_format != fmt ||
@@ -1369,11 +1382,13 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
     {
         old_ahb = win->slots[chosen].ahb;
         win->slots[chosen].ahb = NULL;
+        win->slots[chosen].anb = NULL;
         win->slots[chosen].registered_gen = 0;
     }
     else
     {
         ahb = win->slots[chosen].ahb;
+        anb = win->slots[chosen].anb;
         stride = win->slots[chosen].stride;
         ahb_fmt = win->slots[chosen].ahb_format;
         reg_gen = win->slots[chosen].registered_gen;
@@ -1403,16 +1418,6 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
             pthread_mutex_unlock( &win->lock );
             return -ENOMEM;
         }
-        if ((unsigned)((struct ANativeWindowBuffer *)ahb)->common.magic != ANDROID_NATIVE_BUFFER_MAGIC)
-        {
-            ERR( "AHardwareBuffer %p magic %#x != ANDROID_NATIVE_BUFFER_MAGIC (%#x)\n",
-                 ahb, ((struct ANativeWindowBuffer *)ahb)->common.magic, ANDROID_NATIVE_BUFFER_MAGIC );
-            ahb_release( ahb );
-            pthread_mutex_lock( &win->lock );
-            win->slots[chosen].dequeued = FALSE;
-            pthread_mutex_unlock( &win->lock );
-            return -EINVAL;
-        }
 
         memset( &desc, 0, sizeof(desc) );
         ahb_describe( ahb, &desc );
@@ -1420,8 +1425,50 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
         ahb_fmt = desc.format ? desc.format : fmt;
         reg_gen = 0;
 
+        if (ahb_to_anb)
+        {
+            struct ANativeWindowBuffer *candidate = ahb_to_anb( ahb );
+            if (candidate && (unsigned)candidate->common.magic == ANDROID_NATIVE_BUFFER_MAGIC && candidate->handle)
+                anb = candidate;
+        }
+        if (!anb && ahb_get_native_handle)
+        {
+            const void *native_handle = ahb_get_native_handle( ahb );
+            if (native_handle)
+            {
+                struct ANativeWindowBuffer *fb = &win->slots[chosen].anb_fallback;
+                pthread_mutex_lock( &win->lock );
+                memset( fb, 0, sizeof(*fb) );
+                fb->common.magic = ANDROID_NATIVE_BUFFER_MAGIC;
+                fb->common.version = sizeof(*fb);
+                fb->common.incRef = vk_fallback_anb_ref;
+                fb->common.decRef = vk_fallback_anb_ref;
+                fb->width = (int)(desc.width ? desc.width : w);
+                fb->height = (int)(desc.height ? desc.height : h);
+                fb->stride = (int)stride;
+                fb->format = (int)ahb_fmt;
+                fb->usage = (int)(desc.usage ? (desc.usage & 0xffffffffu) : (usage & 0xffffffffu));
+                fb->reserved[0] = (void *)(uintptr_t)(desc.layers ? desc.layers : 1);
+                fb->handle = (buffer_handle_t)native_handle;
+                fb->reserved_proc[0] = (void *)(uintptr_t)(desc.usage ? desc.usage : usage);
+                pthread_mutex_unlock( &win->lock );
+                anb = fb;
+            }
+        }
+        if (!anb)
+        {
+            ERR( "failed to convert AHardwareBuffer %p to ANativeWindowBuffer (to_anb=%p get_handle=%p)\n",
+                 ahb, ahb_to_anb, ahb_get_native_handle );
+            ahb_release( ahb );
+            pthread_mutex_lock( &win->lock );
+            win->slots[chosen].dequeued = FALSE;
+            pthread_mutex_unlock( &win->lock );
+            return -EINVAL;
+        }
+
         pthread_mutex_lock( &win->lock );
         win->slots[chosen].ahb = ahb;
+        win->slots[chosen].anb = anb;
         win->slots[chosen].width = w;
         win->slots[chosen].height = h;
         win->slots[chosen].req_format = fmt;
@@ -1448,7 +1495,7 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
         }
     }
 
-    *out_buf = (struct ANativeWindowBuffer *)ahb;
+    *out_buf = anb;
     *out_fence = -1;
     return 0;
 }
@@ -1465,7 +1512,7 @@ static int vk_window_queue_buffer( struct ANativeWindow *window, struct ANativeW
     pthread_mutex_lock( &win->lock );
     for (i = 0; i < UMESHU_MAX_SWAPCHAIN_SLOTS; ++i)
     {
-        if (win->slots[i].ahb && (struct ANativeWindowBuffer *)win->slots[i].ahb == buffer)
+        if (win->slots[i].ahb && win->slots[i].anb == buffer)
         {
             chosen = i;
             ahb = win->slots[i].ahb;
@@ -1570,7 +1617,7 @@ static int vk_window_cancel_buffer( struct ANativeWindow *window, struct ANative
     pthread_mutex_lock( &win->lock );
     for (i = 0; i < UMESHU_MAX_SWAPCHAIN_SLOTS; ++i)
     {
-        if (win->slots[i].ahb && (struct ANativeWindowBuffer *)win->slots[i].ahb == buffer)
+        if (win->slots[i].ahb && win->slots[i].anb == buffer)
         {
             win->slots[i].dequeued = FALSE;
             break;
@@ -1608,10 +1655,12 @@ struct ANativeWindow *umeshu_bridge_create_vulkan_window( HWND hwnd )
 {
     struct umeshu_vk_window *win;
 
-    if (!enabled || !ahb_allocate || !ahb_release || !ahb_describe || !ahb_send_handle)
+    if (!enabled || !ahb_allocate || !ahb_release || !ahb_describe || !ahb_send_handle ||
+        (!ahb_to_anb && !ahb_get_native_handle))
     {
-        WARN( "Umeshu Vulkan bridge unavailable (enabled=%d, ahb=%d%d%d%d)\n",
-              enabled, !!ahb_allocate, !!ahb_release, !!ahb_describe, !!ahb_send_handle );
+        WARN( "Umeshu Vulkan bridge unavailable (enabled=%d, ahb=%d%d%d%d anb=%d%d)\n",
+              enabled, !!ahb_allocate, !!ahb_release, !!ahb_describe, !!ahb_send_handle,
+              !!ahb_to_anb, !!ahb_get_native_handle );
         return NULL;
     }
 
