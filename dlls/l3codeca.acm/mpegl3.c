@@ -21,6 +21,7 @@
 
 #include <assert.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <mpg123.h>
 
@@ -34,6 +35,7 @@
 #include "msacm.h"
 #include "msacmdrv.h"
 #include "wine/debug.h"
+#include "unixlib.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(mpeg3);
 
@@ -168,12 +170,49 @@ static void mp3_horse(mpg123_handle *handle, const unsigned char *src,
     *ndst = dpos;
 }
 
+struct mpeg_stream
+{
+    UINT64 native;
+    mpg123_handle *mpg123;
+};
+
+static BOOL WINAPI load_unixlib(INIT_ONCE *once, void *arg, void **context)
+{
+    __wine_init_unix_call();
+    return TRUE;
+}
+
+static UINT64 open_native_stream(const WAVEFORMATEX *src)
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    struct decoder_open_params params = {.rate = src->nSamplesPerSec, .channels = src->nChannels, .layer = 3};
+    char value[2];
+
+    if (GetEnvironmentVariableA("UMESHU_ACM_NATIVE", value, sizeof(value)) == 1 && value[0] == '0') return 0;
+    if (src->wFormatTag == WAVE_FORMAT_MPEG)
+    {
+        const MPEG1WAVEFORMAT *mpeg = (const MPEG1WAVEFORMAT *)src;
+        if (src->cbSize < sizeof(mpeg->fwHeadLayer)) return 0;
+        switch (mpeg->fwHeadLayer)
+        {
+        case ACM_MPEG_LAYER1: params.layer = 1; break;
+        case ACM_MPEG_LAYER2: params.layer = 2; break;
+        case ACM_MPEG_LAYER3: break;
+        default: return 0;
+        }
+    }
+    if (!InitOnceExecuteOnce(&once, load_unixlib, NULL, NULL) || !__wine_unixlib_handle) return 0;
+    if (WINE_UNIX_CALL(unix_decoder_open, &params)) return 0;
+    return params.handle;
+}
+
 /***********************************************************************
  *           MPEG3_StreamOpen
  *
  */
 static LRESULT MPEG3_StreamOpen(ACMDRVSTREAMINSTANCE *instance)
 {
+    struct mpeg_stream *stream;
     mpg123_handle *handle;
     int err;
 
@@ -204,17 +243,21 @@ static LRESULT MPEG3_StreamOpen(ACMDRVSTREAMINSTANCE *instance)
             || instance->pwfxDst->wBitsPerSample != 16)
         return MMSYSERR_NOTSUPPORTED;
 
-    handle = mpg123_new(NULL, &err);
-    instance->dwDriver = (DWORD_PTR)handle;
-    mpg123_open_feed(handle);
-
-    /* mpg123 may find a XING header in the mp3 and use that information
-     * to ask for seeks in order to read specific frames in the file.
-     * We cannot allow that since the caller application is feeding us.
-     * This fixes problems for mp3 files encoded with LAME (bug 42361)
-     */
-    mpg123_param(handle, MPG123_ADD_FLAGS, MPG123_IGNORE_INFOFRAME, 0);
-
+    if (!(stream = calloc(1, sizeof(*stream)))) return MMSYSERR_NOMEM;
+    if (!(stream->native = open_native_stream(instance->pwfxSrc)))
+    {
+        if (!(handle = mpg123_new(NULL, &err)) || mpg123_open_feed(handle) != MPG123_OK)
+        {
+            if (handle) mpg123_delete(handle);
+            free(stream);
+            return MMSYSERR_ERROR;
+        }
+        stream->mpg123 = handle;
+        /* The application feeds compressed data and cannot seek to frames
+         * requested by a XING header (Wine bug 42361). */
+        mpg123_param(handle, MPG123_ADD_FLAGS, MPG123_IGNORE_INFOFRAME, 0);
+    }
+    instance->dwDriver = (DWORD_PTR)stream;
     return MMSYSERR_NOERROR;
 }
 
@@ -224,10 +267,15 @@ static LRESULT MPEG3_StreamOpen(ACMDRVSTREAMINSTANCE *instance)
  */
 static LRESULT MPEG3_StreamClose(ACMDRVSTREAMINSTANCE *instance)
 {
-    mpg123_handle *handle = (mpg123_handle *)instance->dwDriver;
+    struct mpeg_stream *stream = (struct mpeg_stream *)instance->dwDriver;
 
-    mpg123_close(handle);
-    mpg123_delete(handle);
+    if (stream->native) WINE_UNIX_CALL(unix_decoder_close, &stream->native);
+    else
+    {
+        mpg123_close(stream->mpg123);
+        mpg123_delete(stream->mpg123);
+    }
+    free(stream);
     return MMSYSERR_NOERROR;
 }
 
@@ -500,7 +548,8 @@ static	LRESULT MPEG3_StreamSize(PACMDRVSTREAMINSTANCE adsi, PACMDRVSTREAMSIZE ad
  */
 static LRESULT MPEG3_StreamConvert(ACMDRVSTREAMINSTANCE *instance, ACMDRVSTREAMHEADER *adsh)
 {
-    mpg123_handle *handle = (mpg123_handle *)instance->dwDriver;
+    struct mpeg_stream *stream = (struct mpeg_stream *)instance->dwDriver;
+    mpg123_handle *handle = stream->mpg123;
     DWORD		nsrc = adsh->cbSrcLength;
     DWORD		ndst = adsh->cbDstLength;
 
@@ -510,6 +559,19 @@ static LRESULT MPEG3_StreamConvert(ACMDRVSTREAMINSTANCE *instance, ACMDRVSTREAMH
 	  ACM_STREAMCONVERTF_START))
     {
 	FIXME("Unsupported fdwConvert (%08lx), ignoring it\n", adsh->fdwConvert);
+    }
+    if (stream->native)
+    {
+        struct decoder_convert_params params =
+        {
+            .handle = stream->native, .src = (UINT_PTR)adsh->pbSrc, .dst = (UINT_PTR)adsh->pbDst,
+            .src_size = nsrc, .dst_size = ndst, .start = !!(adsh->fdwConvert & ACM_STREAMCONVERTF_START),
+            .end = !!(adsh->fdwConvert & ACM_STREAMCONVERTF_END),
+        };
+        NTSTATUS status = WINE_UNIX_CALL(unix_decoder_convert, &params);
+        adsh->cbSrcLengthUsed = params.src_used;
+        adsh->cbDstLengthUsed = params.dst_used;
+        return status ? MMSYSERR_ERROR : MMSYSERR_NOERROR;
     }
     /* ACM_STREAMCONVERTF_BLOCKALIGN
      *	currently all conversions are block aligned, so do nothing for this flag
