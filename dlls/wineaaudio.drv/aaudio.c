@@ -45,26 +45,73 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(aaudio);
 
-static const REFERENCE_TIME default_period = 100000, minimum_period = 50000;
+static const REFERENCE_TIME default_period = 150000, minimum_period = 100000;
 static ULONG_PTR zero_bits;
+
+static REFERENCE_TIME configured_default_period(void)
+{
+    const char *env = getenv("UMESHU_AUDIO_PERIOD_MS");
+    if (env && env[0])
+    {
+        char *end = NULL;
+        long ms = strtol(env, &end, 10);
+        if (end != env && ms >= 10 && ms <= 40) return (REFERENCE_TIME)ms * 10000;
+    }
+    return default_period;
+}
+
+static REFERENCE_TIME configured_minimum_period(void)
+{
+    REFERENCE_TIME def = configured_default_period();
+    return def < minimum_period ? def : minimum_period;
+}
+
+static unsigned int configured_mix_rate(void)
+{
+    const char *env = getenv("UMESHU_AUDIO_RATE");
+    if (env && env[0])
+    {
+        char *end = NULL;
+        long rate = strtol(env, &end, 10);
+        if (end != env && (rate == 44100 || rate == 48000)) return (unsigned int)rate;
+    }
+    return 48000;
+}
+
+static aaudio_performance_mode_t configured_performance_mode(void)
+{
+    const char *env = getenv("UMESHU_AUDIO_MODE");
+    if (env && env[0])
+    {
+        if (!strcmp(env, "low_latency")) return AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+        if (!strcmp(env, "power_saving")) return AAUDIO_PERFORMANCE_MODE_POWER_SAVING;
+        if (!strcmp(env, "normal") || !strcmp(env, "none")) return AAUDIO_PERFORMANCE_MODE_NONE;
+    }
+    env = getenv("UMESHU_AUDIO_LOW_LATENCY");
+    if (env && env[0] == '1' && env[1] == '\0')
+        return AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+    return AAUDIO_PERFORMANCE_MODE_NONE;
+}
 
 struct stream
 {
     pthread_mutex_t lock; /* Serializes Wine calls and AAudio stream control. */
+    pthread_cond_t wake_cond;
+    BOOL wake_cond_init;
     AAudioStream *output;
     aaudio_format_t format;
-    HANDLE event, wake_event;
+    HANDLE event;
     REFERENCE_TIME period;
-    unsigned int rate, channels, align, capacity, reserved;
+    unsigned int rate, channels, align, capacity, reserved, burst_frames;
     DWORD flags;
-    UINT64 device_base, device_position;
+    UINT64 device_base, device_position, reported_underruns;
     BOOL started, invalid, quit;
     BYTE *local_buffer, *wrap_buffer;
 
     /* One producer (ReleaseBuffer), one consumer (the AAudio callback).
      * Publish samples before advancing written, and finish copying before
      * advancing played. Only Reset, with the callback stopped, rewinds them. */
-    _Atomic UINT64 written, played;
+    _Atomic UINT64 written, played, underruns;
     _Atomic float gain[2];
     _Atomic int disconnected;
 };
@@ -156,9 +203,10 @@ static NTSTATUS aaudio_get_mix_format(void *args)
 {
     struct get_mix_format_params *p = args;
     WAVEFORMATEXTENSIBLE *fmt = p->fmt;
+    unsigned int rate = configured_mix_rate();
     p->result = AUDCLNT_E_DEVICE_INVALIDATED;
     if (!is_output(p->flow, p->device)) return STATUS_SUCCESS;
-    fmt->Format = (WAVEFORMATEX){WAVE_FORMAT_EXTENSIBLE, 2, 48000, 384000, 8, 32, sizeof(*fmt) - sizeof(fmt->Format)};
+    fmt->Format = (WAVEFORMATEX){WAVE_FORMAT_EXTENSIBLE, 2, rate, rate * 8, 8, 32, sizeof(*fmt) - sizeof(fmt->Format)};
     fmt->Samples.wValidBitsPerSample = 32;
     fmt->dwChannelMask = KSAUDIO_SPEAKER_STEREO;
     fmt->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
@@ -203,8 +251,8 @@ static NTSTATUS aaudio_get_device_period(void *args)
     struct get_device_period_params *p = args;
     p->result = AUDCLNT_E_DEVICE_INVALIDATED;
     if (!is_output(p->flow, p->device)) return STATUS_SUCCESS;
-    if (p->def_period) *p->def_period = default_period;
-    if (p->min_period) *p->min_period = minimum_period;
+    if (p->def_period) *p->def_period = configured_default_period();
+    if (p->min_period) *p->min_period = configured_minimum_period();
     p->result = S_OK;
     return STATUS_SUCCESS;
 }
@@ -212,10 +260,16 @@ static NTSTATUS aaudio_get_device_period(void *args)
 static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *user, void *data, int32_t count)
 {
     struct stream *s = user;
-    UINT64 played = atomic_load_explicit(&s->played, memory_order_relaxed);
-    UINT64 written = atomic_load_explicit(&s->written, memory_order_acquire);
-    unsigned int frames = min(written - played, (unsigned int)count), offset = played % s->capacity;
-    unsigned int first = min(frames, s->capacity - offset), channel, i;
+    UINT64 played, written;
+    unsigned int frames, offset, first, channel, i;
+
+    if (count <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+
+    played = atomic_load_explicit(&s->played, memory_order_relaxed);
+    written = atomic_load_explicit(&s->written, memory_order_acquire);
+    frames = min(written - played, (unsigned int)count);
+    offset = played % s->capacity;
+    first = min(frames, s->capacity - offset);
 
     memcpy(data, s->local_buffer + (size_t)offset * s->align, (size_t)first * s->align);
     memcpy((BYTE *)data + (size_t)first * s->align, s->local_buffer, (size_t)(frames - first) * s->align);
@@ -229,7 +283,12 @@ static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *u
         else
             for (i = channel; i < frames * s->channels; i += s->channels) ((INT16 *)data)[i] *= gain;
     }
-    memset((BYTE *)data + (size_t)frames * s->align, 0, (size_t)(count - frames) * s->align);
+    if (frames < (unsigned int)count)
+    {
+        memset((BYTE *)data + (size_t)frames * s->align, 0, (size_t)(count - frames) * s->align);
+        if (written > 0)
+            atomic_fetch_add_explicit(&s->underruns, 1, memory_order_relaxed);
+    }
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -243,6 +302,7 @@ static aaudio_result_t open_output(struct stream *s)
 {
     AAudioStreamBuilder *builder;
     aaudio_result_t ret = AAudio_createStreamBuilder(&builder);
+    aaudio_performance_mode_t mode = configured_performance_mode();
     if (ret != AAUDIO_OK) return ret;
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
@@ -251,8 +311,9 @@ static aaudio_result_t open_output(struct stream *s)
     AAudioStreamBuilder_setFormat(builder, s->format);
     AAudioStreamBuilder_setDataCallback(builder, data_callback, s);
     AAudioStreamBuilder_setErrorCallback(builder, error_callback, s);
-    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    if ((ret = AAudioStreamBuilder_openStream(builder, &s->output)) != AAUDIO_OK)
+    AAudioStreamBuilder_setPerformanceMode(builder, mode);
+    if ((ret = AAudioStreamBuilder_openStream(builder, &s->output)) != AAUDIO_OK &&
+        mode != AAUDIO_PERFORMANCE_MODE_NONE)
     {
         AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
         ret = AAudioStreamBuilder_openStream(builder, &s->output);
@@ -265,8 +326,8 @@ static void destroy_stream(struct stream *s)
 {
     SIZE_T size = 0;
     if (s->output) AAudioStream_close(s->output);
-    if (s->wake_event) NtClose(s->wake_event);
     if (s->local_buffer) NtFreeVirtualMemory(GetCurrentProcess(), (void **)&s->local_buffer, &size, MEM_RELEASE);
+    if (s->wake_cond_init) pthread_cond_destroy(&s->wake_cond);
     pthread_mutex_destroy(&s->lock);
     free(s);
 }
@@ -275,9 +336,16 @@ static NTSTATUS aaudio_create_stream(void *args)
 {
     struct create_stream_params *p = args;
     const WAVEFORMATEX *fmt = p->fmt;
-    UINT64 frames, duration = max(p->duration, 400000);
+    REFERENCE_TIME def_period = configured_default_period();
+    REFERENCE_TIME min_period = configured_minimum_period();
+    REFERENCE_TIME period = p->period > 0 ? max(p->period, min_period) : def_period;
+    UINT64 min_duration = max((UINT64)period * 6, (UINT64)1000000);
+    UINT64 frames, duration = max(p->duration, min_duration);
+    pthread_condattr_t cond_attr;
     struct stream *s;
     aaudio_result_t ret;
+    int32_t burst, hw_buf;
+    UINT64 min_hw_frames = 0;
     SIZE_T size;
 
     *p->stream = 0;
@@ -302,29 +370,57 @@ static NTSTATUS aaudio_create_stream(void *args)
         free(s);
         return STATUS_SUCCESS;
     }
+    if (pthread_condattr_init(&cond_attr)) goto failed;
+    pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC);
+    if (pthread_cond_init(&s->wake_cond, &cond_attr))
+    {
+        pthread_condattr_destroy(&cond_attr);
+        goto failed;
+    }
+    pthread_condattr_destroy(&cond_attr);
+    s->wake_cond_init = TRUE;
     s->rate = fmt->nSamplesPerSec;
     s->channels = fmt->nChannels;
     s->align = fmt->nBlockAlign;
-    s->capacity = frames;
-    s->period = p->period;
+    s->period = period;
     s->flags = p->flags;
     s->format = fmt->wBitsPerSample == 32 ? AAUDIO_FORMAT_PCM_FLOAT : AAUDIO_FORMAT_PCM_I16;
     atomic_init(&s->gain[0], 1.0f);
     atomic_init(&s->gain[1], 1.0f);
     atomic_init(&s->played, 0);
     atomic_init(&s->written, 0);
+    atomic_init(&s->underruns, 0);
     atomic_init(&s->disconnected, AAUDIO_OK);
-    size = (SIZE_T)frames * s->align * 2;
-    if (NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&s->local_buffer, zero_bits, &size,
-                                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) goto failed;
-    s->wrap_buffer = s->local_buffer + (SIZE_T)frames * s->align;
-    if (NtCreateEvent(&s->wake_event, EVENT_ALL_ACCESS, NULL, SynchronizationEvent, FALSE)) goto failed;
     if ((ret = open_output(s)) != AAUDIO_OK)
     {
         WARN("Cannot open output: %s\n", AAudio_convertResultToText(ret));
         p->result = AUDCLNT_E_DEVICE_INVALIDATED;
         goto failed;
     }
+    /* Stream is OPEN (not yet started), so data_callback cannot run yet.
+     * Size the internal ring above both the hardware burst multiple and the
+     * AudioFlinger track buffer so deep/multi-burst refills cannot starve it. */
+    burst = AAudioStream_getFramesPerBurst(s->output);
+    hw_buf = AAudioStream_getBufferSizeInFrames(s->output);
+    if (burst > 0)
+        min_hw_frames = max(min_hw_frames, (UINT64)burst * 4);
+    if (hw_buf > 0)
+        min_hw_frames = max(min_hw_frames, (UINT64)hw_buf + (UINT64)(burst > 0 ? burst * 2 : 0));
+    if (frames < min_hw_frames)
+        frames = min_hw_frames;
+    if (frames > UINT32_MAX || frames > SIZE_MAX / 2 / s->align)
+    {
+        p->result = E_OUTOFMEMORY;
+        goto failed;
+    }
+    s->capacity = (unsigned int)frames;
+    s->burst_frames = burst > 0 ? (unsigned int)burst : 0;
+    size = (SIZE_T)frames * s->align * 2;
+    if (NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&s->local_buffer, zero_bits, &size,
+                                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) goto failed;
+    s->wrap_buffer = s->local_buffer + (SIZE_T)frames * s->align;
+    TRACE("opened AAudio output rate=%u ch=%u burst=%d hw_buf=%d ring_capacity=%u\n",
+          s->rate, s->channels, burst, hw_buf, s->capacity);
     *p->stream = (UINT_PTR)s;
     *p->channel_count = s->channels;
     p->result = S_OK;
@@ -342,8 +438,8 @@ static NTSTATUS aaudio_release_stream(void *args)
     {
         pthread_mutex_lock(&s->lock);
         s->quit = TRUE;
+        pthread_cond_signal(&s->wake_cond);
         pthread_mutex_unlock(&s->lock);
-        NtSetEvent(s->wake_event, NULL);
         NtWaitForSingleObject(p->timer_thread, FALSE, NULL);
         NtClose(p->timer_thread);
     }
@@ -376,24 +472,64 @@ static NTSTATUS aaudio_timer_loop(void *args)
 {
     struct timer_loop_params *p = args;
     struct stream *s = get_stream(p->stream);
-    LARGE_INTEGER delay;
-    delay.QuadPart = -s->period;
+    int64_t period_ns = s->period * 100;
+
+    if (period_ns < 5000000) period_ns = 5000000;
+
+    pthread_mutex_lock(&s->lock);
     for (;;)
     {
+        HANDLE signal_event = NULL;
         BOOL active;
-        pthread_mutex_lock(&s->lock);
-        if (s->quit)
-        {
-            pthread_mutex_unlock(&s->lock);
-            break;
-        }
+        if (s->quit) break;
         recover_output(s);
         active = s->started && !s->invalid;
-        if (active && s->event && atomic_load(&s->written) - atomic_load(&s->played) < s->capacity)
-            NtSetEvent(s->event, NULL);
-        pthread_mutex_unlock(&s->lock);
-        NtWaitForSingleObject(s->wake_event, FALSE, active ? &delay : NULL);
+        if (active)
+        {
+            UINT64 underruns = atomic_load_explicit(&s->underruns, memory_order_relaxed);
+            if (underruns != s->reported_underruns)
+            {
+                WARN("AAudio ring underrun total=%llu (+%llu), burst=%u capacity=%u\n",
+                     (unsigned long long)underruns,
+                     (unsigned long long)(underruns - s->reported_underruns),
+                     s->burst_frames, s->capacity);
+                s->reported_underruns = underruns;
+            }
+        }
+        if (active && s->event)
+        {
+            UINT64 written = atomic_load_explicit(&s->written, memory_order_relaxed);
+            UINT64 played = atomic_load_explicit(&s->played, memory_order_acquire);
+            if (written - played < s->capacity)
+                signal_event = s->event;
+        }
+        if (signal_event)
+        {
+            pthread_mutex_unlock(&s->lock);
+            NtSetEvent(signal_event, NULL);
+            pthread_mutex_lock(&s->lock);
+            if (s->quit) break;
+            active = s->started && !s->invalid;
+        }
+        if (active)
+        {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            ts.tv_sec += period_ns / 1000000000;
+            ts.tv_nsec += period_ns % 1000000000;
+            if (ts.tv_nsec >= 1000000000)
+            {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000;
+            }
+            pthread_cond_timedwait(&s->wake_cond, &s->lock, &ts);
+        }
+        else
+        {
+            pthread_cond_wait(&s->wake_cond, &s->lock);
+        }
     }
+    pthread_mutex_unlock(&s->lock);
     return STATUS_SUCCESS;
 }
 
@@ -410,7 +546,7 @@ static NTSTATUS aaudio_start(void *args)
     if (AAudioStream_requestStart(s->output) != AAUDIO_OK)
         return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     s->started = TRUE;
-    NtSetEvent(s->wake_event, NULL);
+    pthread_cond_signal(&s->wake_cond);
     return finish(s, &p->result, S_OK);
 }
 
@@ -433,7 +569,7 @@ static NTSTATUS aaudio_stop(void *args)
     if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     if (!s->started) return finish(s, &p->result, S_FALSE);
     s->started = FALSE;
-    NtSetEvent(s->wake_event, NULL);
+    pthread_cond_signal(&s->wake_cond);
     if (AAudioStream_requestPause(s->output) != AAUDIO_OK || !wait_for_state(s->output, AAUDIO_STREAM_STATE_PAUSED))
     {
         /* A fresh, stopped stream also guarantees that Reset can rewind the ring. */
