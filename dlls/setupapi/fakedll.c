@@ -380,6 +380,33 @@ static BOOL is_fake_dll( HANDLE h )
             !memcmp( dos + 1, fakedll_signature, sizeof(fakedll_signature) ));
 }
 
+/* check whether a file already holds the given module image; the file is
+ * only opened for reading, so a link to a shared module stays untouched */
+static BOOL file_has_contents( const WCHAR *name, const void *data, SIZE_T size )
+{
+    const BYTE *ptr = data;
+    BYTE buffer[16384];
+    LARGE_INTEGER file_size;
+    DWORD count, chunk;
+    BOOL ret = FALSE;
+    HANDLE h;
+
+    h = CreateFileW( name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                     NULL, OPEN_EXISTING, 0, NULL );
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    if (GetFileSizeEx( h, &file_size ) && (ULONGLONG)file_size.QuadPart == size)
+    {
+        for (ret = TRUE; ret && size; ptr += chunk, size -= chunk)
+        {
+            chunk = min( size, sizeof(buffer) );
+            ret = ReadFile( h, buffer, chunk, &count, NULL ) && count == chunk &&
+                  !memcmp( buffer, ptr, chunk );
+        }
+    }
+    CloseHandle( h );
+    return ret;
+}
+
 /* create directories leading to a given file */
 static void create_directories( const WCHAR *name )
 {
@@ -957,7 +984,12 @@ static int install_fake_dll( WCHAR *dest, WCHAR *file, BOOL delete, struct list 
     destname[len] = 0;
     if (!add_handled_dll( destname )) ret = -1;
 
-    if (ret != -1)
+    if (ret != -1 && !delete && file_has_contents( dest, data, size ))
+    {
+        TRACE( "%s is up to date\n", debugstr_w(dest) );
+        register_fake_dll( dest, data, size, delay_copy );
+    }
+    else if (ret != -1)
     {
         HANDLE h = create_dest_file( dest, delete );
 
@@ -996,6 +1028,11 @@ static void delay_copy_files( struct list *delay_copy )
             continue;
         }
 
+        if (file_has_contents( copy->dest, data, size ))
+        {
+            free( copy );
+            continue;
+        }
         h = create_dest_file( copy->dest, FALSE );
         if (h && h != INVALID_HANDLE_VALUE)
         {
@@ -1115,6 +1152,15 @@ BOOL create_fake_dll( const WCHAR *name, const WCHAR *source )
     if (wcspbrk( filename, L"*?" )) return create_wildcard_dlls( name, filename, delete );
 
     add_handled_dll( filename );
+
+    if (!delete && wcscmp( source, L"*" ) && (buffer = load_fake_dll( source, &size )) &&
+        file_has_contents( name, buffer, size ))
+    {
+        TRACE( "%s is up to date\n", debugstr_w(name) );
+        register_fake_dll( name, buffer, size, &delay_copy );
+        delay_copy_files( &delay_copy );
+        return TRUE;
+    }
 
     if (!(h = create_dest_file( name, delete ))) return TRUE;  /* not a fake dll */
     if (h == INVALID_HANDLE_VALUE) return FALSE;
