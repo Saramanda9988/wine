@@ -27,6 +27,7 @@
 #include "dmsynth_private.h"
 #include "dmusic_midi.h"
 #include "dls2.h"
+#include "native.h"
 
 #include <fluidsynth.h>
 #include <math.h>
@@ -360,6 +361,7 @@ struct synth
     struct list voices;
     struct list presets;
 
+    struct native_synth native;
     fluid_settings_t *fluid_settings;
     fluid_sfont_t *fluid_sfont;
     fluid_synth_t *fluid_synth;
@@ -441,6 +443,7 @@ static ULONG WINAPI synth_Release(IDirectMusicSynth8 *iface)
             free(event);
         }
 
+        native_destroy(&This->native);
         fluid_sfont_set_data(This->fluid_sfont, NULL);
         delete_fluid_sfont(This->fluid_sfont);
         This->fluid_sfont = NULL;
@@ -595,9 +598,15 @@ static HRESULT WINAPI synth_Open(IDirectMusicSynth8 *iface, DMUS_PORTPARAMS *par
             actual.dwFeatures = params->dwFeatures & (DMUS_PORT_FEATURE_AUDIOPATH | DMUS_PORT_FEATURE_STREAMING);
             modified |= actual.dwFeatures != params->dwFeatures;
         }
-
-        memcpy(params, &actual, size);
     }
+
+    if (native_open(&This->native, actual.dwSampleRate, min(actual.dwChannelGroups, 16)) && actual.dwChannelGroups > 16)
+    {
+        actual.dwChannelGroups = 16;
+        modified = TRUE;
+    }
+    if (params) memcpy(params, &actual, size);
+    if (This->native.handle) goto opened;
 
     fluid_settings_setnum(This->fluid_settings, "synth.sample-rate", actual.dwSampleRate);
     fluid_settings_setint(This->fluid_settings, "synth.reverb.active",
@@ -620,6 +629,7 @@ static HRESULT WINAPI synth_Open(IDirectMusicSynth8 *iface, DMUS_PORTPARAMS *par
         WARN("Failed to add fluid_sfont to fluid_synth\n");
     synth_reset_default_values(This);
 
+opened:
     This->params = actual;
     This->open = TRUE;
     LeaveCriticalSection(&This->cs);
@@ -643,6 +653,13 @@ static HRESULT WINAPI synth_Close(IDirectMusicSynth8 *iface)
         return DMUS_E_ALREADYCLOSED;
     }
 
+    if (This->native.handle)
+    {
+        native_close(&This->native);
+        This->open = FALSE;
+        LeaveCriticalSection(&This->cs);
+        return S_OK;
+    }
     fluid_synth_remove_sfont(This->fluid_synth, This->fluid_sfont);
     delete_fluid_synth(This->fluid_synth);
     This->fluid_synth = NULL;
@@ -912,6 +929,16 @@ static HRESULT WINAPI synth_Download(IDirectMusicSynth8 *iface, HANDLE *ret_hand
         TRACE(" - cbSize                  = %lu\n", info->cbSize);
     }
 
+    EnterCriticalSection(&This->cs);
+    if (This->native.handle && (info->dwDLType == DMUS_DOWNLOADINFO_WAVE ||
+            info->dwDLType == DMUS_DOWNLOADINFO_INSTRUMENT || info->dwDLType == DMUS_DOWNLOADINFO_INSTRUMENT2))
+    {
+        HRESULT hr = native_download(&This->native, info, ret_handle);
+        LeaveCriticalSection(&This->cs);
+        return hr;
+    }
+    LeaveCriticalSection(&This->cs);
+
     if (!info->dwNumOffsetTableEntries) return DMUS_E_BADOFFSETTABLE;
     if (((BYTE *)data + offsets[0]) != (BYTE *)(offsets + info->dwNumOffsetTableEntries)) return DMUS_E_BADOFFSETTABLE;
 
@@ -946,10 +973,17 @@ static HRESULT WINAPI synth_Unload(IDirectMusicSynth8 *iface, HANDLE handle,
     struct synth *This = impl_from_IDirectMusicSynth8(iface);
     struct instrument *instrument;
     struct wave *wave;
+    BOOL native_wave;
 
     TRACE("(%p)->(%p, %p, %p)\n", This, handle, callback, user_data);
 
     EnterCriticalSection(&This->cs);
+    if (native_unload(&This->native, handle, &native_wave))
+    {
+        LeaveCriticalSection(&This->cs);
+        if (native_wave && callback) callback(handle, user_data);
+        return S_OK;
+    }
     LIST_FOR_EACH_ENTRY(instrument, &This->instruments, struct instrument, entry)
     {
         if (instrument == handle)
@@ -989,6 +1023,15 @@ static HRESULT WINAPI synth_PlayBuffer(IDirectMusicSynth8 *iface,
     HRESULT hr;
 
     TRACE("(%p, %I64d, %p, %lu)\n", This, time, buffer, size);
+
+    EnterCriticalSection(&This->cs);
+    if (This->native.handle)
+    {
+        hr = native_play(&This->native, This->sink, This->params.dwChannelGroups, time, buffer, size);
+        LeaveCriticalSection(&This->cs);
+        return hr;
+    }
+    LeaveCriticalSection(&This->cs);
 
     while ((data = (BYTE *)(head + 1)) < end)
     {
@@ -1135,6 +1178,13 @@ static HRESULT WINAPI synth_Render(IDirectMusicSynth8 *iface, short *buffer,
     TRACE("(%p, %p, %ld, %I64d)\n", This, buffer, length, position);
 
     EnterCriticalSection(&This->cs);
+    if (!This->open || This->native.handle)
+    {
+        HRESULT hr = This->open ? native_render(&This->native, buffer, length, position, This->volume0 + This->volume1)
+                                : DMUS_E_SYNTHNOTCONFIGURED;
+        LeaveCriticalSection(&This->cs);
+        return hr;
+    }
     for (chan = 0; chan < 0x10; chan++)
         update_channel_volume(This, chan);
     LIST_FOR_EACH_ENTRY_SAFE(event, next, &This->events, struct event, entry)
