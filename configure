@@ -955,6 +955,7 @@ with_pulse
 with_sane
 with_sdl
 with_udev
+with_umeshu_media
 with_unwind
 with_usb
 with_v4l2
@@ -2585,6 +2586,8 @@ Optional Packages:
   --without-sane          do not use SANE (scanner support)
   --without-sdl           do not use SDL
   --without-udev          do not use udev (plug and play support)
+  --with-umeshu-media     use native Umeshu media backend for winegstreamer
+                          without GStreamer
   --without-unwind        do not use the libunwind library (exception
                           handling)
   --without-usb           do not use the libusb library
@@ -4522,6 +4525,13 @@ fi
 if test ${with_udev+y}
 then :
   withval=$with_udev;
+fi
+
+
+# Check whether --with-umeshu-media was given.
+if test ${with_umeshu_media+y}
+then :
+  withval=$with_umeshu_media;
 fi
 
 
@@ -18474,6 +18484,13 @@ then :
 This is an error since --with-gstreamer was requested." "$LINENO" 5 ;;
 esac
 enable_winegstreamer=${enable_winegstreamer:-no}
+fi
+
+if test "x$with_umeshu_media" = "xyes" -a "x$ac_cv_lib_gstreamer_1_0_gst_pad_new" != "xyes"
+then
+    GSTREAMER_CFLAGS="-DHAVE_UMESHU_MEDIA=1"
+    GSTREAMER_LIBS=""
+    enable_winegstreamer=yes
 fi
 
 AAUDIO_LIBS=""

@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#ifndef HAVE_UMESHU_MEDIA
+
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -340,3 +342,9 @@ void set_max_threads(GstElement *element)
         g_object_set(element, "max-threads", max_threads, NULL);
     }
 }
+
+#else /* HAVE_UMESHU_MEDIA */
+
+typedef int umeshu_unused_unixlib_t;
+
+#endif /* !HAVE_UMESHU_MEDIA */

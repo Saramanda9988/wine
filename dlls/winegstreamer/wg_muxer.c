@@ -43,6 +43,8 @@
 #pragma makedep unix
 #endif
 
+#ifndef HAVE_UMESHU_MEDIA
+
 #include <stdio.h>
 
 #include "ntstatus.h"
@@ -558,3 +560,9 @@ NTSTATUS wg_muxer_finalize(void *args)
 
     return STATUS_SUCCESS;
 }
+
+#else /* HAVE_UMESHU_MEDIA */
+
+typedef int umeshu_unused_wg_muxer_t;
+
+#endif /* !HAVE_UMESHU_MEDIA */

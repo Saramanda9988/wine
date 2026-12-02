@@ -26,6 +26,8 @@
 
 #include "config.h"
 
+#ifndef HAVE_UMESHU_MEDIA
+
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -91,7 +93,7 @@ static uint32_t wg_channel_position_from_gst(GstAudioChannelPosition position)
     if (position == GST_AUDIO_CHANNEL_POSITION_MONO)
         return SPEAKER_FRONT_CENTER;
 
-    if (position >= 0 && position < ARRAY_SIZE(position_map))
+    if ((unsigned int)position < ARRAY_SIZE(position_map))
         return position_map[position];
     return 0;
 }
@@ -99,7 +101,7 @@ static uint32_t wg_channel_position_from_gst(GstAudioChannelPosition position)
 uint32_t wg_channel_mask_from_gst(const GstAudioInfo *info)
 {
     uint32_t mask = 0, position;
-    unsigned int i;
+    int i;
 
     for (i = 0; i < GST_AUDIO_INFO_CHANNELS(info); ++i)
     {
@@ -1175,3 +1177,9 @@ bool wg_format_compare(const struct wg_format *a, const struct wg_format *b)
     assert(0);
     return false;
 }
+
+#else /* HAVE_UMESHU_MEDIA */
+
+typedef int umeshu_unused_wg_format_t;
+
+#endif /* !HAVE_UMESHU_MEDIA */

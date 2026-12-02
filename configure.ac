@@ -59,6 +59,7 @@ AC_ARG_WITH(pulse,     AS_HELP_STRING([--without-pulse],[do not use PulseAudio s
 AC_ARG_WITH(sane,      AS_HELP_STRING([--without-sane],[do not use SANE (scanner support)]))
 AC_ARG_WITH(sdl,       AS_HELP_STRING([--without-sdl],[do not use SDL]))
 AC_ARG_WITH(udev,      AS_HELP_STRING([--without-udev],[do not use udev (plug and play support)]))
+AC_ARG_WITH(umeshu-media,AS_HELP_STRING([--with-umeshu-media],[use native Umeshu media backend for winegstreamer without GStreamer]))
 AC_ARG_WITH(unwind,    AS_HELP_STRING([--without-unwind],[do not use the libunwind library (exception handling)]))
 AC_ARG_WITH(usb,       AS_HELP_STRING([--without-usb],[do not use the libusb library]))
 AC_ARG_WITH(v4l2,      AS_HELP_STRING([--without-v4l2],[do not use v4l2 (video capture)]))
@@ -1724,6 +1725,13 @@ fi
 WINE_NOTICE_WITH(gstreamer,[test "x$ac_glib2_broken" != xyes -a "x$ac_cv_lib_gstreamer_1_0_gst_pad_new" != xyes],
                  [gstreamer-1.0 base plugins ${notice_platform}development files not found, GStreamer won't be supported.],
                  [enable_winegstreamer])
+
+if test "x$with_umeshu_media" = "xyes" -a "x$ac_cv_lib_gstreamer_1_0_gst_pad_new" != "xyes"
+then
+    GSTREAMER_CFLAGS="-DHAVE_UMESHU_MEDIA=1"
+    GSTREAMER_LIBS=""
+    enable_winegstreamer=yes
+fi
 
 dnl **** Check for Android AAudio ****
 AC_SUBST(AAUDIO_LIBS,"")

@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#ifndef HAVE_UMESHU_MEDIA
+
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -207,7 +209,7 @@ static GstFlowReturn wg_video_buffer_pool_alloc_buffer(GstBufferPool *gst_pool, 
     return ret;
 }
 
-static void wg_video_buffer_pool_init(WgVideoBufferPool *pool)
+static void wg_video_buffer_pool_init(WgVideoBufferPool *pool G_GNUC_UNUSED)
 {
 }
 
@@ -251,7 +253,7 @@ static WgVideoBufferPool *wg_video_buffer_pool_create(GstCaps *caps, gsize plane
     return pool;
 }
 
-static GstFlowReturn transform_sink_chain_cb(GstPad *pad, GstObject *parent, GstBuffer *buffer)
+static GstFlowReturn transform_sink_chain_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED, GstBuffer *buffer)
 {
     struct wg_transform *transform = gst_pad_get_element_private(pad);
     GstSample *sample;
@@ -441,7 +443,7 @@ static void transform_sink_event_caps(struct wg_transform *transform, GstEvent *
     transform->output_caps = gst_caps_ref(caps);
 }
 
-static gboolean transform_sink_event_cb(GstPad *pad, GstObject *parent, GstEvent *event)
+static gboolean transform_sink_event_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED, GstEvent *event)
 {
     struct wg_transform *transform = gst_pad_get_element_private(pad);
 
@@ -1369,7 +1371,7 @@ NTSTATUS wg_transform_notify_qos(void *args)
     stream_time = gst_segment_to_running_time(&transform->segment, GST_FORMAT_TIME, params->timestamp * 100);
     if (diff < (GstClockTimeDiff)-stream_time)
         diff = -stream_time;
-    if (stream_time == -1)
+    if (stream_time == GST_CLOCK_TIME_NONE)
     {
         /* This can happen legitimately if the sample falls outside of the
          * segment bounds. GStreamer elements shouldn't present the sample in
@@ -1438,7 +1440,7 @@ static void wg_stepper_class_init(WgStepperClass *klass)
     klass->parent_class.change_state = wg_stepper_change_state;
 }
 
-static GstFlowReturn wg_stepper_chain_cb(GstPad *pad, GstObject *parent, GstBuffer *buf)
+static GstFlowReturn wg_stepper_chain_cb(GstPad *pad G_GNUC_UNUSED, GstObject *parent, GstBuffer *buf)
 {
     WgStepper *this = WG_STEPPER(parent);
     GST_TRACE("Pushing buffer %"GST_PTR_FORMAT" into fifo", buf);
@@ -1503,3 +1505,9 @@ static void wg_stepper_init(WgStepper *stepper)
 
     GST_DEBUG("Created new stepper element %"GST_PTR_FORMAT, stepper);
 }
+
+#else /* HAVE_UMESHU_MEDIA */
+
+typedef int umeshu_unused_wg_transform_t;
+
+#endif /* !HAVE_UMESHU_MEDIA */

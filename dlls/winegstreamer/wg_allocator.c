@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#ifndef HAVE_UMESHU_MEDIA
+
 #include <assert.h>
 #include <stdarg.h>
 
@@ -318,3 +320,9 @@ void wg_allocator_release_sample(GstAllocator *gst_allocator, struct wg_sample *
         GST_ERROR("Couldn't find memory for sample %p", sample);
     pthread_mutex_unlock(&allocator->mutex);
 }
+
+#else /* HAVE_UMESHU_MEDIA */
+
+typedef int umeshu_unused_wg_allocator_t;
+
+#endif /* !HAVE_UMESHU_MEDIA */
