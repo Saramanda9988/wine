@@ -42,6 +42,7 @@
 #include "wine/debug.h"
 #include "wine/unixlib.h"
 #include "../mmdevapi/unixlib.h"
+#include "pcm.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(aaudio);
 
@@ -100,6 +101,9 @@ struct stream
     BOOL wake_cond_init;
     AAudioStream *output;
     aaudio_format_t format;
+    enum pcm_format client_format;
+    unsigned int output_align;
+    aaudio_channel_mask_t channel_mask;
     HANDLE event;
     REFERENCE_TIME period;
     unsigned int rate, channels, align, capacity, reserved, burst_frames;
@@ -112,7 +116,7 @@ struct stream
      * Publish samples before advancing written, and finish copying before
      * advancing played. Only Reset, with the callback stopped, rewinds them. */
     _Atomic UINT64 written, played, underruns;
-    _Atomic float gain[2];
+    _Atomic float gain[8];
     _Atomic int disconnected;
 };
 
@@ -214,26 +218,70 @@ static NTSTATUS aaudio_get_mix_format(void *args)
     return STATUS_SUCCESS;
 }
 
-static HRESULT check_format(EDataFlow flow, const char *device, AUDCLNT_SHAREMODE share, const WAVEFORMATEX *fmt)
+/* API 33 position masks share the Windows speaker bits except for mono.
+ * A missing mask asks AAudio to choose the layout by channel count. */
+static BOOL supported_mask(DWORD mask, unsigned int channels)
+{
+    if (!mask) return TRUE;
+    if (__builtin_popcount(mask) != channels) return FALSE;
+    switch (mask)
+    {
+    case KSAUDIO_SPEAKER_MONO:
+    case AAUDIO_CHANNEL_MONO:
+    case AAUDIO_CHANNEL_STEREO:
+    case AAUDIO_CHANNEL_2POINT1:
+    case AAUDIO_CHANNEL_TRI:
+    case AAUDIO_CHANNEL_TRI_BACK:
+    case AAUDIO_CHANNEL_3POINT1:
+    case AAUDIO_CHANNEL_QUAD:
+    case AAUDIO_CHANNEL_QUAD_SIDE:
+    case AAUDIO_CHANNEL_SURROUND:
+    case AAUDIO_CHANNEL_PENTA:
+    case AAUDIO_CHANNEL_5POINT1:
+    case AAUDIO_CHANNEL_5POINT1_SIDE:
+    case AAUDIO_CHANNEL_6POINT1:
+    case AAUDIO_CHANNEL_7POINT1:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static HRESULT check_format(EDataFlow flow, const char *device, AUDCLNT_SHAREMODE share,
+                            const WAVEFORMATEX *fmt, enum pcm_format *format)
 {
     const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *)fmt;
     WORD tag = fmt->wFormatTag;
     if (!is_output(flow, device)) return AUDCLNT_E_DEVICE_INVALIDATED;
     if (share != AUDCLNT_SHAREMODE_SHARED) return AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
-    if (fmt->nChannels < 1 || fmt->nChannels > 2 || fmt->nSamplesPerSec < 8000 || fmt->nSamplesPerSec > 192000)
+    /* AAudioStreamParameters::validate() limits in Android 13. */
+    if (!fmt->nChannels || fmt->nChannels > 8 || fmt->nSamplesPerSec < 8000 || fmt->nSamplesPerSec > 1600000)
         return S_FALSE;
     if (tag == WAVE_FORMAT_EXTENSIBLE)
     {
         if (fmt->cbSize < sizeof(*ext) - sizeof(*fmt)) return E_INVALIDARG;
-        if (ext->Samples.wValidBitsPerSample != fmt->wBitsPerSample ||
-            (ext->dwChannelMask && ext->dwChannelMask != (fmt->nChannels == 2 ? KSAUDIO_SPEAKER_STEREO : KSAUDIO_SPEAKER_MONO)))
-            return S_FALSE;
+        if (!supported_mask(ext->dwChannelMask, fmt->nChannels)) return S_FALSE;
         if (IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM)) tag = WAVE_FORMAT_PCM;
         else if (IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) tag = WAVE_FORMAT_IEEE_FLOAT;
         else return S_FALSE;
+        /* Windows stores 24 valid bits in the high bits of an S32 container. */
+        if (ext->Samples.wValidBitsPerSample != fmt->wBitsPerSample &&
+            !(tag == WAVE_FORMAT_PCM && fmt->wBitsPerSample == 32 && ext->Samples.wValidBitsPerSample == 24))
+            return S_FALSE;
     }
-    if (!(tag == WAVE_FORMAT_PCM && fmt->wBitsPerSample == 16) &&
-        !(tag == WAVE_FORMAT_IEEE_FLOAT && fmt->wBitsPerSample == 32)) return S_FALSE;
+    if (tag == WAVE_FORMAT_PCM)
+    {
+        switch (fmt->wBitsPerSample)
+        {
+        case 8:  *format = PCM_U8; break;
+        case 16: *format = PCM_S16; break;
+        case 24: *format = PCM_S24; break;
+        case 32: *format = PCM_S32; break;
+        default: return S_FALSE;
+        }
+    }
+    else if (tag == WAVE_FORMAT_IEEE_FLOAT && fmt->wBitsPerSample == 32) *format = PCM_F32;
+    else return S_FALSE;
     if (fmt->nBlockAlign != fmt->nChannels * fmt->wBitsPerSample / 8 ||
         fmt->nAvgBytesPerSec != fmt->nSamplesPerSec * fmt->nBlockAlign) return S_FALSE;
     return S_OK;
@@ -242,7 +290,8 @@ static HRESULT check_format(EDataFlow flow, const char *device, AUDCLNT_SHAREMOD
 static NTSTATUS aaudio_is_format_supported(void *args)
 {
     struct is_format_supported_params *p = args;
-    p->result = check_format(p->flow, p->device, p->share, p->fmt_in);
+    enum pcm_format format;
+    p->result = check_format(p->flow, p->device, p->share, p->fmt_in, &format);
     return STATUS_SUCCESS;
 }
 
@@ -261,7 +310,8 @@ static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *u
 {
     struct stream *s = user;
     UINT64 played, written;
-    unsigned int frames, offset, first, channel, i;
+    unsigned int frames, offset, first, channel;
+    size_t i;
 
     if (count <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
 
@@ -271,21 +321,23 @@ static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *u
     offset = played % s->capacity;
     first = min(frames, s->capacity - offset);
 
-    memcpy(data, s->local_buffer + (size_t)offset * s->align, (size_t)first * s->align);
-    memcpy((BYTE *)data + (size_t)first * s->align, s->local_buffer, (size_t)(frames - first) * s->align);
+    copy_pcm(data, s->local_buffer + (size_t)offset * s->align, (size_t)first * s->channels, s->client_format);
+    if (frames > first)
+        copy_pcm((BYTE *)data + (size_t)first * s->output_align, s->local_buffer,
+                 (size_t)(frames - first) * s->channels, s->client_format);
     atomic_store_explicit(&s->played, played + frames, memory_order_release);
     for (channel = 0; channel < s->channels; ++channel)
     {
         float gain = atomic_load_explicit(&s->gain[channel], memory_order_relaxed);
         if (gain == 1.0f) continue;
         if (s->format == AAUDIO_FORMAT_PCM_FLOAT)
-            for (i = channel; i < frames * s->channels; i += s->channels) ((float *)data)[i] *= gain;
+            for (i = channel; i < (size_t)frames * s->channels; i += s->channels) ((float *)data)[i] *= gain;
         else
-            for (i = channel; i < frames * s->channels; i += s->channels) ((INT16 *)data)[i] *= gain;
+            for (i = channel; i < (size_t)frames * s->channels; i += s->channels) ((INT16 *)data)[i] *= gain;
     }
     if (frames < (unsigned int)count)
     {
-        memset((BYTE *)data + (size_t)frames * s->align, 0, (size_t)(count - frames) * s->align);
+        memset((BYTE *)data + (size_t)frames * s->output_align, 0, (size_t)(count - frames) * s->output_align);
         if (written > 0)
             atomic_fetch_add_explicit(&s->underruns, 1, memory_order_relaxed);
     }
@@ -307,7 +359,8 @@ static aaudio_result_t open_output(struct stream *s)
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
     AAudioStreamBuilder_setSampleRate(builder, s->rate);
-    AAudioStreamBuilder_setChannelCount(builder, s->channels);
+    if (s->channel_mask) AAudioStreamBuilder_setChannelMask(builder, s->channel_mask);
+    else AAudioStreamBuilder_setChannelCount(builder, s->channels);
     AAudioStreamBuilder_setFormat(builder, s->format);
     AAudioStreamBuilder_setDataCallback(builder, data_callback, s);
     AAudioStreamBuilder_setErrorCallback(builder, error_callback, s);
@@ -345,11 +398,13 @@ static NTSTATUS aaudio_create_stream(void *args)
     struct stream *s;
     aaudio_result_t ret;
     int32_t burst, hw_buf;
+    enum pcm_format format;
+    unsigned int i;
     UINT64 min_hw_frames = 0;
     SIZE_T size;
 
     *p->stream = 0;
-    p->result = check_format(p->flow, p->device, p->share, fmt);
+    p->result = check_format(p->flow, p->device, p->share, fmt, &format);
     if (p->result == S_FALSE) p->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
     if (p->result != S_OK) return STATUS_SUCCESS;
     if (duration > (UINT64)UINT32_MAX * 10000000 / fmt->nSamplesPerSec)
@@ -384,9 +439,15 @@ static NTSTATUS aaudio_create_stream(void *args)
     s->align = fmt->nBlockAlign;
     s->period = period;
     s->flags = p->flags;
-    s->format = fmt->wBitsPerSample == 32 ? AAUDIO_FORMAT_PCM_FLOAT : AAUDIO_FORMAT_PCM_I16;
-    atomic_init(&s->gain[0], 1.0f);
-    atomic_init(&s->gain[1], 1.0f);
+    s->client_format = format;
+    s->format = fmt->wBitsPerSample <= 16 ? AAUDIO_FORMAT_PCM_I16 : AAUDIO_FORMAT_PCM_FLOAT;
+    s->output_align = s->channels * (s->format == AAUDIO_FORMAT_PCM_I16 ? sizeof(INT16) : sizeof(float));
+    if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+    {
+        s->channel_mask = ((const WAVEFORMATEXTENSIBLE *)fmt)->dwChannelMask;
+        if (s->channel_mask == KSAUDIO_SPEAKER_MONO) s->channel_mask = AAUDIO_CHANNEL_MONO;
+    }
+    for (i = 0; i < s->channels; ++i) atomic_init(&s->gain[i], 1.0f);
     atomic_init(&s->played, 0);
     atomic_init(&s->written, 0);
     atomic_init(&s->underruns, 0);
@@ -394,7 +455,9 @@ static NTSTATUS aaudio_create_stream(void *args)
     if ((ret = open_output(s)) != AAUDIO_OK)
     {
         WARN("Cannot open output: %s\n", AAudio_convertResultToText(ret));
-        p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        if (ret == AAUDIO_ERROR_INVALID_RATE || ret == AAUDIO_ERROR_INVALID_FORMAT || ret == AAUDIO_ERROR_OUT_OF_RANGE ||
+            ret == AAUDIO_ERROR_ILLEGAL_ARGUMENT) p->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
+        else p->result = AUDCLNT_E_DEVICE_INVALIDATED;
         goto failed;
     }
     /* Stream is OPEN (not yet started), so data_callback cannot run yet.
@@ -612,7 +675,7 @@ static NTSTATUS aaudio_get_render_buffer(void *args)
     offset = written % s->capacity;
     s->reserved = p->frames;
     *p->data = p->frames > s->capacity - offset ? s->wrap_buffer : s->local_buffer + (SIZE_T)offset * s->align;
-    memset(*p->data, 0, (SIZE_T)p->frames * s->align);
+    memset(*p->data, s->client_format == PCM_U8 ? 128 : 0, (SIZE_T)p->frames * s->align);
     return finish(s, &p->result, S_OK);
 }
 
@@ -633,8 +696,8 @@ static NTSTATUS aaudio_release_render_buffer(void *args)
     dst = s->local_buffer + (SIZE_T)offset * s->align;
     if (p->flags & AUDCLNT_BUFFERFLAGS_SILENT)
     {
-        memset(dst, 0, (SIZE_T)first * s->align);
-        memset(s->local_buffer, 0, (SIZE_T)(frames - first) * s->align);
+        memset(dst, s->client_format == PCM_U8 ? 128 : 0, (SIZE_T)first * s->align);
+        memset(s->local_buffer, s->client_format == PCM_U8 ? 128 : 0, (SIZE_T)(frames - first) * s->align);
     }
     else if (s->reserved > s->capacity - offset)
     {
