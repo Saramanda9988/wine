@@ -60,8 +60,11 @@
 #include "devpkey.h"
 
 #include "dsound_private.h"
+#include "unixlib.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dsound);
+
+BOOL dsound_unix_ready;
 
 struct list DSOUND_renderers = LIST_INIT(DSOUND_renderers);
 CRITICAL_SECTION DSOUND_renderers_lock;
@@ -787,6 +790,7 @@ BOOL WINAPI DllMain(HINSTANCE hInstDLL, DWORD fdwReason, LPVOID lpvReserved)
         DisableThreadLibraryCalls(hInstDLL);
         /* Increase refcount on dsound by 1 */
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)hInstDLL, &hInstDLL);
+        dsound_unix_ready = !__wine_init_unix_call();
         break;
     case DLL_PROCESS_DETACH:
         if (lpvReserved) break;

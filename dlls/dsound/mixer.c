@@ -28,6 +28,8 @@
 
 #define COBJMACROS
 
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
 #include "windef.h"
 #include "winbase.h"
 #include "mmsystem.h"
@@ -38,6 +40,7 @@
 #include "ks.h"
 #include "ksmedia.h"
 #include "dsound_private.h"
+#include "unixlib.h"
 #include "fir.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dsound);
@@ -510,6 +513,156 @@ static void DSOUND_MixerVol(const IDirectSoundBufferImpl *dsb, INT frames)
 	}
 }
 
+static BOOL dsound_pwfx_to_umeshu_format(const WAVEFORMATEX *pwfx, UINT32 *fmt)
+{
+	if (!pwfx)
+		return FALSE;
+
+	if (pwfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
+		if (pwfx->wBitsPerSample != 32)
+			return FALSE;
+		*fmt = DSOUND_UMESHU_FMT_F32;
+		return TRUE;
+	}
+	if (pwfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
+		const WAVEFORMATEXTENSIBLE *pwfxe = (const WAVEFORMATEXTENSIBLE *)pwfx;
+		if (pwfx->cbSize < sizeof(*pwfxe) - sizeof(*pwfx))
+			return FALSE;
+		if (IsEqualGUID(&pwfxe->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) {
+			if (pwfx->wBitsPerSample != 32)
+				return FALSE;
+			*fmt = DSOUND_UMESHU_FMT_F32;
+			return TRUE;
+		}
+		if (!IsEqualGUID(&pwfxe->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM))
+			return FALSE;
+	} else if (pwfx->wFormatTag != WAVE_FORMAT_PCM) {
+		return FALSE;
+	}
+
+	switch (pwfx->wBitsPerSample) {
+	case 8:  *fmt = DSOUND_UMESHU_FMT_U8;  return TRUE;
+	case 16: *fmt = DSOUND_UMESHU_FMT_S16; return TRUE;
+	case 24: *fmt = DSOUND_UMESHU_FMT_S24; return TRUE;
+	case 32: *fmt = DSOUND_UMESHU_FMT_S32; return TRUE;
+	default: return FALSE;
+	}
+}
+
+static BOOL try_native_mix_buffer(IDirectSoundBufferImpl *dsb, float *mix_buffer, DWORD frames)
+{
+	struct dsound_mix_params params;
+	NTSTATUS status;
+	UINT32 src_format, flags = 0;
+	DWORD ichannels, ochannels, c, ipos, adv;
+	BOOL use_committed;
+
+	if (!dsound_unix_ready || dsb->num_filters != 0 || !mix_buffer)
+		return FALSE;
+	if (!dsb->pwfx || !dsb->device || !dsb->device->pwfx)
+		return FALSE;
+
+	ichannels = dsb->pwfx->nChannels;
+	ochannels = dsb->device->pwfx->nChannels;
+	if (ichannels < 1 || ichannels > 8 || ochannels < 1 || ochannels > 8)
+		return FALSE;
+	if (!dsb->buffer || !dsb->buffer->memory || dsb->buflen == 0)
+		return FALSE;
+	if (dsb->freqAdjustNum <= 0 || dsb->freqAdjustDen <= 0 || dsb->freqAccNum < 0)
+		return FALSE;
+	if (!dsound_pwfx_to_umeshu_format(dsb->pwfx, &src_format))
+		return FALSE;
+
+	use_committed = dsb->use_committed && dsb->committedbuff && dsb->writelead > 0;
+	if (dsb->playflags & DSBPLAY_LOOPING)
+		flags |= DSOUND_UMESHU_FLAG_LOOPING;
+	if (use_committed)
+		flags |= DSOUND_UMESHU_FLAG_USE_COMMITTED;
+	if (secondarybuffer_is_audible(dsb))
+		flags |= DSOUND_UMESHU_FLAG_AUDIBLE;
+	if (((dsb->dsbd.dwFlags & DSBCAPS_CTRLPAN) && dsb->volpan.lPan != 0) ||
+	    ((dsb->dsbd.dwFlags & DSBCAPS_CTRLVOLUME) && dsb->volpan.lVolume != 0) ||
+	     (dsb->dsbd.dwFlags & DSBCAPS_CTRL3D))
+		flags |= DSOUND_UMESHU_FLAG_APPLY_VOLUME;
+
+	memset(&params, 0, sizeof(params));
+	params.abi_version = DSOUND_UMESHU_AUDIO_ABI_VERSION;
+	params.flags = flags;
+	params.src_format = src_format;
+	params.src_channels = ichannels;
+	params.src_block_align = dsb->pwfx->nBlockAlign;
+	params.dst_channels = ochannels;
+	params.frames = frames;
+	params.committed_len = use_committed ? dsb->writelead : 0;
+	params.committed_mixpos = use_committed ? dsb->committed_mixpos : 0;
+	params.main_len = dsb->buflen;
+	params.sec_mixpos = dsb->sec_mixpos;
+	params.committed_buf = use_committed ? (UINT64)(UINT_PTR)dsb->committedbuff : 0;
+	params.main_buf = (UINT64)(UINT_PTR)dsb->buffer->memory;
+	params.dst_buf = (UINT64)(UINT_PTR)mix_buffer;
+	params.freq_adjust_num = dsb->freqAdjustNum;
+	params.freq_adjust_den = dsb->freqAdjustDen;
+	params.freq_acc_num = dsb->freqAccNum;
+
+	for (c = 0; c < 8; c++)
+		params.vols[c] = (c < ochannels && c < DS_MAX_CHANNELS)
+			? dsb->volpan.dwTotalAmpFactor[c] / (float)0xFFFF
+			: 1.0f;
+
+	status = WINE_UNIX_CALL(unix_dsound_mix_buffer, &params);
+	if (status == STATUS_DLL_NOT_FOUND)
+		dsound_unix_ready = FALSE;
+	if (status != STATUS_SUCCESS)
+		return FALSE;
+
+	dsb->freqAccNum = params.freq_acc_num;
+	adv = params.out_adv_samples;
+
+	ipos = dsb->sec_mixpos + adv * dsb->pwfx->nBlockAlign;
+	if (ipos >= dsb->buflen) {
+		if (dsb->playflags & DSBPLAY_LOOPING)
+			ipos %= dsb->buflen;
+		else {
+			ipos = 0;
+			dsb->state = STATE_STOPPED;
+		}
+	}
+
+	dsb->sec_mixpos = ipos;
+
+	if (dsb->use_committed) {
+		dsb->committed_mixpos += adv * dsb->pwfx->nBlockAlign;
+		if (dsb->committed_mixpos >= dsb->writelead)
+			dsb->use_committed = FALSE;
+	}
+
+	return TRUE;
+}
+
+static BOOL try_native_norm_f32(const DirectSoundDevice *device, const float *src,
+                                void *dst, DWORD samples)
+{
+	struct dsound_norm_params params;
+	NTSTATUS status;
+	UINT32 dst_format;
+
+	if (!dsound_unix_ready || !device || !device->pwfx || !src || !dst)
+		return FALSE;
+
+	if (!dsound_pwfx_to_umeshu_format(device->pwfx, &dst_format))
+		return FALSE;
+
+	params.src = (UINT64)(UINT_PTR)src;
+	params.dst = (UINT64)(UINT_PTR)dst;
+	params.samples = samples;
+	params.dst_format = dst_format;
+
+	status = WINE_UNIX_CALL(unix_dsound_norm_f32, &params);
+	if (status == STATUS_DLL_NOT_FOUND)
+		dsound_unix_ready = FALSE;
+	return status == STATUS_SUCCESS;
+}
+
 /**
  * Mix (at most) the given number of bytes into the given position of the
  * device buffer, from the secondary buffer "dsb" (starting at the current
@@ -530,16 +683,18 @@ static DWORD DSOUND_MixInBuffer(IDirectSoundBufferImpl *dsb, float *mix_buffer, 
 	TRACE("sec_mixpos=%ld/%ld\n", dsb->sec_mixpos, dsb->buflen);
 	TRACE("(%p, frames=%ld)\n",dsb,frames);
 
-	/* Resample buffer to temporary buffer specifically allocated for this purpose, if needed */
 	oldpos = dsb->sec_mixpos;
-	DSOUND_MixToTemporary(dsb, frames);
-	ibuf = dsb->device->tmp_buffer;
+	if (!try_native_mix_buffer(dsb, mix_buffer, frames)) {
+		/* Resample buffer to temporary buffer specifically allocated for this purpose, if needed */
+		DSOUND_MixToTemporary(dsb, frames);
+		ibuf = dsb->device->tmp_buffer;
 
-	if (secondarybuffer_is_audible(dsb)) {
-		/* Apply volume if needed */
-		DSOUND_MixerVol(dsb, frames);
+		if (secondarybuffer_is_audible(dsb)) {
+			/* Apply volume if needed */
+			DSOUND_MixerVol(dsb, frames);
 
-		mixieee32(ibuf, mix_buffer, frames * dsb->device->pwfx->nChannels);
+			mixieee32(ibuf, mix_buffer, frames * dsb->device->pwfx->nChannels);
+		}
 	}
 
 	/* check for notification positions */
@@ -732,7 +887,9 @@ static void DSOUND_PerformMix(DirectSoundDevice *device)
 			/* do the mixing */
 			DSOUND_MixToPrimary(device, (float*)device->buffer, frames, &all_stopped);
 
-			device->normfunction(device->buffer, buffer, frames * device->pwfx->nChannels);
+			if (!try_native_norm_f32(device, (const float *)device->buffer, buffer,
+			                         frames * device->pwfx->nChannels))
+				device->normfunction(device->buffer, buffer, frames * device->pwfx->nChannels);
 		}
 
 		hr = IAudioRenderClient_ReleaseBuffer(device->render, frames, 0);

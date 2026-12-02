@@ -258,6 +258,7 @@ extern struct list DSOUND_renderers;
 
 extern GUID *DSOUND_renderer_guids;
 extern GUID *DSOUND_capture_guids;
+extern BOOL dsound_unix_ready;
 
 void setup_dsound_options(void);
 
