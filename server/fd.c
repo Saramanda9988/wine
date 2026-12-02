@@ -1915,6 +1915,83 @@ void get_nt_name( struct fd *fd, struct unicode_str *name )
 }
 
 /* open() wrapper that returns a struct fd with no fd user set */
+#ifdef __ANDROID__
+/* The Android runtime replaces prefix copies of builtin modules with links to
+ * the shared module files in WINE_DLL_DIR. The host checks for this marker
+ * before it creates such links. */
+static const char umeshu_module_links_feature[] __attribute__((used)) = "UMESHU_FEATURE_MODULE_LINKS_1";
+
+/* Before a file is opened for writing, replace a link to a shared module with
+ * a private copy, so that writes through the prefix never reach the shared
+ * file. Returns 0 and sets errno if the copy cannot be made. */
+static int break_module_link( const char *name )
+{
+    const char *dll_dir = getenv( "WINE_DLL_DIR" );
+    char *shared = NULL, *target = NULL, *tmp = NULL;
+    char buffer[65536];
+    struct stat st;
+    int src = -1, dst = -1, ret = 1, err;
+    size_t len;
+    ssize_t count, written;
+
+    if (!dll_dir || !dll_dir[0]) return 1;
+    if (lstat( name, &st ) == -1 || !S_ISLNK( st.st_mode )) return 1;
+    if (!(shared = realpath( dll_dir, NULL ))) return 1;
+    if (!(target = realpath( name, NULL ))) goto done;  /* dangling link, nothing to protect */
+    len = strlen( shared );
+    if (strncmp( target, shared, len ) || target[len] != '/') goto done;
+
+    ret = 0;
+    if (!(tmp = malloc( strlen( name ) + sizeof(".umeshu-XXXXXX") ))) goto done;
+    strcpy( tmp, name );
+    strcat( tmp, ".umeshu-XXXXXX" );
+    if ((src = open( target, O_RDONLY )) == -1 || fstat( src, &st ) == -1) goto done;
+    if ((dst = mkstemp( tmp )) == -1)
+    {
+        free( tmp );
+        tmp = NULL;
+        goto done;
+    }
+    for (;;)
+    {
+        if ((count = read( src, buffer, sizeof(buffer) )) == -1)
+        {
+            if (errno == EINTR) continue;
+            goto done;
+        }
+        if (!count) break;
+        for (written = 0; written < count; )
+        {
+            ssize_t res = write( dst, buffer + written, count - written );
+            if (res == -1)
+            {
+                if (errno == EINTR) continue;
+                goto done;
+            }
+            written += res;
+        }
+    }
+    if (fchmod( dst, (st.st_mode & 0777) | S_IWUSR ) == -1) goto done;
+    err = close( dst );
+    dst = -1;
+    if (err == -1 || rename( tmp, name ) == -1) goto done;
+    free( tmp );
+    tmp = NULL;
+    ret = 1;
+
+done:
+    err = errno;
+    if (src != -1) close( src );
+    if (dst != -1) close( dst );
+    if (tmp) unlink( tmp );
+    free( tmp );
+    free( target );
+    free( shared );
+    errno = err;
+    return ret;
+}
+#endif
+
 struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_name,
                     int flags, mode_t *mode, unsigned int access,
                     unsigned int sharing, unsigned int options )
@@ -1973,6 +2050,14 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
         else rw_mode = O_WRONLY;
     }
     else rw_mode = O_RDONLY;
+
+#ifdef __ANDROID__
+    if (rw_mode != O_RDONLY && !break_module_link( name ))
+    {
+        file_set_error();
+        goto error;
+    }
+#endif
 
     if ((fd->unix_fd = open( name, rw_mode | (flags & ~O_TRUNC), *mode )) == -1)
     {
