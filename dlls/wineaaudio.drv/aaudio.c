@@ -36,6 +36,7 @@
 #define WIN32_NO_STATUS
 #include "winternl.h"
 #include "initguid.h"
+#include "midi.h"
 #include "mmddk.h"
 #include "ks.h"
 #include "ksmedia.h"
@@ -868,26 +869,11 @@ static NTSTATUS aaudio_midi_get_driver(void *args)
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS aaudio_midi_init(void *args)
+void aaudio_midi_get_settings(unsigned int *rate, unsigned int *frames, aaudio_performance_mode_t *mode)
 {
-    struct midi_init_params *p = args;
-    *p->err = DRV_SUCCESS;
-    return STATUS_SUCCESS;
-}
-
-static NTSTATUS aaudio_midi_notify_wait(void *args)
-{
-    struct midi_notify_wait_params *p = args;
-    *p->quit = TRUE;
-    return STATUS_SUCCESS;
-}
-
-static NTSTATUS aaudio_midi_out_message(void *args)
-{
-    struct midi_out_message_params *p = args;
-    p->notify->send_notify = FALSE;
-    *p->err = p->msg == MODM_GETNUMDEVS ? 0 : MMSYSERR_NOTSUPPORTED;
-    return STATUS_SUCCESS;
+    *rate = configured_mix_rate();
+    *frames = *rate * configured_default_period() / 10000000;
+    *mode = configured_performance_mode();
 }
 
 static NTSTATUS aaudio_midi_in_message(void *args)
@@ -939,7 +925,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     [get_prop_value] = aaudio_get_prop_value,
     [midi_get_driver] = aaudio_midi_get_driver,
     [midi_init] = aaudio_midi_init,
-    [midi_release] = aaudio_noop,
+    [midi_release] = aaudio_midi_release,
     [midi_out_message] = aaudio_midi_out_message,
     [midi_in_message] = aaudio_midi_in_message,
     [midi_notify_wait] = aaudio_midi_notify_wait,
@@ -1422,16 +1408,6 @@ struct midi_message32
     PTR32 user, param_1, param_2, err, notify;
 };
 
-static NTSTATUS aaudio_wow64_midi_out_message(void *args)
-{
-    struct midi_message32 *p = args;
-    struct notify_context notify;
-    struct midi_out_message_params params = { .msg = p->msg, .err = ULongToPtr(p->err), .notify = &notify };
-    aaudio_midi_out_message(&params);
-    *(BOOL *)ULongToPtr(p->notify) = notify.send_notify;
-    return STATUS_SUCCESS;
-}
-
 static NTSTATUS aaudio_wow64_midi_in_message(void *args)
 {
     struct midi_message32 *p = args;
@@ -1484,7 +1460,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     [get_prop_value] = aaudio_wow64_get_prop_value,
     [midi_get_driver] = aaudio_midi_get_driver,
     [midi_init] = aaudio_wow64_midi_init,
-    [midi_release] = aaudio_noop,
+    [midi_release] = aaudio_midi_release,
     [midi_out_message] = aaudio_wow64_midi_out_message,
     [midi_in_message] = aaudio_wow64_midi_in_message,
     [midi_notify_wait] = aaudio_wow64_midi_notify_wait,
