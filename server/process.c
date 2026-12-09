@@ -678,6 +678,7 @@ struct process *create_process( int fd, struct process *parent, unsigned int fla
     process->priority        = PROCESS_PRIOCLASS_NORMAL;
     process->base_priority   = 8;
     process->disable_boost   = 0;
+    process->sync_client_idx = -1;
     process->suspend         = 0;
     process->is_system       = 0;
     process->debug_children  = 1;
@@ -797,6 +798,11 @@ static void process_destroy( struct object *obj )
     if (process->idle_event) release_object( process->idle_event );
     if (process->id) free_ptid( process->id );
     if (process->token) release_object( process->token );
+    if (process->sync_client_idx >= 0)
+    {
+        free_inproc_sync_client( process->sync_client_idx );
+        process->sync_client_idx = -1;
+    }
     if (process->sync) release_object( process->sync );
     list_remove( &process->rawinput_entry );
     free( process->rawinput_devices );
@@ -1000,6 +1006,11 @@ static void process_killed( struct process *process )
     set_process_startup_state( process, STARTUP_ABORTED );
     finish_process_tracing( process );
     release_job_process( process );
+    if (process->sync_client_idx >= 0)
+    {
+        free_inproc_sync_client( process->sync_client_idx );
+        process->sync_client_idx = -1;
+    }
     start_sigkill_timer( process );
     signal_sync( process->sync );
 }

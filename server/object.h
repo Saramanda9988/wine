@@ -246,6 +246,10 @@ extern void abandon_d3dkmt_mutexes( struct thread *thread );
 
 struct inproc_sync;
 extern int get_inproc_device_fd(void);
+extern int is_umeshu_inproc_sync(void);
+extern int alloc_inproc_sync_client( int unix_pid );
+extern void free_inproc_sync_client( int client_idx );
+extern int acquire_inproc_sync_client_ref( int obj, int client_idx );
 extern int get_inproc_sync_fd( struct inproc_sync *sync );
 extern struct inproc_sync *create_inproc_internal_sync( int manual, int signaled );
 extern struct inproc_sync *create_inproc_event_sync( int manual, int signaled );

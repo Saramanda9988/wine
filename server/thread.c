@@ -1776,8 +1776,22 @@ DECL_HANDLER(init_first_thread)
 
     if ((fd = get_inproc_device_fd()) >= 0)
     {
-        reply->inproc_device = get_process_id( process ) | 1;
-        send_client_fd( process, fd, reply->inproc_device );
+        if (is_umeshu_inproc_sync())
+        {
+            int client_idx = alloc_inproc_sync_client( process->unix_pid );
+            if (client_idx >= 0)
+            {
+                process->sync_client_idx = client_idx;
+                reply->inproc_device = 0x80000000u | ((unsigned int)client_idx << 16)
+                                     | (get_process_id( process ) & 0x7ffeu) | 1u;
+                send_client_fd( process, fd, reply->inproc_device );
+            }
+        }
+        else
+        {
+            reply->inproc_device = get_process_id( process ) | 1;
+            send_client_fd( process, fd, reply->inproc_device );
+        }
     }
 }
 
@@ -2398,6 +2412,14 @@ DECL_HANDLER(get_inproc_alert_fd)
     int fd;
 
     if ((fd = get_inproc_sync_fd( current->alert_sync )) < 0) set_error( STATUS_INVALID_PARAMETER );
+    else if (is_umeshu_inproc_sync())
+    {
+        if (current->process->sync_client_idx < 0 ||
+            acquire_inproc_sync_client_ref( fd, current->process->sync_client_idx ) < 0)
+            set_error( STATUS_INVALID_PARAMETER );
+        else
+            reply->handle = (obj_handle_t)fd;
+    }
     else
     {
         reply->handle = get_thread_id( current ) | 1; /* arbitrary token */
