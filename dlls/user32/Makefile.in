@@ -49,13 +49,6 @@ SOURCES = \
 	resources/ocr_sizewe.svg \
 	resources/ocr_up.svg \
 	resources/ocr_wait.svg \
-	resources/oic_bang.svg \
-	resources/oic_hand.svg \
-	resources/oic_note.svg \
-	resources/oic_ques.svg \
-	resources/oic_sample.svg \
-	resources/oic_shield.svg \
-	resources/oic_winlogo.svg \
 	scroll.c \
 	static.c \
 	sysparams.c \
