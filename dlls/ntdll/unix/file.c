@@ -1246,6 +1246,42 @@ done:
 }
 #endif
 
+#ifdef __ANDROID__
+static BOOL is_android_external_storage_path( const char *path )
+{
+    const char *p = path;
+    const char *z;
+
+    if (!p) return FALSE;
+    if ((z = strstr( p, "/dosdevices/z:" )) || (z = strstr( p, "/dosdevices/Z:" )))
+    {
+        p = z + 14;
+        while (p[0] == '/' && p[1] == '/') p++;
+    }
+    return !strncmp( p, "/storage/emulated/", 18 ) ||
+           !strncmp( p, "/sdcard/", 8 ) ||
+           !strcmp( p, "/storage/emulated" ) ||
+           !strcmp( p, "/sdcard" );
+}
+
+static BOOL is_android_case_insensitive_fuse( int root_fd, const char *path )
+{
+    struct statfs stfs;
+
+    if (root_fd == AT_FDCWD)
+        return is_android_external_storage_path( path );
+    return fstatfs( root_fd, &stfs ) == 0 && stfs.f_type == 0x65735546 /* FUSE_SUPER_MAGIC */;
+}
+
+static BOOL has_tilde( const WCHAR *name, unsigned int len )
+{
+    unsigned int i;
+    for (i = 0; i < len; i++)
+        if (name[i] == '~') return TRUE;
+    return FALSE;
+}
+#endif
+
 /***********************************************************************
  *           get_dir_case_sensitivity_stat
  *
@@ -1309,6 +1345,11 @@ static BOOLEAN get_dir_case_sensitivity_stat( int root_fd, const char *dir )
     struct stat st;
     int fd, flags;
 
+#ifdef __ANDROID__
+    if (is_android_case_insensitive_fuse( root_fd, dir ))
+        return FALSE;
+#endif
+
     if ((fd = openat( root_fd, dir, O_RDONLY | O_NONBLOCK )) == -1)
         return TRUE;
 
@@ -1317,10 +1358,14 @@ static BOOLEAN get_dir_case_sensitivity_stat( int root_fd, const char *dir )
         sens = FALSE;
     }
     else if (fstatfs( fd, &stfs ) == 0 &&                          /* CIOPFS is case insensitive.  Instead of */
-             stfs.f_type == 0x65735546 /* FUSE_SUPER_MAGIC */ &&   /* parsing mtab to discover if the FUSE FS */
-             fstatat( fd, ".ciopfs", &st, AT_NO_AUTOMOUNT ) == 0)  /* is CIOPFS, look for .ciopfs in the dir. */
+             stfs.f_type == 0x65735546 /* FUSE_SUPER_MAGIC */)
     {
+#ifdef __ANDROID__
         sens = FALSE;
+#else
+        if (fstatat( fd, ".ciopfs", &st, AT_NO_AUTOMOUNT ) == 0)   /* parsing mtab to discover if the FUSE FS */
+            sens = FALSE;                                          /* is CIOPFS, look for .ciopfs in the dir. */
+#endif
     }
 
     close( fd );
@@ -3574,6 +3619,19 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
             if (disposition == FILE_CREATE) return STATUS_OBJECT_NAME_COLLISION;
             return STATUS_SUCCESS;
         }
+#ifdef __ANDROID__
+        {
+            int saved_errno = errno;
+            if ((saved_errno == ENOENT || saved_errno == ENOTDIR) &&
+                (disposition == FILE_OPEN || disposition == FILE_OVERWRITE) &&
+                !open_reparse &&
+                !has_tilde( name, name_len ) &&
+                is_android_case_insensitive_fuse( root_fd, unix_name ))
+            {
+                return (saved_errno == ENOTDIR) ? STATUS_OBJECT_PATH_NOT_FOUND : STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+        }
+#endif
     }
 
     if (!name_len)  /* empty name -> drive root doesn't exist */
@@ -3607,7 +3665,11 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
         status = find_file_in_dir( root_fd, unix_name, pos, name, end - name, is_unix );
 
         /* try to resolve it as a reparse point */
-        if (status == STATUS_OBJECT_NAME_NOT_FOUND && (reparse_name = malloc( (end - name + 1) * sizeof(WCHAR) )))
+        if (status == STATUS_OBJECT_NAME_NOT_FOUND &&
+#ifdef __ANDROID__
+            !is_android_case_insensitive_fuse( root_fd, unix_name ) &&
+#endif
+            (reparse_name = malloc( (end - name + 1) * sizeof(WCHAR) )))
         {
             int reparse_fd;
 
