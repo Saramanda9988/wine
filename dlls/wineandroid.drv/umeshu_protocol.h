@@ -91,6 +91,8 @@ enum umeshu_input_event_kind {
     UMESHU_INPUT_MOUSE_WHEEL  = 4,
     UMESHU_INPUT_KEY_DOWN     = 5,
     UMESHU_INPUT_KEY_UP       = 6,
+    /* Unicode scalar value in `code` (U+0001..=U+10FFFF, excluding surrogates). */
+    UMESHU_INPUT_UNICODE_CHAR = 7,
 };
 
 enum umeshu_lifecycle_command {

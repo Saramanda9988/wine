@@ -320,6 +320,33 @@ static void inject( HWND hwnd, const RECT *client, const struct umeshu_input_eve
         if (e->kind == UMESHU_INPUT_KEY_UP) in.ki.dwFlags |= KEYEVENTF_KEYUP;
         NtUserSendHardwareInput( 0, 0, &in, 0 ); /* route to keyboard focus */
         return;
+    case UMESHU_INPUT_UNICODE_CHAR:
+    {
+        WORD units[2];
+        unsigned int count = 0, i;
+        if (!e->code || e->code > 0x10ffffu || (e->code >= 0xd800u && e->code <= 0xdfffu)) return;
+        if (e->code <= 0xffffu)
+        {
+            units[count++] = (WORD)e->code;
+        }
+        else
+        {
+            uint32_t cp = e->code - 0x10000u;
+            units[count++] = (WORD)(0xd800u + (cp >> 10));
+            units[count++] = (WORD)(0xdc00u + (cp & 0x3ffu));
+        }
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = 0;
+        for (i = 0; i < count; ++i)
+        {
+            in.ki.wScan = units[i];
+            in.ki.dwFlags = KEYEVENTF_UNICODE;
+            NtUserSendHardwareInput( 0, 0, &in, 0 );
+            in.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            NtUserSendHardwareInput( 0, 0, &in, 0 );
+        }
+        return;
+    }
     case UMESHU_INPUT_MOUSE_DOWN:
     case UMESHU_INPUT_MOUSE_UP:
         if (!e->code || e->code >= ARRAY_SIZE(down)) return;
