@@ -51,6 +51,7 @@
 #endif
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #ifdef HAVE_SYS_ATTR_H
 #include <sys/attr.h>
@@ -135,6 +136,7 @@ WINE_DECLARE_DEBUG_CHANNEL(winediag);
 
 #ifdef linux
 
+#ifndef __ANDROID__
 /* We want the real kernel dirent structure, not the libc one */
 typedef struct
 {
@@ -146,6 +148,7 @@ typedef struct
 
 /* Define the VFAT ioctl to get both short and long file names */
 #define VFAT_IOCTL_READDIR_BOTH  _IOR('r', 1, KERNEL_DIRENT [2] )
+#endif
 
 /* Define the ext2 ioctl for handling extra attributes */
 #define EXT2_IOC_GETFLAGS _IOR('f', 1, long)
@@ -1247,21 +1250,28 @@ done:
 #endif
 
 #ifdef __ANDROID__
-static BOOL is_android_external_storage_path( const char *path )
+static const char *strip_android_dosdevices_z( const char *path )
 {
     const char *p = path;
     const char *z;
 
-    if (!p) return FALSE;
+    if (!p) return NULL;
     if ((z = strstr( p, "/dosdevices/z:" )) || (z = strstr( p, "/dosdevices/Z:" )))
     {
         p = z + 14;
         while (p[0] == '/' && p[1] == '/') p++;
     }
-    return !strncmp( p, "/storage/emulated/", 18 ) ||
-           !strncmp( p, "/sdcard/", 8 ) ||
-           !strcmp( p, "/storage/emulated" ) ||
-           !strcmp( p, "/sdcard" );
+    if (!strncmp( p, "/storage/emulated/", 18 ) ||
+        !strncmp( p, "/sdcard/", 8 ) ||
+        !strcmp( p, "/storage/emulated" ) ||
+        !strcmp( p, "/sdcard" ))
+        return p;
+    return NULL;
+}
+
+static BOOL is_android_external_storage_path( const char *path )
+{
+    return strip_android_dosdevices_z( path ) != NULL;
 }
 
 static BOOL is_android_case_insensitive_fuse( int root_fd, const char *path )
@@ -1279,6 +1289,379 @@ static BOOL has_tilde( const WCHAR *name, unsigned int len )
     for (i = 0; i < len; i++)
         if (name[i] == '~') return TRUE;
     return FALSE;
+}
+
+/*
+ * In-process directory snapshot & negative lookup cache for Android external
+ * storage FUSE paths (/storage/emulated/... and /sdcard/...).
+ *
+ * Visual novel engines (e.g. Artemis) probe hundreds of thousands of
+ * non-existent loose-file paths before falling back to archive packages.
+ * Each missing lookup over Android MediaProvider FUSE costs ~150us; caching
+ * directory snapshots of existing ancestor directories lets negative lookups
+ * return the exact NTSTATUS in nanoseconds with zero FUSE IPC.
+ */
+#define ANDROID_DIR_CACHE_SIZE        64
+#define ANDROID_DIR_CACHE_MAX_ENTRIES 4096
+#define ANDROID_DIR_CACHE_TTL_MS      2000
+
+struct android_dir_entry
+{
+    char *name_lower;
+    unsigned char is_dir; /* 0 = non-dir, 1 = dir, 2 = unknown */
+};
+
+struct android_dir_slot
+{
+    BOOL valid;
+    char *dir_path;       /* normalized ASCII-lowercase path, no trailing slash */
+    char *real_path;      /* original case path for stat() revalidation */
+    size_t dir_len;
+    dev_t dev;
+    ino_t ino;
+    struct timespec mtime;
+    uint64_t last_validated_ms;
+    uint64_t lru_tick;
+    struct android_dir_entry *entries;
+    size_t count;
+};
+
+static pthread_mutex_t android_dir_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct android_dir_slot android_dir_cache[ANDROID_DIR_CACHE_SIZE];
+static uint64_t android_dir_cache_clock = 0;
+
+static uint64_t android_monotonic_ms( void )
+{
+    struct timespec ts;
+    if (clock_gettime( CLOCK_MONOTONIC, &ts ) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static void android_ascii_lower_copy( char *dst, const char *src, size_t len )
+{
+    size_t i;
+    for (i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)src[i];
+        dst[i] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : (char)c;
+    }
+    dst[len] = 0;
+}
+
+static BOOL android_is_pure_ascii( const char *s, size_t len )
+{
+    size_t i;
+    for (i = 0; i < len; i++)
+        if ((unsigned char)s[i] >= 0x80) return FALSE;
+    return TRUE;
+}
+
+static int android_dir_entry_cmp( const void *a, const void *b )
+{
+    const struct android_dir_entry *ea = a;
+    const struct android_dir_entry *eb = b;
+    return strcmp( ea->name_lower, eb->name_lower );
+}
+
+static void android_dir_slot_clear( struct android_dir_slot *slot )
+{
+    size_t i;
+    if (slot->entries)
+    {
+        for (i = 0; i < slot->count; i++) free( slot->entries[i].name_lower );
+        free( slot->entries );
+    }
+    free( slot->dir_path );
+    free( slot->real_path );
+    memset( slot, 0, sizeof(*slot) );
+}
+
+static void android_dir_cache_invalidate( void )
+{
+    int i;
+    mutex_lock( &android_dir_cache_mutex );
+    for (i = 0; i < ANDROID_DIR_CACHE_SIZE; i++)
+        if (android_dir_cache[i].valid)
+            android_dir_slot_clear( &android_dir_cache[i] );
+    mutex_unlock( &android_dir_cache_mutex );
+}
+
+/* Return index where user-controlled subpaths begin (after /storage/emulated/<id> or /sdcard). */
+static size_t android_storage_root_len( const char *ext_path )
+{
+    if (!strncmp( ext_path, "/storage/emulated/", 18 ))
+    {
+        const char *p = strchr( ext_path + 18, '/' );
+        return p ? (size_t)(p - ext_path) : strlen( ext_path );
+    }
+    if (!strncmp( ext_path, "/sdcard/", 8 )) return 7;
+    return strlen( ext_path );
+}
+
+static struct android_dir_slot *android_dir_cache_find_locked( const char *lower_dir, size_t dir_len, uint64_t now_ms )
+{
+    int i;
+    for (i = 0; i < ANDROID_DIR_CACHE_SIZE; i++)
+    {
+        struct android_dir_slot *slot = &android_dir_cache[i];
+        if (!slot->valid || slot->dir_len != dir_len) continue;
+        if (memcmp( slot->dir_path, lower_dir, dir_len ) != 0) continue;
+
+        if (now_ms - slot->last_validated_ms >= ANDROID_DIR_CACHE_TTL_MS)
+        {
+            struct stat st;
+            if (stat( slot->real_path, &st ) != 0 || !S_ISDIR(st.st_mode) ||
+                st.st_dev != slot->dev || st.st_ino != slot->ino ||
+                st.st_mtim.tv_sec != slot->mtime.tv_sec ||
+                st.st_mtim.tv_nsec != slot->mtime.tv_nsec)
+            {
+                android_dir_slot_clear( slot );
+                return NULL;
+            }
+            slot->last_validated_ms = now_ms;
+        }
+        slot->lru_tick = ++android_dir_cache_clock;
+        return slot;
+    }
+    return NULL;
+}
+
+static const struct android_dir_entry *android_dir_slot_lookup( const struct android_dir_slot *slot,
+                                                                const char *comp_lower )
+{
+    struct android_dir_entry key;
+    if (!slot->count) return NULL;
+    key.name_lower = (char *)comp_lower;
+    key.is_dir = 0;
+    return bsearch( &key, slot->entries, slot->count, sizeof(*slot->entries), android_dir_entry_cmp );
+}
+
+static NTSTATUS android_dir_cache_check( const char *ext_path )
+{
+    char lower_buf[PATH_MAX];
+    char comp_buf[NAME_MAX + 1];
+    size_t total_len, root_len, pos;
+    uint64_t now_ms;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    total_len = strlen( ext_path );
+    while (total_len > 1 && ext_path[total_len - 1] == '/') total_len--;
+    if (total_len == 0 || total_len >= sizeof(lower_buf)) return STATUS_SUCCESS;
+
+    root_len = android_storage_root_len( ext_path );
+    if (total_len <= root_len) return STATUS_SUCCESS;
+
+    android_ascii_lower_copy( lower_buf, ext_path, total_len );
+    now_ms = android_monotonic_ms();
+
+    mutex_lock( &android_dir_cache_mutex );
+    pos = root_len;
+    while (pos < total_len)
+    {
+        size_t comp_start, comp_len, next_pos;
+        struct android_dir_slot *slot;
+
+        if (lower_buf[pos] != '/') break;
+        comp_start = pos + 1;
+        next_pos = comp_start;
+        while (next_pos < total_len && lower_buf[next_pos] != '/') next_pos++;
+        comp_len = next_pos - comp_start;
+        if (comp_len == 0 || comp_len > NAME_MAX) break;
+
+        slot = android_dir_cache_find_locked( lower_buf, pos, now_ms );
+        if (slot)
+        {
+            const struct android_dir_entry *entry;
+            memcpy( comp_buf, lower_buf + comp_start, comp_len );
+            comp_buf[comp_len] = 0;
+            entry = android_dir_slot_lookup( slot, comp_buf );
+            if (!entry)
+            {
+                /* Be conservative for non-ASCII names in case Unicode case-folding differs. */
+                if (android_is_pure_ascii( comp_buf, comp_len ))
+                {
+                    status = (next_pos < total_len) ? STATUS_OBJECT_PATH_NOT_FOUND
+                                                    : STATUS_OBJECT_NAME_NOT_FOUND;
+                    break;
+                }
+            }
+            else if (next_pos < total_len && entry->is_dir == 0)
+            {
+                status = STATUS_OBJECT_PATH_NOT_FOUND;
+                break;
+            }
+        }
+        pos = next_pos;
+    }
+    mutex_unlock( &android_dir_cache_mutex );
+    return status;
+}
+
+static void android_dir_cache_snapshot_dir( const char *dir_path, size_t dir_len )
+{
+    DIR *dir;
+    struct stat st;
+    struct dirent *de;
+    struct android_dir_entry *entries = NULL;
+    size_t count = 0, cap = 0;
+    char *lower_path = NULL, *real_copy = NULL;
+    int i, target = -1;
+    uint64_t oldest = UINT64_MAX;
+    uint64_t now_ms;
+
+    if (dir_len == 0 || dir_len >= PATH_MAX) return;
+    if (!(dir = opendir( dir_path ))) return;
+    if (fstat( dirfd( dir ), &st ) != 0 || !S_ISDIR(st.st_mode))
+    {
+        closedir( dir );
+        return;
+    }
+
+    while ((de = readdir( dir )) != NULL)
+    {
+        size_t nlen;
+        char *lcopy;
+        if (de->d_name[0] == '.' &&
+            (de->d_name[1] == 0 || (de->d_name[1] == '.' && de->d_name[2] == 0)))
+            continue;
+        if (count >= ANDROID_DIR_CACHE_MAX_ENTRIES)
+        {
+            closedir( dir );
+            goto fail;
+        }
+        if (count == cap)
+        {
+            size_t new_cap = cap ? cap * 2 : 32;
+            struct android_dir_entry *tmp = realloc( entries, new_cap * sizeof(*entries) );
+            if (!tmp)
+            {
+                closedir( dir );
+                goto fail;
+            }
+            entries = tmp;
+            cap = new_cap;
+        }
+        nlen = strlen( de->d_name );
+        if (!(lcopy = malloc( nlen + 1 )))
+        {
+            closedir( dir );
+            goto fail;
+        }
+        android_ascii_lower_copy( lcopy, de->d_name, nlen );
+        entries[count].name_lower = lcopy;
+#ifdef DT_DIR
+        if (de->d_type == DT_DIR) entries[count].is_dir = 1;
+        else if (de->d_type == DT_REG || de->d_type == DT_FIFO || de->d_type == DT_SOCK) entries[count].is_dir = 0;
+        else entries[count].is_dir = 2;
+#else
+        entries[count].is_dir = 2;
+#endif
+        count++;
+    }
+    closedir( dir );
+
+    if (count > 1)
+        qsort( entries, count, sizeof(*entries), android_dir_entry_cmp );
+
+    if (!(lower_path = malloc( dir_len + 1 )) || !(real_copy = malloc( dir_len + 1 )))
+        goto fail;
+    android_ascii_lower_copy( lower_path, dir_path, dir_len );
+    memcpy( real_copy, dir_path, dir_len );
+    real_copy[dir_len] = 0;
+    now_ms = android_monotonic_ms();
+
+    mutex_lock( &android_dir_cache_mutex );
+    for (i = 0; i < ANDROID_DIR_CACHE_SIZE; i++)
+    {
+        if (android_dir_cache[i].valid && android_dir_cache[i].dir_len == dir_len &&
+            !memcmp( android_dir_cache[i].dir_path, lower_path, dir_len ))
+        {
+            target = i;
+            break;
+        }
+        if (!android_dir_cache[i].valid)
+        {
+            if (target == -1 || android_dir_cache[target].valid) target = i;
+        }
+        else if (android_dir_cache[i].lru_tick < oldest && (target == -1 || android_dir_cache[target].valid))
+        {
+            oldest = android_dir_cache[i].lru_tick;
+            target = i;
+        }
+    }
+    if (target >= 0)
+    {
+        struct android_dir_slot *slot = &android_dir_cache[target];
+        android_dir_slot_clear( slot );
+        slot->valid = TRUE;
+        slot->dir_path = lower_path;
+        slot->real_path = real_copy;
+        slot->dir_len = dir_len;
+        slot->dev = st.st_dev;
+        slot->ino = st.st_ino;
+        slot->mtime = st.st_mtim;
+        slot->last_validated_ms = now_ms;
+        slot->lru_tick = ++android_dir_cache_clock;
+        slot->entries = entries;
+        slot->count = count;
+        mutex_unlock( &android_dir_cache_mutex );
+        return;
+    }
+    mutex_unlock( &android_dir_cache_mutex );
+
+fail:
+    free( lower_path );
+    free( real_copy );
+    if (entries)
+    {
+        size_t j;
+        for (j = 0; j < count; j++) free( entries[j].name_lower );
+        free( entries );
+    }
+}
+
+static NTSTATUS android_dir_cache_record_miss( const char *ext_path, int saved_errno )
+{
+    char cur[PATH_MAX];
+    size_t len, root_len;
+    int missing_parents = 0;
+    struct stat st;
+
+    len = strlen( ext_path );
+    while (len > 1 && ext_path[len - 1] == '/') len--;
+    if (len == 0 || len >= sizeof(cur))
+        return (saved_errno == ENOTDIR) ? STATUS_OBJECT_PATH_NOT_FOUND : STATUS_OBJECT_NAME_NOT_FOUND;
+
+    root_len = android_storage_root_len( ext_path );
+    memcpy( cur, ext_path, len );
+    cur[len] = 0;
+
+    /* Walk up from parent directory to find the deepest existing directory. */
+    while (len > root_len)
+    {
+        while (len > root_len && cur[len - 1] != '/') len--;
+        while (len > root_len && cur[len - 1] == '/') len--;
+        cur[len] = 0;
+        if (len <= root_len) break;
+
+        if (stat( cur, &st ) == 0)
+        {
+            if (S_ISDIR(st.st_mode))
+            {
+                android_dir_cache_snapshot_dir( cur, len );
+                return (missing_parents > 0 || saved_errno == ENOTDIR)
+                       ? STATUS_OBJECT_PATH_NOT_FOUND
+                       : STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+            /* Parent exists as a regular file -> path not found. */
+            return STATUS_OBJECT_PATH_NOT_FOUND;
+        }
+        missing_parents++;
+    }
+
+    return (missing_parents > 0 || saved_errno == ENOTDIR)
+           ? STATUS_OBJECT_PATH_NOT_FOUND
+           : STATUS_OBJECT_NAME_NOT_FOUND;
 }
 #endif
 
@@ -3612,8 +3995,25 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
     if (ret >= 0 && ret < unix_len - pos - 1)
     {
         char *p;
+#ifdef __ANDROID__
+        const char *android_ext = NULL;
+#endif
         unix_name[pos + 1 + ret] = 0;
         for (p = unix_name + pos ; *p; p++) if (*p == '\\') *p = '/';
+#ifdef __ANDROID__
+        if (root_fd == AT_FDCWD &&
+            (disposition == FILE_OPEN || disposition == FILE_OVERWRITE) &&
+            !open_reparse &&
+            !has_tilde( name, name_len ))
+        {
+            android_ext = strip_android_dosdevices_z( unix_name );
+            if (android_ext)
+            {
+                NTSTATUS cached_status = android_dir_cache_check( android_ext );
+                if (cached_status != STATUS_SUCCESS) return cached_status;
+            }
+        }
+#endif
         if (!fstatat( root_fd, unix_name, &st, 0 ))
         {
             if (disposition == FILE_CREATE) return STATUS_OBJECT_NAME_COLLISION;
@@ -3625,10 +4025,12 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
             if ((saved_errno == ENOENT || saved_errno == ENOTDIR) &&
                 (disposition == FILE_OPEN || disposition == FILE_OVERWRITE) &&
                 !open_reparse &&
-                !has_tilde( name, name_len ) &&
-                is_android_case_insensitive_fuse( root_fd, unix_name ))
+                !has_tilde( name, name_len ))
             {
-                return (saved_errno == ENOTDIR) ? STATUS_OBJECT_PATH_NOT_FOUND : STATUS_OBJECT_NAME_NOT_FOUND;
+                if (android_ext)
+                    return android_dir_cache_record_miss( android_ext, saved_errno );
+                if (is_android_case_insensitive_fuse( root_fd, unix_name ))
+                    return (saved_errno == ENOTDIR) ? STATUS_OBJECT_PATH_NOT_FOUND : STATUS_OBJECT_NAME_NOT_FOUND;
             }
         }
 #endif
@@ -4702,6 +5104,10 @@ NTSTATUS WINAPI NtCreateFile( HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRIBU
 
     if (status == STATUS_SUCCESS)
     {
+#ifdef __ANDROID__
+        if (created || (disposition != FILE_OPEN && disposition != FILE_OVERWRITE) || (options & FILE_DELETE_ON_CLOSE))
+            android_dir_cache_invalidate();
+#endif
         if (created) io->Information = FILE_CREATED;
         else switch(disposition)
         {
@@ -4864,6 +5270,9 @@ NTSTATUS WINAPI NtDeleteFile( OBJECT_ATTRIBUTES *attr )
                                        0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
                                        FILE_DELETE_ON_CLOSE, NULL, 0 )))
             NtClose( handle );
+#ifdef __ANDROID__
+        if (status == STATUS_SUCCESS) android_dir_cache_invalidate();
+#endif
     }
     free( unix_name );
     free( nt_name.Buffer );
@@ -5395,6 +5804,9 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
                 status = wine_server_call( req );
             }
             SERVER_END_REQ;
+#ifdef __ANDROID__
+            if (status == STATUS_SUCCESS) android_dir_cache_invalidate();
+#endif
         }
         else status = STATUS_INVALID_PARAMETER_3;
         break;
@@ -5414,6 +5826,9 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
                 status = wine_server_call( req );
             }
             SERVER_END_REQ;
+#ifdef __ANDROID__
+            if (status == STATUS_SUCCESS) android_dir_cache_invalidate();
+#endif
         }
         else status = STATUS_INVALID_PARAMETER_3;
         break;
@@ -5455,7 +5870,9 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
                     status = wine_server_call( req );
                 }
                 SERVER_END_REQ;
-
+#ifdef __ANDROID__
+                if (status == STATUS_SUCCESS) android_dir_cache_invalidate();
+#endif
             }
             free( unix_name );
             free( nt_name.Buffer );
@@ -5500,7 +5917,9 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
                     status  = wine_server_call( req );
                 }
                 SERVER_END_REQ;
-
+#ifdef __ANDROID__
+                if (status == STATUS_SUCCESS) android_dir_cache_invalidate();
+#endif
             }
             free( unix_name );
             free( nt_name.Buffer );
