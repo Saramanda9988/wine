@@ -35,6 +35,20 @@
 WINE_DEFAULT_DEBUG_CHANNEL(kernelbase);
 
 
+#ifdef __i386__
+/* Match the CRT template in 32-bit Windows' kernelbase. An executable without
+ * its own static TLS sees this template in slot zero. */
+static const DWORD tls_template[] = { 0, 0x80000000 };
+static DWORD tls_index;
+
+const IMAGE_TLS_DIRECTORY _tls_used __attribute__((section(".rdata$T"))) =
+{
+    (ULONG_PTR)tls_template,
+    (ULONG_PTR)(tls_template + ARRAY_SIZE(tls_template)),
+    (ULONG_PTR)&tls_index,
+};
+#endif
+
 BOOL is_wow64 = FALSE;
 
 /***********************************************************************

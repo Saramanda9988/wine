@@ -1511,7 +1511,7 @@ static NTSTATUS fixup_imports( WINE_MODREF *wm, LPCWSTR load_path )
     if (!(wm->ldr.Flags & LDR_DONT_RESOLVE_REFS)) return STATUS_SUCCESS;  /* already done */
     wm->ldr.Flags &= ~LDR_DONT_RESOLVE_REFS;
 
-    if (alloc_tls_slot( &wm->ldr )) wm->ldr.TlsIndex = -1;
+    if (!wm->ldr.TlsIndex && alloc_tls_slot( &wm->ldr )) wm->ldr.TlsIndex = -1;
 
     if (!(imports = RtlImageDirectoryEntryToData( wm->ldr.DllBase, TRUE,
                                                   IMAGE_DIRECTORY_ENTRY_IMPORT, &size )))
@@ -4512,6 +4512,9 @@ void loader_init( CONTEXT *context, void **entry )
 #ifdef __arm64ec__
         load_arm64ec_module();
         update_load_config( wm->ldr.DllBase );
+#endif
+#ifdef __i386__
+        if (!(wm->ldr.Flags & LDR_COR_ILONLY) && alloc_tls_slot( &wm->ldr )) wm->ldr.TlsIndex = -1;
 #endif
 
         if ((status = load_dll( NULL, L"kernel32.dll", 0, &kernel32, FALSE )) != STATUS_SUCCESS)
