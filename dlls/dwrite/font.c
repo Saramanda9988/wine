@@ -196,7 +196,7 @@ static unsigned int get_glyph_bitmap_pitch(DWRITE_RENDERING_MODE1 rendering_mode
 static HRESULT dwrite_fontface_get_glyph_bitmap(struct dwrite_fontface *fontface, DWRITE_RENDERING_MODE1 rendering_mode,
         unsigned int *is_1bpp, struct dwrite_glyphbitmap *bitmap)
 {
-    struct cache_key key = { .size = bitmap->emsize, .glyph = bitmap->glyph, .mode = DWRITE_MEASURING_MODE_NATURAL };
+    struct cache_key key = { .size = bitmap->emsize, .glyph = bitmap->glyph, .mode = rendering_mode };
     struct get_glyph_bitmap_params params;
     const RECT *bbox = &bitmap->bbox;
     unsigned int bitmap_size, _1bpp;
@@ -6223,6 +6223,10 @@ HRESULT create_glyphrunanalysis(const struct glyphrunanalysis_desc *desc, IDWrit
         for (i = 0; i < desc->run->glyphCount; ++i)
             transform_point(&analysis->origins[i], &analysis->m);
     }
+
+    /* Bitmaps sit on whole pixel rows, half pixels rounded down the page. */
+    for (i = 0; i < desc->run->glyphCount; ++i)
+        analysis->origins[i].y = floor(analysis->origins[i].y + 0.5);
 
     *ret = &analysis->IDWriteGlyphRunAnalysis_iface;
     return S_OK;
