@@ -780,22 +780,41 @@ static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], con
 
 
 /**********************************************************************
- *	    append_dll_ext
+ *	    get_dll_name
  */
-static WCHAR *append_dll_ext( const WCHAR *name )
+static NTSTATUS get_dll_name( const UNICODE_STRING *name, WCHAR **ret )
 {
-    const WCHAR *ext = wcsrchr( name, '.' );
+    const WCHAR *p, *ext = NULL;
+    size_t len;
+    WCHAR *str;
 
-    if (!ext || wcschr( ext, '/' ) || wcschr( ext, '\\'))
+    if (name->Length & 1) return STATUS_INVALID_PARAMETER;
+    if (!(len = name->Length / sizeof(WCHAR))) return STATUS_DLL_NOT_FOUND;
+    if (!name->Buffer) return STATUS_DLL_NOT_FOUND;
+
+    for (p = name->Buffer; p < name->Buffer + len; p++)
     {
-        WCHAR *ret = RtlAllocateHeap( GetProcessHeap(), 0,
-                                      wcslen(name) * sizeof(WCHAR) + sizeof(L".dll") );
-        if (!ret) return NULL;
-        wcscpy( ret, name );
-        wcscat( ret, L".dll" );
-        return ret;
+        if (!*p) return STATUS_DLL_NOT_FOUND;
+        if (*p == '.') ext = p;
+        else if (*p == '/' || *p == '\\') ext = NULL;
     }
-    return NULL;
+
+    if (!ext)
+    {
+        if (!(str = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) + sizeof(L".dll") )))
+            return STATUS_NO_MEMORY;
+        memcpy( str, name->Buffer, len * sizeof(WCHAR) );
+        memcpy( str + len, L".dll", sizeof(L".dll") );
+    }
+    else
+    {
+        if (!(str = RtlAllocateHeap( GetProcessHeap(), 0, (len + 1) * sizeof(WCHAR) )))
+            return STATUS_NO_MEMORY;
+        memcpy( str, name->Buffer, len * sizeof(WCHAR) );
+        str[len] = 0;
+    }
+    *ret = str;
+    return STATUS_SUCCESS;
 }
 
 
@@ -2069,7 +2088,7 @@ NTSTATUS WINAPI LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
     IMAGE_EXPORT_DIRECTORY *exports;
     WINE_MODREF *wm;
     DWORD exp_size;
-    NTSTATUS ret = STATUS_PROCEDURE_NOT_FOUND;
+    NTSTATUS ret = name ? STATUS_ENTRYPOINT_NOT_FOUND : STATUS_ORDINAL_NOT_FOUND;
 
     RtlEnterCriticalSection( &loader_section );
 
@@ -2078,18 +2097,41 @@ NTSTATUS WINAPI LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
     else if ((exports = RtlImageDirectoryEntryToData( module, TRUE,
                                                       IMAGE_DIRECTORY_ENTRY_EXPORT, &exp_size )))
     {
-        void *proc = name ? find_named_export( module, exports, exp_size, name->Buffer, -1, NULL, wm, TRUE )
-                          : find_ordinal_export( module, exports, exp_size, ord - exports->Base, NULL, wm, TRUE );
-        if (proc)
+        const char *proc_name = NULL;
+        char *copied_name = NULL;
+
+        if (name)
         {
-            *address = proc;
-            ret = STATUS_SUCCESS;
+            if (!name->Buffer && name->Length)
+                ret = STATUS_INVALID_PARAMETER;
+            else if (name->Buffer && name->MaximumLength > name->Length && !name->Buffer[name->Length])
+                proc_name = name->Buffer;
+            else if ((copied_name = RtlAllocateHeap( GetProcessHeap(), 0, name->Length + 1 )))
+            {
+                if (name->Length) memcpy( copied_name, name->Buffer, name->Length );
+                copied_name[name->Length] = 0;
+                proc_name = copied_name;
+            }
+            else
+                ret = STATUS_NO_MEMORY;
         }
-        else
+
+        if (proc_name || !name)
         {
-            WARN( "%s (ordinal %lu) not found in %s\n", debugstr_a(name ? name->Buffer : NULL),
-                  ord, debugstr_us(&wm->ldr.FullDllName) );
+            void *proc = proc_name ? find_named_export( module, exports, exp_size, proc_name, -1, NULL, wm, TRUE )
+                                   : find_ordinal_export( module, exports, exp_size, ord - exports->Base, NULL, wm, TRUE );
+            if (proc)
+            {
+                *address = proc;
+                ret = STATUS_SUCCESS;
+            }
+            else
+            {
+                WARN( "%s (ordinal %lu) not found in %s\n", debugstr_a(proc_name),
+                      ord, debugstr_us(&wm->ldr.FullDllName) );
+            }
         }
+        RtlFreeHeap( GetProcessHeap(), 0, copied_name );
     }
 
     RtlLeaveCriticalSection( &loader_section );
@@ -3445,11 +3487,17 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrLoadDll(LPCWSTR path_name, DWORD flags,
 {
     WINE_MODREF *wm;
     NTSTATUS nts;
-    WCHAR *dllname = append_dll_ext( libname->Buffer );
+    WCHAR *dllname;
+
+    if ((nts = get_dll_name( libname, &dllname )))
+    {
+        *hModule = NULL;
+        return nts == STATUS_DLL_NOT_FOUND ? STATUS_UNTRUSTED_MOUNT_POINT : nts;
+    }
 
     RtlEnterCriticalSection( &loader_section );
 
-    nts = load_dll( path_name, dllname ? dllname : libname->Buffer, flags, &wm, FALSE );
+    nts = load_dll( path_name, dllname, flags, &wm, FALSE );
 
     if (nts == STATUS_SUCCESS)
     {
@@ -3525,11 +3573,12 @@ NTSTATUS WINAPI LdrGetDllHandleEx( ULONG flags, LPCWSTR load_path, ULONG *dll_ch
     if (flags & ~supported_flags) FIXME( "Unsupported flags %#lx.\n", flags );
     if (dll_characteristics) FIXME( "dll_characteristics unsupported.\n" );
 
-    dllname = append_dll_ext( name->Buffer );
+    if ((status = get_dll_name( name, &dllname )))
+        return status;
 
     RtlEnterCriticalSection( &loader_section );
 
-    status = find_dll_file( load_path, dllname ? dllname : name->Buffer,
+    status = find_dll_file( load_path, dllname,
                             &nt_name, &wm, &mapping, &image_info, &id, &redirected, TRUE );
 
     if (wm) *base = wm->ldr.DllBase;
@@ -4711,16 +4760,37 @@ NTSTATUS WINAPI LdrAddDllDirectory( const UNICODE_STRING *dir, void **cookie )
     OBJECT_ATTRIBUTES attr;
     DWORD len;
     struct dll_dir_entry *ptr;
-    RTL_PATH_TYPE type = RtlDetermineDosPathNameType_U( dir->Buffer );
+    WCHAR *path;
+    RTL_PATH_TYPE type;
+    size_t path_len, i;
 
+    if (dir->Length & 1) return STATUS_INVALID_PARAMETER;
+    path_len = dir->Length / sizeof(WCHAR);
+    if (path_len && !dir->Buffer) return STATUS_INVALID_PARAMETER;
+    for (i = 0; i < path_len; i++)
+        if (!dir->Buffer[i]) return STATUS_OBJECT_NAME_INVALID;
+
+    if (!(path = RtlAllocateHeap( GetProcessHeap(), 0, (path_len + 1) * sizeof(WCHAR) )))
+        return STATUS_NO_MEMORY;
+    if (path_len) memcpy( path, dir->Buffer, path_len * sizeof(WCHAR) );
+    path[path_len] = 0;
+
+    type = RtlDetermineDosPathNameType_U( path );
     if (type != RtlPathTypeRooted && type != RtlPathTypeDriveAbsolute && type != RtlPathTypeUncAbsolute)
+    {
+        RtlFreeHeap( GetProcessHeap(), 0, path );
         return STATUS_INVALID_PARAMETER;
+    }
 
-    status = RtlDosPathNameToNtPathName_U_WithStatus( dir->Buffer, &nt_name, NULL, NULL );
+    status = RtlDosPathNameToNtPathName_U_WithStatus( path, &nt_name, NULL, NULL );
+    RtlFreeHeap( GetProcessHeap(), 0, path );
     if (status) return status;
     len = nt_name.Length / sizeof(WCHAR);
     if (!(ptr = RtlAllocateHeap( GetProcessHeap(), 0, offsetof(struct dll_dir_entry, dir[++len] ))))
+    {
+        RtlFreeUnicodeString( &nt_name );
         return STATUS_NO_MEMORY;
+    }
     memcpy( ptr->dir, nt_name.Buffer, len * sizeof(WCHAR) );
 
     InitializeObjectAttributes( &attr, &nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );
