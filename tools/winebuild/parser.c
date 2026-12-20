@@ -71,6 +71,7 @@ static const char * const FlagNames[] =
     "fastcall",    /* FLAG_FASTCALL */
     "syscall",     /* FLAG_SYSCALL */
     "import",      /* FLAG_IMPORT */
+    "isolate",     /* FLAG_ISOLATE */
     NULL
 };
 

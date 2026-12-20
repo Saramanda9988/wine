@@ -527,7 +527,7 @@
 @ stdcall -import FlsSetValue(long ptr)
 @ stdcall -import FlushConsoleInputBuffer(long)
 @ stdcall -import FlushFileBuffers(long)
-@ stdcall -import FlushInstructionCache(long long long)
+@ stdcall -import -isolate FlushInstructionCache(long long long)
 @ stdcall FlushProcessWriteBuffers() NTDLL.NtFlushProcessWriteBuffers
 @ stdcall -import FlushViewOfFile(ptr long)
 @ stdcall FoldStringA(long str long ptr long)
@@ -1218,7 +1218,7 @@
 @ stdcall -import QueueUserAPC(ptr long long)
 @ stdcall -import QueueUserAPC2(ptr long long long)
 @ stdcall -import QueueUserWorkItem(ptr ptr long)
-@ stdcall -import RaiseException(long long long ptr)
+@ stdcall -import -isolate RaiseException(long long long ptr)
 @ stdcall -import RaiseFailFastException(ptr ptr long)
 @ stdcall -import ReadConsoleA(long ptr long ptr ptr)
 @ stdcall -import ReadConsoleInputA(long ptr long ptr)
@@ -1512,7 +1512,7 @@
 @ stdcall -import SetTimeZoneInformation(ptr)
 @ stub SetTimerQueueTimer
 @ stdcall -arch=win64 SetUmsThreadInformation(ptr long ptr long)
-@ stdcall -import SetUnhandledExceptionFilter(ptr)
+@ stdcall -import -isolate SetUnhandledExceptionFilter(ptr)
 @ stdcall -import SetUserGeoID(long)
 @ stdcall -import SetUserGeoName(wstr)
 @ stub SetVDMCurrentDirectories
@@ -1578,7 +1578,7 @@
 @ stdcall -i386 -private UTUnRegister(long) krnl386.exe16.UTUnRegister
 @ stdcall -i386 -private UnMapLS(long) krnl386.exe16.UnMapLS
 @ stdcall -i386 -private -norelay UnMapSLFixArray(long long) krnl386.exe16.UnMapSLFixArray
-@ stdcall -import UnhandledExceptionFilter(ptr)
+@ stdcall -import -isolate UnhandledExceptionFilter(ptr)
 @ stdcall UninitializeCriticalSection(ptr)
 @ stdcall -import UnlockFile(long long long long long)
 @ stdcall -import UnlockFileEx(long long long long ptr)
@@ -1611,10 +1611,10 @@
 @ stdcall -import VirtualFree(ptr long long)
 @ stdcall -import VirtualFreeEx(long ptr long long)
 @ stdcall -import VirtualLock(ptr long)
-@ stdcall -import VirtualProtect(ptr long long ptr)
-@ stdcall -import VirtualProtectEx(long ptr long long ptr)
-@ stdcall -import VirtualQuery(ptr ptr long)
-@ stdcall -import VirtualQueryEx(long ptr ptr long)
+@ stdcall -import -isolate VirtualProtect(ptr long long ptr)
+@ stdcall -import -isolate VirtualProtectEx(long ptr long long ptr)
+@ stdcall -import -isolate VirtualQuery(ptr ptr long)
+@ stdcall -import -isolate VirtualQueryEx(long ptr ptr long)
 @ stdcall -import VirtualUnlock(ptr long)
 @ stdcall WTSGetActiveConsoleSessionId()
 @ stdcall -import WaitCommEvent(long ptr ptr)
@@ -1677,7 +1677,7 @@
 @ stdcall WritePrivateProfileStringW(wstr wstr wstr wstr)
 @ stdcall WritePrivateProfileStructA (str str ptr long str)
 @ stdcall WritePrivateProfileStructW(wstr wstr ptr long wstr)
-@ stdcall -import WriteProcessMemory(long ptr ptr long ptr)
+@ stdcall -import -isolate WriteProcessMemory(long ptr ptr long ptr)
 @ stdcall WriteProfileSectionA(str str)
 @ stdcall WriteProfileSectionW(wstr wstr)
 @ stdcall WriteProfileStringA(str str str)

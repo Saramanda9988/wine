@@ -394,6 +394,36 @@ static void output_relay_debug( struct exports *exports )
     }
 }
 
+static void output_import_thunk( int ordinal, const ORDDEF *odp )
+{
+    const char *name = odp->name ? odp->name : odp->export_name;
+
+    output( "\t.balign 4\n" );
+    output( "\t.long 0x90909090,0x90909090\n" );
+    if (name) output( "%s_%s:\n", asm_name("__wine_spec_imp"), name );
+    else output( "%s_%u:\n", asm_name("__wine_spec_imp"), ordinal );
+
+    switch (target.cpu)
+    {
+    case CPU_i386:
+        output( "\t.byte 0x8b,0xff,0x55,0x8b,0xec,0x5d\n" );  /* hotpatch prolog */
+        if (UsePIC)
+        {
+            output( "\tcall %s\n", asm_name("__wine_spec_get_pc_thunk_eax") );
+            output( "1:\tjmp *__imp_%s-1b(%%eax)\n", asm_name( get_link_name( odp )));
+            needs_get_pc_thunk = 1;
+        }
+        else output( "\tjmp *__imp_%s\n", asm_name( get_link_name( odp )));
+        break;
+    case CPU_x86_64:
+        output( "\t.byte 0x48,0x8d,0xa4,0x24,0x00,0x00,0x00,0x00\n" );  /* hotpatch prolog */
+        output( "\tjmp *__imp_%s(%%rip)\n", asm_name( get_link_name( odp )));
+        break;
+    default:
+        assert(0);
+    }
+}
+
 /*******************************************************************
  *         output_exports
  *
@@ -404,6 +434,7 @@ void output_exports( DLLSPEC *spec )
     struct exports *exports = &spec->exports;
     int i, fwd_size = 0;
     int needs_imports = 0;
+    int has_isolated = 0;
     int needs_relay = has_relays( exports );
     int nr_exports = get_exports_count( exports );
     const char *func_ptr = is_pe() ? ".rva" : get_asm_ptr_keyword();
@@ -587,34 +618,37 @@ void output_exports( DLLSPEC *spec )
     for (i = exports->base; i <= exports->limit; i++)
     {
         ORDDEF *odp = exports->ordinals[i];
-        if (!odp) continue;
-        if (!(odp->flags & FLAG_IMPORT)) continue;
-
-        name = odp->name ? odp->name : odp->export_name;
-
-        output( "\t.balign 4\n" );
-        output( "\t.long 0x90909090,0x90909090\n" );
-        if (name) output( "%s_%s:\n", asm_name("__wine_spec_imp"), name );
-        else output( "%s_%u:\n", asm_name("__wine_spec_imp"), i );
-
-        switch (target.cpu)
+        if (odp && (odp->flags & (FLAG_IMPORT | FLAG_ISOLATE)) == (FLAG_IMPORT | FLAG_ISOLATE))
         {
-        case CPU_i386:
-            output( "\t.byte 0x8b,0xff,0x55,0x8b,0xec,0x5d\n" );  /* hotpatch prolog */
-            if (UsePIC)
-            {
-                output( "\tcall %s\n", asm_name("__wine_spec_get_pc_thunk_eax") );
-                output( "1:\tjmp *__imp_%s-1b(%%eax)\n", asm_name( get_link_name( odp )));
-                needs_get_pc_thunk = 1;
-            }
-            else output( "\tjmp *__imp_%s\n", asm_name( get_link_name( odp )));
+            has_isolated = 1;
             break;
-        case CPU_x86_64:
-            output( "\t.byte 0x48,0x8d,0xa4,0x24,0x00,0x00,0x00,0x00\n" );  /* hotpatch prolog */
-            output( "\tjmp *__imp_%s(%%rip)\n", asm_name( get_link_name( odp )));
-            break;
-        default:
-            assert(0);
+        }
+    }
+    if (has_isolated)
+    {
+        output( "\t.balign 4096\n" );
+        for (i = exports->base; i <= exports->limit; i++)
+        {
+            ORDDEF *odp = exports->ordinals[i];
+            if (!odp || (odp->flags & (FLAG_IMPORT | FLAG_ISOLATE)) != (FLAG_IMPORT | FLAG_ISOLATE)) continue;
+            output_import_thunk( i, odp );
+        }
+        output( "\t.balign 4096\n" );
+        for (i = exports->base; i <= exports->limit; i++)
+        {
+            ORDDEF *odp = exports->ordinals[i];
+            if (!odp || (odp->flags & (FLAG_IMPORT | FLAG_ISOLATE)) != FLAG_IMPORT) continue;
+            output_import_thunk( i, odp );
+        }
+        output( "\t.balign 4096\n" );
+    }
+    else
+    {
+        for (i = exports->base; i <= exports->limit; i++)
+        {
+            ORDDEF *odp = exports->ordinals[i];
+            if (!odp || !(odp->flags & FLAG_IMPORT)) continue;
+            output_import_thunk( i, odp );
         }
     }
 }

@@ -176,6 +176,7 @@ static inline int is_pe(void)
 #define FLAG_FASTCALL  0x0100  /* function uses fastcall calling convention */
 #define FLAG_SYSCALL   0x0200  /* function is a system call */
 #define FLAG_IMPORT    0x0400  /* export is imported from another module */
+#define FLAG_ISOLATE   0x0800  /* place import thunk on its own page */
 
 #define FLAG_FORWARD   0x1000  /* function is a forwarded name */
 #define FLAG_EXT_LINK  0x2000  /* function links to an external symbol */

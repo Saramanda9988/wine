@@ -360,6 +360,10 @@ of a
 specification when an application expects to find the function's
 implementation inside the dll.
 .TP
+.B -isolate
+When used with \fB-import\fR, place the generated import thunk on a
+page-aligned region separate from non-isolated code.
+.TP
 .B -arch=\fR[\fB!\fR]\fIcpu\fR[\fB,\fIcpu\fR]
 The entry point is only available on the specified CPU
 architecture(s). The names \fBwin32\fR and \fBwin64\fR match all
