@@ -2177,11 +2177,10 @@ static NTSTATUS heap_resize_block( struct heap *heap, ULONG flags, struct block 
 
 static NTSTATUS heap_resize_block_lfh( struct block *block, ULONG flags, SIZE_T block_size, SIZE_T size, SIZE_T *old_size, void **ret )
 {
-    /* as native LFH does it with different block size: refuse to resize even though we could */
-    if (ROUND_SIZE( *old_size, BLOCK_ALIGN - 1) != ROUND_SIZE( size, BLOCK_ALIGN - 1)) return STATUS_NO_MEMORY;
-    if (size >= *old_size) return STATUS_NO_MEMORY;
+    /* Windows 7 shrinks LFH blocks in place without moving them to a smaller bin. */
+    if (size > *old_size) return STATUS_NO_MEMORY;
 
-    block_size = BLOCK_BIN_SIZE( BLOCK_SIZE_BIN( block_size ) );
+    block_size = block_get_size( block );
     block_set_flags( block, BLOCK_FLAG_USER_MASK & ~BLOCK_FLAG_USER_INFO, BLOCK_USER_FLAGS( flags ) );
     block->tail_size = block_size - sizeof(*block) - size;
     initialize_block( block, *old_size, size, flags );
