@@ -63,7 +63,7 @@ typedef struct
 
 #define FIND_FIRST_MAGIC  0xc0ffee11
 
-static const UINT max_entry_size = offsetof( FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION, FileName[256] );
+static const UINT max_entry_size = offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName[256] );
 
 const WCHAR windows_dir[] = L"C:\\windows";
 const WCHAR system_dir[] = L"C:\\windows\\system32";
@@ -1406,7 +1406,7 @@ HANDLE WINAPI DECLSPEC_HOTPATCH FindFirstFileExW( LPCWSTR filename, FINDEX_INFO_
         {
             RtlInitUnicodeString( &mask_str, fixedup_mask );
             status = NtQueryDirectoryFile( info->handle, 0, NULL, NULL, &io, info->data, info->data_size,
-                                           FileIdExtdBothDirectoryInformation, FALSE, &mask_str, TRUE );
+                                           FileBothDirectoryInformation, FALSE, &mask_str, TRUE );
         }
         if (fixedup_mask != mask) HeapFree( GetProcessHeap(), 0, fixedup_mask );
         if (status)
@@ -1506,7 +1506,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileA( HANDLE handle, WIN32_FIND_DATAA *da
 BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileW( HANDLE handle, WIN32_FIND_DATAW *data )
 {
     FIND_FIRST_INFO *info = handle;
-    FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION *dir_info;
+    FILE_BOTH_DIRECTORY_INFORMATION *dir_info;
+    UINT entry_bytes;
+    ULONG file_name_len, short_name_len;
     BOOL ret = FALSE;
     NTSTATUS status;
 
@@ -1529,7 +1531,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileW( HANDLE handle, WIN32_FIND_DATAW *da
 
             if (info->data_size)
                 status = NtQueryDirectoryFile( info->handle, 0, NULL, NULL, &io, info->data, info->data_size,
-                                               FileIdExtdBothDirectoryInformation, FALSE, NULL, FALSE );
+                                               FileBothDirectoryInformation, FALSE, NULL, FALSE );
             else
                 status = STATUS_NO_MORE_FILES;
 
@@ -1544,19 +1546,38 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileW( HANDLE handle, WIN32_FIND_DATAW *da
             }
             info->data_len = io.Information;
             info->data_pos = 0;
+            if (info->data_len < offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName ))
+            {
+                SetLastError( ERROR_NO_MORE_FILES );
+                CloseHandle( info->handle );
+                info->handle = 0;
+                break;
+            }
         }
 
-        dir_info = (FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION *)(info->data + info->data_pos);
+        entry_bytes = info->data_len - info->data_pos;
+        if (entry_bytes < offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName ))
+        {
+            info->data_pos = info->data_len;
+            continue;
+        }
 
-        if (dir_info->NextEntryOffset) info->data_pos += dir_info->NextEntryOffset;
-        else info->data_pos = info->data_len;
+        dir_info = (FILE_BOTH_DIRECTORY_INFORMATION *)(info->data + info->data_pos);
+
+        if (dir_info->NextEntryOffset && dir_info->NextEntryOffset <= entry_bytes)
+            info->data_pos += dir_info->NextEntryOffset;
+        else
+            info->data_pos = info->data_len;
+
+        file_name_len = min( dir_info->FileNameLength,
+                             (ULONG)(entry_bytes - offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName )) );
 
         /* don't return '.' and '..' in the root of the drive */
         if (info->is_root)
         {
             const WCHAR *file_name = dir_info->FileName;
-            if (dir_info->FileNameLength == sizeof(WCHAR) && file_name[0] == '.') continue;
-            if (dir_info->FileNameLength == 2 * sizeof(WCHAR) &&
+            if (file_name_len == sizeof(WCHAR) && file_name[0] == '.') continue;
+            if (file_name_len == 2 * sizeof(WCHAR) &&
                 file_name[0] == '.' && file_name[1] == '.') continue;
         }
 
@@ -1566,16 +1587,23 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileW( HANDLE handle, WIN32_FIND_DATAW *da
         data->ftLastWriteTime  = *(FILETIME *)&dir_info->LastWriteTime;
         data->nFileSizeHigh    = dir_info->EndOfFile.QuadPart >> 32;
         data->nFileSizeLow     = (DWORD)dir_info->EndOfFile.QuadPart;
-        data->dwReserved0      = dir_info->ReparsePointTag;
+        data->dwReserved0      = (dir_info->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                                 ? dir_info->EaSize : 0;
         data->dwReserved1      = 0;
 
-        memcpy( data->cFileName, dir_info->FileName, dir_info->FileNameLength );
-        data->cFileName[dir_info->FileNameLength/sizeof(WCHAR)] = 0;
+        file_name_len = min( file_name_len, (ULONG)((ARRAY_SIZE(data->cFileName) - 1) * sizeof(WCHAR)) )
+                        & ~(sizeof(WCHAR) - 1);
+        memcpy( data->cFileName, dir_info->FileName, file_name_len );
+        data->cFileName[file_name_len / sizeof(WCHAR)] = 0;
 
         if (info->level != FindExInfoBasic)
         {
-            memcpy( data->cAlternateFileName, dir_info->ShortName, dir_info->ShortNameLength );
-            data->cAlternateFileName[dir_info->ShortNameLength/sizeof(WCHAR)] = 0;
+            short_name_len = min( (ULONG)(BYTE)dir_info->ShortNameLength, (ULONG)sizeof(dir_info->ShortName) );
+            short_name_len = min( short_name_len,
+                                  (ULONG)((ARRAY_SIZE(data->cAlternateFileName) - 1) * sizeof(WCHAR)) )
+                             & ~(sizeof(WCHAR) - 1);
+            memcpy( data->cAlternateFileName, dir_info->ShortName, short_name_len );
+            data->cAlternateFileName[short_name_len / sizeof(WCHAR)] = 0;
         }
         else
             data->cAlternateFileName[0] = 0;
