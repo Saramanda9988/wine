@@ -14,18 +14,24 @@
 @ stdcall DrvSendMessage(long long long long) SendDriverMessage
 @ stdcall GetDriverFlags(long)
 @ stdcall GetDriverModuleHandle(long)
+@ stdcall NotifyCallbackData(long long long long)
 @ stdcall OpenDriver(wstr wstr long)
 @ stdcall OpenDriverA(str str long)
 @ stdcall PlaySound(ptr long long) PlaySoundA
 @ stdcall PlaySoundA(ptr long long)
 @ stdcall PlaySoundW(ptr long long)
 @ stdcall SendDriverMessage(long long long long)
+@ stdcall WOW32DriverCallback(long long long long long long long)
+@ stdcall WOW32ResolveMultiMediaHandle(long long long long long)
+@ stdcall WOWAppExit(long)
+@ stdcall aux32Message(long long long long long)
 @ stdcall auxGetDevCapsA(long ptr long)
 @ stdcall auxGetDevCapsW(long ptr long)
 @ stdcall auxGetNumDevs()
 @ stdcall auxGetVolume(long ptr)
 @ stdcall auxOutMessage(long long long long)
 @ stdcall auxSetVolume(long long)
+@ stdcall joy32Message(long long long long long)
 @ stdcall joyConfigChanged(long)
 @ stdcall joyGetDevCapsA(long ptr long)
 @ stdcall joyGetDevCapsW(long ptr long)
@@ -36,6 +42,7 @@
 @ stdcall joyReleaseCapture(long)
 @ stdcall joySetCapture(long long long long)
 @ stdcall joySetThreshold(long long)
+@ stdcall mci32Message(long long long long long)
 @ stdcall mciDriverNotify(long long long)
 @ stdcall mciDriverYield(long)
 @ stdcall mciExecute(str)
@@ -56,6 +63,7 @@
 @ stdcall mciSendStringW(wstr ptr long long)
 @ stdcall mciSetDriverData(long long)
 @ stdcall mciSetYieldProc(long ptr long)
+@ stdcall mid32Message(long long long long long)
 @ stdcall midiConnect(long long ptr)
 @ stdcall midiDisconnect(long long ptr)
 @ stdcall midiInAddBuffer(long ptr long)
@@ -113,6 +121,7 @@
 @ stdcall mixerMessage(long long long long)
 @ stdcall mixerOpen(ptr long long long long)
 @ stdcall mixerSetControlDetails(long ptr long)
+@ stdcall mmDrvInstall(ptr ptr ptr long)
 @ stdcall mmGetCurrentTask()
 @ stdcall mmTaskBlock(long)
 @ stdcall mmTaskCreate(ptr ptr long)
@@ -141,8 +150,11 @@
 @ stdcall mmioStringToFOURCCW(wstr long)
 @ stdcall mmioWrite(long ptr long)
 @ stdcall mmsystemGetVersion()
+@ stdcall mod32Message(long long long long long)
+@ stdcall mxd32Message(long long long long long)
 @ stdcall sndPlaySoundA(ptr long)
 @ stdcall sndPlaySoundW(ptr long)
+@ stdcall tid32Message(long long long long long)
 @ stdcall timeBeginPeriod(long)
 @ stdcall timeEndPeriod(long)
 @ stdcall timeGetDevCaps(ptr long)
@@ -189,23 +201,11 @@
 @ stdcall waveOutSetVolume(long long)
 @ stdcall waveOutUnprepareHeader(long ptr long)
 @ stdcall waveOutWrite(long ptr long)
+@ stdcall wid32Message(long long long long long)
+@ stdcall wod32Message(long long long long long)
 # MigrateAllDrivers
 # MigrateSoundEvents
-# NotifyCallbackData
-# WOW32DriverCallback
-# WOW32ResolveMultiMediaHandle
-# WOWAppExit
 # WinmmLogoff
 # WinmmLogon
-# mid32Message
-# mmDrvInstall
-# aux32Message
-# joy32Message
-# mci32Message
-# mod32Message
-# mxd32Message
-# tid32Message
-# wid32Message
 # winmmDbgOut
 # winmmSetDebugLevel
-# wod32Message
