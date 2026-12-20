@@ -154,16 +154,25 @@ extern "C" {
 #endif
 
 #define CALLBACK    __stdcall
-#define WINAPI      __stdcall
 #define APIPRIVATE  __stdcall
 #define PASCAL      __stdcall
 #define CDECL       __cdecl
 #define _CDECL      __cdecl
-#define APIENTRY    WINAPI
 #define CONST       __ONLY_IN_WINELIB(const)
-#ifndef WINAPIV
-# define WINAPIV CDECL
+#if defined(__WINESRC__) && !defined(WINE_UNIX_LIB) && defined(__i386__) && \
+    ((defined(__GNUC__) && ((__GNUC__ > 4) || ((__GNUC__ == 4) && (__GNUC_MINOR__ >= 6)))) || \
+     __has_attribute(ms_hook_prologue))
+# define WINAPI     __stdcall __attribute__((__ms_hook_prologue__))
+# ifndef WINAPIV
+#  define WINAPIV   CDECL __attribute__((__ms_hook_prologue__))
+# endif
+#else
+# define WINAPI     __stdcall
+# ifndef WINAPIV
+#  define WINAPIV   CDECL
+# endif
 #endif
+#define APIENTRY    WINAPI
 
 /* Misc. constants. */
 
