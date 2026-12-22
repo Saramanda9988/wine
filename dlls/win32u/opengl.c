@@ -25,6 +25,7 @@
 
 #include <assert.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <dlfcn.h>
 
 #include "ntstatus.h"
@@ -869,9 +870,24 @@ static const struct opengl_driver_funcs egldrv_funcs =
 static BOOL egl_init( const struct opengl_driver_funcs **driver_funcs )
 {
     struct opengl_funcs *funcs = &display_funcs;
+    const char *egl_lib = getenv( "UMESHU_EGL_LIBRARY" );
+    const char *gl_native;
+    const char *host_socket;
     const char *extensions;
 
-    if (!(funcs->egl_handle = dlopen( SONAME_LIBEGL, RTLD_NOW | RTLD_GLOBAL )))
+    if (egl_lib && *egl_lib)
+    {
+        if (!(funcs->egl_handle = dlopen( egl_lib, RTLD_NOW | RTLD_GLOBAL )))
+            WARN( "Failed to load %s: %s, falling back to %s\n", egl_lib, dlerror(), SONAME_LIBEGL );
+    }
+    else if (((gl_native = getenv( "UMESHU_GL_NATIVE" )) && !strcmp( gl_native, "1" )) ||
+             ((host_socket = getenv( "UMESHU_HOST_SOCKET" )) && *host_socket))
+    {
+        if (!(funcs->egl_handle = dlopen( "libEGL_mesa.so", RTLD_NOW | RTLD_GLOBAL )))
+            WARN( "Failed to load libEGL_mesa.so: %s, falling back to %s\n", dlerror(), SONAME_LIBEGL );
+    }
+
+    if (!funcs->egl_handle && !(funcs->egl_handle = dlopen( SONAME_LIBEGL, RTLD_NOW | RTLD_GLOBAL )))
     {
         ERR( "Failed to load %s: %s\n", SONAME_LIBEGL, dlerror() );
         return FALSE;
@@ -929,6 +945,8 @@ static BOOL init_egl_platform( struct egl_platform *egl, const struct opengl_fun
     EGLint major, minor;
 
     if (!egl->display) egl->display = funcs->p_eglGetPlatformDisplay( egl->type, egl->native_display, NULL );
+    if (!egl->display && egl->type == EGL_PLATFORM_ANDROID_KHR)
+        egl->display = funcs->p_eglGetDisplay( egl->native_display );
     if (!egl->display)
     {
         WARN( "Failed to open EGL display for type %#x, native display %p\n", egl->type, egl->native_display );

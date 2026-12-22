@@ -1007,22 +1007,28 @@ enum
 
 enum
 {
-    UMESHU_NWP_SET_BUFFERS_STICKY_TRANSFORM   = 17,
-    UMESHU_NWP_SET_BUFFERS_DATASPACE          = 19,
-    UMESHU_NWP_SET_SURFACE_DAMAGE             = 20,
-    UMESHU_NWP_SET_SHARED_BUFFER_MODE         = 21,
-    UMESHU_NWP_SET_AUTO_REFRESH               = 22,
-    UMESHU_NWP_ENABLE_FRAME_TIMESTAMPS        = 25,
-    UMESHU_NWP_GET_WIDE_COLOR_SUPPORT         = 28,
-    UMESHU_NWP_GET_HDR_SUPPORT                = 29,
-    UMESHU_NWP_SET_USAGE64                    = 30,
-    UMESHU_NWP_GET_CONSUMER_USAGE64           = 31,
-    UMESHU_NWP_SET_AUTO_PREROTATION           = 35,
-    UMESHU_NWP_SET_DEQUEUE_TIMEOUT            = 37,
-    UMESHU_NWP_SET_FRAME_RATE                 = 40,
-    UMESHU_NWP_ALLOCATE_BUFFERS               = 45,
-    UMESHU_NWP_SET_FRAME_TIMELINE_INFO        = 48,
-    UMESHU_NWP_SET_BUFFERS_ADDITIONAL_OPTIONS = 50,
+    UMESHU_NWP_SET_BUFFERS_STICKY_TRANSFORM      = 17,
+    UMESHU_NWP_SET_BUFFERS_DATASPACE             = 19,
+    UMESHU_NWP_SET_SURFACE_DAMAGE                = 20,
+    UMESHU_NWP_SET_SHARED_BUFFER_MODE            = 21,
+    UMESHU_NWP_SET_AUTO_REFRESH                  = 22,
+    UMESHU_NWP_GET_NEXT_FRAME_ID                 = 24,
+    UMESHU_NWP_ENABLE_FRAME_TIMESTAMPS           = 25,
+    UMESHU_NWP_GET_COMPOSITOR_TIMING             = 26,
+    UMESHU_NWP_GET_FRAME_TIMESTAMPS              = 27,
+    UMESHU_NWP_GET_WIDE_COLOR_SUPPORT            = 28,
+    UMESHU_NWP_GET_HDR_SUPPORT                   = 29,
+    UMESHU_NWP_SET_USAGE64                       = 30,
+    UMESHU_NWP_GET_CONSUMER_USAGE64              = 31,
+    UMESHU_NWP_SET_BUFFERS_SMPTE2086_METADATA    = 32,
+    UMESHU_NWP_SET_BUFFERS_CTA861_3_METADATA     = 33,
+    UMESHU_NWP_SET_BUFFERS_HDR10_PLUS_METADATA   = 34,
+    UMESHU_NWP_SET_AUTO_PREROTATION              = 35,
+    UMESHU_NWP_SET_DEQUEUE_TIMEOUT               = 37,
+    UMESHU_NWP_SET_FRAME_RATE                    = 40,
+    UMESHU_NWP_ALLOCATE_BUFFERS                  = 45,
+    UMESHU_NWP_SET_FRAME_TIMELINE_INFO           = 48,
+    UMESHU_NWP_SET_BUFFERS_ADDITIONAL_OPTIONS    = 50,
 };
 
 struct umeshu_vk_slot
@@ -1061,6 +1067,7 @@ struct umeshu_vk_window
     uint32_t next_slot;
     int swap_interval;
     int connected_api;
+    uint64_t next_frame_id;
     uint32_t last_geom_width;
     uint32_t last_geom_height;
     uint32_t last_geom_gen;
@@ -1235,13 +1242,16 @@ static int vk_window_perform( struct ANativeWindow *window, int operation, ... )
         win->format = fmt > 0 ? (uint32_t)fmt : UMESHU_AHB_FORMAT_R8G8B8A8_UNORM;
         break;
     }
+    case NATIVE_WINDOW_CONNECT:
     case NATIVE_WINDOW_API_CONNECT:
         win->connected_api = va_arg( ap, int );
         break;
+    case NATIVE_WINDOW_DISCONNECT:
     case NATIVE_WINDOW_API_DISCONNECT:
         (void)va_arg( ap, int );
         win->connected_api = 0;
         win->next_slot = 0;
+        win->next_frame_id = 1;
         win->last_geom_width = 0;
         win->last_geom_height = 0;
         win->last_geom_gen = 0;
@@ -1270,8 +1280,43 @@ static int vk_window_perform( struct ANativeWindow *window, int operation, ... )
         (void)va_arg( ap, int64_t );
         break;
     case UMESHU_NWP_SET_SURFACE_DAMAGE:
-        (void)va_arg( ap, const android_native_rect_t * );
         (void)va_arg( ap, size_t );
+        (void)va_arg( ap, const android_native_rect_t * );
+        break;
+    case UMESHU_NWP_GET_NEXT_FRAME_ID:
+    {
+        uint64_t *out = va_arg( ap, uint64_t * );
+        if (out) *out = win->next_frame_id;
+        break;
+    }
+    case UMESHU_NWP_GET_COMPOSITOR_TIMING:
+    {
+        int64_t *deadline = va_arg( ap, int64_t * );
+        int64_t *interval = va_arg( ap, int64_t * );
+        int64_t *latency = va_arg( ap, int64_t * );
+        if (deadline) *deadline = -1;
+        if (interval) *interval = 16666667;
+        if (latency) *latency = -1;
+        break;
+    }
+    case UMESHU_NWP_GET_FRAME_TIMESTAMPS:
+    {
+        int k;
+        (void)va_arg( ap, uint64_t );
+        for (k = 0; k < 9; ++k)
+        {
+            int64_t *ts = va_arg( ap, int64_t * );
+            if (ts) *ts = -1;
+        }
+        break;
+    }
+    case UMESHU_NWP_SET_BUFFERS_SMPTE2086_METADATA:
+    case UMESHU_NWP_SET_BUFFERS_CTA861_3_METADATA:
+        (void)va_arg( ap, const void * );
+        break;
+    case UMESHU_NWP_SET_BUFFERS_HDR10_PLUS_METADATA:
+        (void)va_arg( ap, size_t );
+        (void)va_arg( ap, const void * );
         break;
     case UMESHU_NWP_SET_FRAME_RATE:
     case UMESHU_NWP_ALLOCATE_BUFFERS:
@@ -1630,6 +1675,7 @@ static int vk_window_queue_buffer( struct ANativeWindow *window, struct ANativeW
     }
     if (win->slots[chosen].ahb == ahb)
         win->slots[chosen].dequeued = FALSE;
+    win->next_frame_id++;
     pthread_mutex_unlock( &win->lock );
 
     if (fence_fd >= 0) close( fence_fd );
@@ -1721,6 +1767,7 @@ struct ANativeWindow *umeshu_bridge_create_vulkan_window( HWND hwnd )
     win->hwnd = hwnd;
     win->format = UMESHU_AHB_FORMAT_R8G8B8A8_UNORM;
     win->buffer_count = 3;
+    win->next_frame_id = 1;
     vk_window_get_hwnd_size( hwnd, &win->default_width, &win->default_height );
 
     TRACE( "created virtual ANativeWindow %p for hwnd %p (%ux%u)\n",
