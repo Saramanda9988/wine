@@ -1526,6 +1526,313 @@ static struct wine_rb_entry *find_view_inside_range( void **base_ptr, void **end
 }
 
 
+#ifdef __linux__
+struct mapped_vma_span
+{
+    UINT_PTR start;
+    UINT_PTR end;
+};
+
+#define MAX_CACHED_VMA_SPANS 64
+#define MIN_CACHED_VMA_SPAN_SIZE ((size_t)0x100000)
+
+static struct mapped_vma_span cached_vma_spans[MAX_CACHED_VMA_SPANS];
+static unsigned int cached_vma_span_count;
+
+static void invalidate_cached_vma_spans( UINT_PTR start, UINT_PTR end )
+{
+    unsigned int i = 0;
+
+    while (i < cached_vma_span_count)
+    {
+        if (cached_vma_spans[i].start < end && cached_vma_spans[i].end > start)
+            cached_vma_spans[i] = cached_vma_spans[--cached_vma_span_count];
+        else
+            i++;
+    }
+}
+
+static void record_vma_span( struct mapped_vma_span *spans, unsigned int *count,
+                             UINT_PTR start, UINT_PTR end )
+{
+    size_t len;
+    unsigned int i, smallest = 0;
+
+    if (end <= start) return;
+    len = end - start;
+    if (len < MIN_CACHED_VMA_SPAN_SIZE) return;
+
+    if (*count < MAX_CACHED_VMA_SPANS)
+    {
+        spans[*count].start = start;
+        spans[*count].end = end;
+        (*count)++;
+        return;
+    }
+
+    for (i = 1; i < *count; i++)
+    {
+        if (spans[i].end - spans[i].start < spans[smallest].end - spans[smallest].start)
+            smallest = i;
+    }
+    if (len > spans[smallest].end - spans[smallest].start)
+    {
+        spans[smallest].start = start;
+        spans[smallest].end = end;
+    }
+}
+
+static int find_cached_vma_overlap( UINT_PTR addr, size_t size,
+                                    UINT_PTR *span_start, UINT_PTR *span_end )
+{
+    unsigned int i;
+
+    for (i = 0; i < cached_vma_span_count; i++)
+    {
+        if (addr < cached_vma_spans[i].end && addr + size > cached_vma_spans[i].start)
+        {
+            *span_start = cached_vma_spans[i].start;
+            *span_end = cached_vma_spans[i].end;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int parse_proc_maps_line( const char *line, size_t line_len,
+                                 UINT_PTR *start_out, UINT_PTR *end_out )
+{
+    size_t i = 0, e_start;
+    UINT_PTR s = 0, e = 0;
+
+    if (!line_len) return 0;
+    while (i < line_len)
+    {
+        unsigned char c = (unsigned char)line[i];
+        UINT_PTR d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else break;
+        s = (s << 4) | d;
+        i++;
+    }
+    if (i == 0 || i >= line_len || line[i] != '-') return 0;
+    i++;
+    e_start = i;
+    while (i < line_len)
+    {
+        unsigned char c = (unsigned char)line[i];
+        UINT_PTR d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else break;
+        e = (e << 4) | d;
+        i++;
+    }
+    if (i == e_start || i >= line_len || line[i] != ' ' || e <= s) return 0;
+    *start_out = s;
+    *end_out = e;
+    return 1;
+}
+
+struct proc_maps_scan_state
+{
+    UINT_PTR base;
+    UINT_PTR end;
+    UINT_PTR cur;
+    size_t size;
+    size_t align;
+    size_t align_mask;
+    int top_down;
+    UINT_PTR gap_start;
+    UINT_PTR cursor;
+    UINT_PTR best;
+    int found;
+    int has_span;
+    UINT_PTR span_start;
+    UINT_PTR span_end;
+    struct mapped_vma_span spans[MAX_CACHED_VMA_SPANS];
+    unsigned int span_count;
+};
+
+static void proc_maps_check_top_down_gap( struct proc_maps_scan_state *st,
+                                          UINT_PTR gap_lo, UINT_PTR gap_hi )
+{
+    UINT_PTR max_cand = st->cur - st->align;
+    UINT_PTR search_end = max_cand + st->size;
+    UINT_PTR g_lo, g_hi;
+
+    if (search_end > st->end) search_end = st->end;
+    g_lo = gap_lo > st->base ? gap_lo : st->base;
+    g_hi = gap_hi < search_end ? gap_hi : search_end;
+    if (g_hi > g_lo && g_hi - g_lo >= st->size)
+    {
+        UINT_PTR cand = (g_hi - st->size) & ~st->align_mask;
+        if (cand > max_cand) cand = max_cand;
+        if (cand >= g_lo && cand + st->size <= g_hi)
+        {
+            st->best = cand;
+            st->found = 1;
+        }
+    }
+}
+
+static void proc_maps_handle_vma( struct proc_maps_scan_state *st,
+                                  UINT_PTR vma_start, UINT_PTR vma_end )
+{
+    if (!st->has_span)
+    {
+        st->has_span = 1;
+        st->span_start = vma_start;
+        st->span_end = vma_end;
+    }
+    else if (vma_start <= st->span_end)
+    {
+        if (vma_end > st->span_end) st->span_end = vma_end;
+    }
+    else
+    {
+        record_vma_span( st->spans, &st->span_count, st->span_start, st->span_end );
+        st->span_start = vma_start;
+        st->span_end = vma_end;
+    }
+
+    if (st->top_down)
+    {
+        if (vma_start > st->gap_start)
+            proc_maps_check_top_down_gap( st, st->gap_start, vma_start );
+        if (vma_end > st->gap_start)
+            st->gap_start = vma_end;
+    }
+    else if (!st->found && st->cursor <= st->end && st->end - st->cursor >= st->size)
+    {
+        if (vma_end <= st->cursor) return;
+        if (vma_start >= st->cursor + st->size)
+        {
+            st->best = st->cursor;
+            st->found = 1;
+        }
+        else if (vma_end >= st->end)
+        {
+            st->cursor = st->end;
+        }
+        else
+        {
+            UINT_PTR next_c = (vma_end + st->align_mask) & ~st->align_mask;
+            if (next_c < vma_end || next_c > st->end || st->end - next_c < st->size)
+                st->cursor = st->end;
+            else
+                st->cursor = next_c;
+        }
+    }
+}
+
+/* Scan /proc/self/maps without allocating memory to skip external mappings
+ * (such as Android Bionic Scudo/CFI shadow reserves) and refresh the cache.
+ * Returns 1 if a candidate gap was found, 0 if none exists, -1 if unavailable.
+ */
+static int scan_proc_maps_for_gap( UINT_PTR base, UINT_PTR end, UINT_PTR cur,
+                                   size_t size, ptrdiff_t step, size_t align_mask,
+                                   UINT_PTR *next_start )
+{
+    struct proc_maps_scan_state st;
+    char buf[4096];
+    size_t len = 0;
+    int skip_to_eol = 0;
+    int fd;
+
+    fd = open( "/proc/self/maps", O_RDONLY | O_CLOEXEC );
+    if (fd < 0) return -1;
+
+    memset( &st, 0, sizeof(st) );
+    st.base = base;
+    st.end = end;
+    st.cur = cur;
+    st.size = size;
+    st.align = align_mask + 1;
+    st.align_mask = align_mask;
+    st.top_down = (step < 0);
+    st.gap_start = base;
+    st.cursor = st.top_down ? 0 : (cur + st.align);
+
+    for (;;)
+    {
+        ssize_t r;
+        char *nl, *pos;
+
+        do {
+            r = read( fd, buf + len, sizeof(buf) - 1 - len );
+        } while (r < 0 && errno == EINTR);
+
+        if (r <= 0)
+        {
+            if (len > 0 && !skip_to_eol)
+            {
+                UINT_PTR vs, ve;
+                if (parse_proc_maps_line( buf, len, &vs, &ve ))
+                    proc_maps_handle_vma( &st, vs, ve );
+            }
+            break;
+        }
+
+        len += (size_t)r;
+        pos = buf;
+        while ((nl = memchr( pos, '\n', (buf + len) - pos )))
+        {
+            if (!skip_to_eol)
+            {
+                UINT_PTR vs, ve;
+                if (parse_proc_maps_line( pos, (size_t)(nl - pos), &vs, &ve ))
+                    proc_maps_handle_vma( &st, vs, ve );
+            }
+            skip_to_eol = 0;
+            pos = nl + 1;
+        }
+
+        len = (size_t)((buf + len) - pos);
+        if (len > 0 && pos != buf) memmove( buf, pos, len );
+
+        if (len >= sizeof(buf) - 1)
+        {
+            if (!skip_to_eol)
+            {
+                UINT_PTR vs, ve;
+                if (parse_proc_maps_line( buf, len, &vs, &ve ))
+                    proc_maps_handle_vma( &st, vs, ve );
+            }
+            skip_to_eol = 1;
+            len = 0;
+        }
+    }
+
+    close( fd );
+
+    if (st.has_span)
+        record_vma_span( st.spans, &st.span_count, st.span_start, st.span_end );
+
+    memcpy( cached_vma_spans, st.spans, st.span_count * sizeof(st.spans[0]) );
+    cached_vma_span_count = st.span_count;
+
+    if (st.top_down)
+    {
+        if (st.gap_start < st.end)
+            proc_maps_check_top_down_gap( &st, st.gap_start, st.end );
+    }
+    else if (!st.found && st.cursor <= st.end && st.end - st.cursor >= st.size)
+    {
+        st.best = st.cursor;
+        st.found = 1;
+    }
+
+    if (!st.found) return 0;
+    *next_start = st.best;
+    return 1;
+}
+#endif /* __linux__ */
+
+
 /***********************************************************************
  *           try_map_free_area
  *
@@ -1535,6 +1842,13 @@ static struct wine_rb_entry *find_view_inside_range( void **base_ptr, void **end
 static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
                                 void *start, size_t size, int unix_prot )
 {
+#ifdef __linux__
+    unsigned int eexist_count = 0;
+    unsigned int maps_scans = 0;
+    size_t align = (size_t)(step > 0 ? step : -step);
+    size_t align_mask = align ? align - 1 : 0;
+#endif
+
     while (start && base <= start && (char*)start + size <= (char*)end)
     {
         if (anon_mmap_tryfixed( start, size, unix_prot, 0 ) != MAP_FAILED) return start;
@@ -1549,6 +1863,51 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
             (step < 0 && (char *)start - (char *)base < -step) ||
             step == 0)
             break;
+
+#ifdef __linux__
+        {
+            UINT_PTR span_start, span_end;
+            UINT_PTR cur = (UINT_PTR)start;
+
+            if (find_cached_vma_overlap( cur, size, &span_start, &span_end ))
+            {
+                if (step < 0)
+                {
+                    UINT_PTR next;
+                    if (span_start < size) break;
+                    next = (span_start - size) & ~align_mask;
+                    if (next >= cur) next = cur - align;
+                    if (next < (UINT_PTR)base) break;
+                    start = (void *)next;
+                    continue;
+                }
+                else
+                {
+                    UINT_PTR next = (span_end + align_mask) & ~align_mask;
+                    if (next < span_end || next <= cur) break;
+                    if (next > (UINT_PTR)end || (UINT_PTR)end - next < size) break;
+                    start = (void *)next;
+                    continue;
+                }
+            }
+
+            if (++eexist_count >= 2 && maps_scans < 16)
+            {
+                UINT_PTR next;
+                int scan_ret = scan_proc_maps_for_gap( (UINT_PTR)base, (UINT_PTR)end,
+                                                       cur, size, step, align_mask, &next );
+                maps_scans++;
+                eexist_count = 0;
+                if (scan_ret == 1)
+                {
+                    start = (void *)next;
+                    continue;
+                }
+                if (scan_ret == 0) break;
+                maps_scans = 16; /* /proc/self/maps unavailable; fall back to stepping */
+            }
+        }
+#endif
         start = (char *)start + step;
     }
 
@@ -1557,12 +1916,12 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
 
 
 /***********************************************************************
- *           map_free_area
+ *           map_free_area_once
  *
  * Find a free area between views inside the specified range and map it.
  * virtual_mutex must be held by caller.
  */
-static void *map_free_area( void *base, void *end, size_t size, int top_down, int unix_prot, size_t align_mask )
+static void *map_free_area_once( void *base, void *end, size_t size, int top_down, int unix_prot, size_t align_mask )
 {
     struct wine_rb_entry *first = find_view_inside_range( &base, &end, top_down );
     ptrdiff_t step = top_down ? -(align_mask + 1) : (align_mask + 1);
@@ -1603,6 +1962,28 @@ static void *map_free_area( void *base, void *end, size_t size, int top_down, in
 
     if (!first)
         start = try_map_free_area( base, end, step, start, size, unix_prot );
+
+    return start;
+}
+
+
+/***********************************************************************
+ *           map_free_area
+ *
+ * Find a free area between views inside the specified range and map it.
+ * virtual_mutex must be held by caller.
+ */
+static void *map_free_area( void *base, void *end, size_t size, int top_down, int unix_prot, size_t align_mask )
+{
+    void *start = map_free_area_once( base, end, size, top_down, unix_prot, align_mask );
+
+#ifdef __linux__
+    if (!start && cached_vma_span_count)
+    {
+        cached_vma_span_count = 0;
+        start = map_free_area_once( base, end, size, top_down, unix_prot, align_mask );
+    }
+#endif
 
     if (!start)
         ERR( "couldn't map free area in range %p-%p, size %p\n", base, end, (void *)size );
@@ -1704,6 +2085,10 @@ static void unmap_area( void *start, size_t size )
 
     assert( !((UINT_PTR)start & host_page_mask) );
     size = ROUND_SIZE( 0, size, host_page_mask );
+
+#ifdef __linux__
+    if (size) invalidate_cached_vma_spans( (UINT_PTR)start, (UINT_PTR)start + size );
+#endif
 
     if (!(size = unmap_area_above_user_limit( start, size ))) return;
 
