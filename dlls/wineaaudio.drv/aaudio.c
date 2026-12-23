@@ -95,12 +95,47 @@ static aaudio_performance_mode_t configured_performance_mode(void)
     return AAUDIO_PERFORMANCE_MODE_NONE;
 }
 
+static BOOL configured_mixer_enabled(void)
+{
+    const char *env = getenv("UMESHU_AUDIO_MIXER");
+    if (env && env[0] == '0' && env[1] == '\0') return FALSE;
+    return TRUE;
+}
+
+#define MAX_MIXER_BUSES 4
+#define MAX_MIXER_STREAMS 64
+
+struct stream;
+
+struct mixer_bus
+{
+    pthread_mutex_t lock; /* Serializes AAudio stream lifecycle; never taken in data_callback. */
+    AAudioStream *output;
+    unsigned int rate;
+    int32_t burst_frames;
+    int32_t hw_buf_frames;
+    unsigned int attached_count;
+    unsigned int active_count;
+    BOOL started;
+    UINT64 device_base, device_position;
+    _Atomic int invalid;
+    _Atomic int disconnected;
+    _Atomic unsigned int cb_active;
+    BOOL slot_reserved[MAX_MIXER_STREAMS];
+    struct stream *_Atomic slots[MAX_MIXER_STREAMS];
+};
+
+static pthread_mutex_t mixer_global_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct mixer_bus *mixer_buses[MAX_MIXER_BUSES];
+
 struct stream
 {
     pthread_mutex_t lock; /* Serializes Wine calls and AAudio stream control. */
     pthread_cond_t wake_cond;
     BOOL wake_cond_init;
-    AAudioStream *output;
+    AAudioStream *output; /* NULL when routed through a shared mixer_bus. */
+    struct mixer_bus *bus;
+    unsigned int bus_slot;
     aaudio_format_t format;
     enum pcm_format client_format;
     unsigned int output_align;
@@ -119,10 +154,17 @@ struct stream
     _Atomic UINT64 written, played, underruns;
     _Atomic float gain[8];
     _Atomic int disconnected;
+    _Atomic int active; /* 1 when stream is started on its shared mixer_bus. */
 };
 
 C_ASSERT(__atomic_always_lock_free(sizeof(UINT64), 0));
 C_ASSERT(__atomic_always_lock_free(sizeof(float), 0));
+C_ASSERT(__atomic_always_lock_free(sizeof(struct stream *), 0));
+
+static BOOL stream_is_invalid(const struct stream *s)
+{
+    return s->invalid || (s->bus && atomic_load_explicit(&s->bus->invalid, memory_order_acquire));
+}
 
 static struct stream *get_stream(stream_handle handle)
 {
@@ -351,6 +393,288 @@ static void error_callback(AAudioStream *output, void *user, aaudio_result_t err
     atomic_store(&s->disconnected, error);
 }
 
+static aaudio_data_callback_result_t mixer_data_callback(AAudioStream *output, void *user, void *data, int32_t count)
+{
+    struct mixer_bus *bus = user;
+    float *out = data;
+    unsigned int i, mixed = 0;
+
+    if (count <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+
+    memset(out, 0, (size_t)count * 2 * sizeof(float));
+
+    atomic_fetch_add_explicit(&bus->cb_active, 1, memory_order_seq_cst);
+    for (i = 0; i < MAX_MIXER_STREAMS; ++i)
+    {
+        struct stream *s = atomic_load_explicit(&bus->slots[i], memory_order_seq_cst);
+        UINT64 played, written;
+        unsigned int frames, offset, first;
+        float gain_l, gain_r;
+
+        if (!s || !atomic_load_explicit(&s->active, memory_order_seq_cst)) continue;
+
+        played = atomic_load_explicit(&s->played, memory_order_relaxed);
+        written = atomic_load_explicit(&s->written, memory_order_acquire);
+        frames = min(written - played, (unsigned int)count);
+        if (frames > 0)
+        {
+            offset = played % s->capacity;
+            first = min(frames, s->capacity - offset);
+            gain_l = atomic_load_explicit(&s->gain[0], memory_order_relaxed);
+            gain_r = s->channels == 1 ? gain_l : atomic_load_explicit(&s->gain[1], memory_order_relaxed);
+            mix_pcm_stereo_f32(out, s->local_buffer + (size_t)offset * s->align,
+                               first, s->channels, s->client_format, gain_l, gain_r);
+            if (frames > first)
+                mix_pcm_stereo_f32(out + (size_t)first * 2, s->local_buffer,
+                                   frames - first, s->channels, s->client_format, gain_l, gain_r);
+            atomic_store_explicit(&s->played, played + frames, memory_order_release);
+            if (gain_l != 0.0f || gain_r != 0.0f) mixed++;
+        }
+        if (frames < (unsigned int)count && written > 0)
+            atomic_fetch_add_explicit(&s->underruns, 1, memory_order_relaxed);
+    }
+    atomic_fetch_sub_explicit(&bus->cb_active, 1, memory_order_seq_cst);
+
+    if (mixed > 1)
+    {
+        size_t total = (size_t)count * 2, k;
+        for (k = 0; k < total; ++k)
+        {
+            float v = out[k];
+            if (v > 1.0f) out[k] = 1.0f;
+            else if (v < -1.0f) out[k] = -1.0f;
+        }
+    }
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+static void mixer_error_callback(AAudioStream *output, void *user, aaudio_result_t error)
+{
+    struct mixer_bus *bus = user;
+    atomic_store_explicit(&bus->disconnected, error, memory_order_release);
+}
+
+static void mixer_bus_quiesce(struct mixer_bus *bus)
+{
+    while (atomic_load_explicit(&bus->cb_active, memory_order_seq_cst) != 0)
+    {
+        struct timespec ts = { 0, 200000 }; /* 200 us */
+        nanosleep(&ts, NULL);
+    }
+}
+
+static aaudio_result_t open_mixer_output(struct mixer_bus *bus)
+{
+    AAudioStreamBuilder *builder;
+    aaudio_result_t ret = AAudio_createStreamBuilder(&builder);
+    aaudio_performance_mode_t mode = configured_performance_mode();
+    if (ret != AAUDIO_OK) return ret;
+    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+    AAudioStreamBuilder_setSampleRate(builder, bus->rate);
+    AAudioStreamBuilder_setChannelCount(builder, 2);
+    AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setDataCallback(builder, mixer_data_callback, bus);
+    AAudioStreamBuilder_setErrorCallback(builder, mixer_error_callback, bus);
+    AAudioStreamBuilder_setPerformanceMode(builder, mode);
+    if ((ret = AAudioStreamBuilder_openStream(builder, &bus->output)) != AAUDIO_OK &&
+        mode != AAUDIO_PERFORMANCE_MODE_NONE)
+    {
+        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
+        ret = AAudioStreamBuilder_openStream(builder, &bus->output);
+    }
+    AAudioStreamBuilder_delete(builder);
+    if (ret == AAUDIO_OK)
+    {
+        bus->burst_frames = AAudioStream_getFramesPerBurst(bus->output);
+        bus->hw_buf_frames = AAudioStream_getBufferSizeInFrames(bus->output);
+    }
+    return ret;
+}
+
+static BOOL wait_for_state(AAudioStream *output, aaudio_stream_state_t target);
+
+static void recover_mixer_bus_locked(struct mixer_bus *bus)
+{
+    aaudio_result_t ret;
+    if (atomic_load_explicit(&bus->invalid, memory_order_acquire) ||
+        !atomic_load_explicit(&bus->disconnected, memory_order_acquire))
+        return;
+    if (bus->output)
+    {
+        AAudioStream_close(bus->output);
+        bus->output = NULL;
+    }
+    atomic_store_explicit(&bus->disconnected, AAUDIO_OK, memory_order_release);
+    bus->device_base = bus->device_position;
+    ret = open_mixer_output(bus);
+    if (ret == AAUDIO_OK && bus->active_count > 0)
+    {
+        ret = AAudioStream_requestStart(bus->output);
+        if (ret == AAUDIO_OK) bus->started = TRUE;
+    }
+    else if (ret == AAUDIO_OK)
+    {
+        bus->started = FALSE;
+    }
+    if (ret != AAUDIO_OK)
+    {
+        WARN("Cannot reopen shared AAudio mixer output (rate=%u): %s\n",
+             bus->rate, AAudio_convertResultToText(ret));
+        bus->started = FALSE;
+        atomic_store_explicit(&bus->invalid, 1, memory_order_release);
+    }
+}
+
+static void maybe_recover_mixer_bus(struct mixer_bus *bus)
+{
+    if (!bus || !atomic_load_explicit(&bus->disconnected, memory_order_acquire)) return;
+    pthread_mutex_lock(&bus->lock);
+    recover_mixer_bus_locked(bus);
+    pthread_mutex_unlock(&bus->lock);
+}
+
+static BOOL stream_can_use_mixer(const struct stream *s)
+{
+    if (!configured_mixer_enabled()) return FALSE;
+    if (s->channels != 1 && s->channels != 2) return FALSE;
+    if (s->channel_mask && s->channel_mask != AAUDIO_CHANNEL_MONO && s->channel_mask != AAUDIO_CHANNEL_STEREO)
+        return FALSE;
+    return TRUE;
+}
+
+static struct mixer_bus *mixer_acquire_bus(unsigned int rate, unsigned int *slot_out,
+                                           int32_t *burst_out, int32_t *hw_buf_out)
+{
+    unsigned int b, free_bus = MAX_MIXER_BUSES, slot;
+    struct mixer_bus *bus = NULL;
+
+    pthread_mutex_lock(&mixer_global_lock);
+    for (b = 0; b < MAX_MIXER_BUSES; ++b)
+    {
+        if (mixer_buses[b] && mixer_buses[b]->rate == rate &&
+            !atomic_load_explicit(&mixer_buses[b]->invalid, memory_order_acquire))
+        {
+            bus = mixer_buses[b];
+            break;
+        }
+        if (!mixer_buses[b] && free_bus == MAX_MIXER_BUSES)
+            free_bus = b;
+    }
+
+    if (!bus)
+    {
+        if (free_bus == MAX_MIXER_BUSES)
+        {
+            pthread_mutex_unlock(&mixer_global_lock);
+            return NULL;
+        }
+        if (!(bus = calloc(1, sizeof(*bus))))
+        {
+            pthread_mutex_unlock(&mixer_global_lock);
+            return NULL;
+        }
+        if (pthread_mutex_init(&bus->lock, NULL))
+        {
+            free(bus);
+            pthread_mutex_unlock(&mixer_global_lock);
+            return NULL;
+        }
+        bus->rate = rate;
+        atomic_init(&bus->invalid, 0);
+        atomic_init(&bus->disconnected, AAUDIO_OK);
+        atomic_init(&bus->cb_active, 0);
+        for (slot = 0; slot < MAX_MIXER_STREAMS; ++slot)
+            atomic_init(&bus->slots[slot], NULL);
+        if (open_mixer_output(bus) != AAUDIO_OK)
+        {
+            pthread_mutex_destroy(&bus->lock);
+            free(bus);
+            pthread_mutex_unlock(&mixer_global_lock);
+            return NULL;
+        }
+        mixer_buses[free_bus] = bus;
+        TRACE("opened shared AAudio mixer bus rate=%u burst=%d hw_buf=%d\n",
+              bus->rate, bus->burst_frames, bus->hw_buf_frames);
+    }
+
+    pthread_mutex_lock(&bus->lock);
+    for (slot = 0; slot < MAX_MIXER_STREAMS; ++slot)
+    {
+        if (!bus->slot_reserved[slot])
+            break;
+    }
+    if (slot == MAX_MIXER_STREAMS)
+    {
+        pthread_mutex_unlock(&bus->lock);
+        pthread_mutex_unlock(&mixer_global_lock);
+        return NULL;
+    }
+    bus->slot_reserved[slot] = TRUE;
+    bus->attached_count++;
+    *slot_out = slot;
+    *burst_out = bus->burst_frames;
+    *hw_buf_out = bus->hw_buf_frames;
+    pthread_mutex_unlock(&bus->lock);
+    pthread_mutex_unlock(&mixer_global_lock);
+    return bus;
+}
+
+static void mixer_publish_stream(struct mixer_bus *bus, unsigned int slot, struct stream *s)
+{
+    atomic_store_explicit(&bus->slots[slot], s, memory_order_seq_cst);
+}
+
+static void mixer_detach_stream(struct mixer_bus *bus, unsigned int slot, struct stream *s)
+{
+    BOOL was_active = atomic_exchange_explicit(&s->active, 0, memory_order_seq_cst) != 0;
+    unsigned int b;
+    BOOL destroy_bus = FALSE;
+
+    atomic_store_explicit(&bus->slots[slot], NULL, memory_order_seq_cst);
+    mixer_bus_quiesce(bus);
+
+    pthread_mutex_lock(&mixer_global_lock);
+    pthread_mutex_lock(&bus->lock);
+    bus->slot_reserved[slot] = FALSE;
+    if (was_active && bus->active_count > 0)
+    {
+        bus->active_count--;
+        if (bus->active_count == 0 && bus->started && bus->output)
+        {
+            bus->started = FALSE;
+            if (AAudioStream_requestPause(bus->output) != AAUDIO_OK ||
+                !wait_for_state(bus->output, AAUDIO_STREAM_STATE_PAUSED))
+            {
+                atomic_store_explicit(&bus->disconnected, AAUDIO_ERROR_INVALID_STATE, memory_order_release);
+                recover_mixer_bus_locked(bus);
+            }
+        }
+    }
+    if (bus->attached_count > 0) bus->attached_count--;
+    if (bus->attached_count == 0)
+    {
+        for (b = 0; b < MAX_MIXER_BUSES; ++b)
+        {
+            if (mixer_buses[b] == bus)
+            {
+                mixer_buses[b] = NULL;
+                break;
+            }
+        }
+        destroy_bus = TRUE;
+    }
+    pthread_mutex_unlock(&bus->lock);
+    pthread_mutex_unlock(&mixer_global_lock);
+
+    if (destroy_bus)
+    {
+        if (bus->output) AAudioStream_close(bus->output);
+        pthread_mutex_destroy(&bus->lock);
+        free(bus);
+    }
+}
+
 static aaudio_result_t open_output(struct stream *s)
 {
     AAudioStreamBuilder *builder;
@@ -379,6 +703,11 @@ static aaudio_result_t open_output(struct stream *s)
 static void destroy_stream(struct stream *s)
 {
     SIZE_T size = 0;
+    if (s->bus)
+    {
+        mixer_detach_stream(s->bus, s->bus_slot, s);
+        s->bus = NULL;
+    }
     if (s->output) AAudioStream_close(s->output);
     if (s->local_buffer) NtFreeVirtualMemory(GetCurrentProcess(), (void **)&s->local_buffer, &size, MEM_RELEASE);
     if (s->wake_cond_init) pthread_cond_destroy(&s->wake_cond);
@@ -398,7 +727,7 @@ static NTSTATUS aaudio_create_stream(void *args)
     pthread_condattr_t cond_attr;
     struct stream *s;
     aaudio_result_t ret;
-    int32_t burst, hw_buf;
+    int32_t burst = 0, hw_buf = 0;
     enum pcm_format format;
     unsigned int i;
     UINT64 min_hw_frames = 0;
@@ -453,19 +782,28 @@ static NTSTATUS aaudio_create_stream(void *args)
     atomic_init(&s->written, 0);
     atomic_init(&s->underruns, 0);
     atomic_init(&s->disconnected, AAUDIO_OK);
-    if ((ret = open_output(s)) != AAUDIO_OK)
+    atomic_init(&s->active, 0);
+
+    if (stream_can_use_mixer(s))
+        s->bus = mixer_acquire_bus(s->rate, &s->bus_slot, &burst, &hw_buf);
+
+    if (!s->bus)
     {
-        WARN("Cannot open output: %s\n", AAudio_convertResultToText(ret));
-        if (ret == AAUDIO_ERROR_INVALID_RATE || ret == AAUDIO_ERROR_INVALID_FORMAT || ret == AAUDIO_ERROR_OUT_OF_RANGE ||
-            ret == AAUDIO_ERROR_ILLEGAL_ARGUMENT) p->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
-        else p->result = AUDCLNT_E_DEVICE_INVALIDATED;
-        goto failed;
+        if ((ret = open_output(s)) != AAUDIO_OK)
+        {
+            WARN("Cannot open output: %s\n", AAudio_convertResultToText(ret));
+            if (ret == AAUDIO_ERROR_INVALID_RATE || ret == AAUDIO_ERROR_INVALID_FORMAT || ret == AAUDIO_ERROR_OUT_OF_RANGE ||
+                ret == AAUDIO_ERROR_ILLEGAL_ARGUMENT) p->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
+            else p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+            goto failed;
+        }
+        burst = AAudioStream_getFramesPerBurst(s->output);
+        hw_buf = AAudioStream_getBufferSizeInFrames(s->output);
     }
-    /* Stream is OPEN (not yet started), so data_callback cannot run yet.
+
+    /* Stream is OPEN (not yet started), so data_callback cannot run for s yet.
      * Size the internal ring above both the hardware burst multiple and the
      * AudioFlinger track buffer so deep/multi-burst refills cannot starve it. */
-    burst = AAudioStream_getFramesPerBurst(s->output);
-    hw_buf = AAudioStream_getBufferSizeInFrames(s->output);
     if (burst > 0)
         min_hw_frames = max(min_hw_frames, (UINT64)burst * 4);
     if (hw_buf > 0)
@@ -483,8 +821,10 @@ static NTSTATUS aaudio_create_stream(void *args)
     if (NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&s->local_buffer, zero_bits, &size,
                                 MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) goto failed;
     s->wrap_buffer = s->local_buffer + (SIZE_T)frames * s->align;
-    TRACE("opened AAudio output rate=%u ch=%u burst=%d hw_buf=%d ring_capacity=%u\n",
-          s->rate, s->channels, burst, hw_buf, s->capacity);
+    if (s->bus)
+        mixer_publish_stream(s->bus, s->bus_slot, s);
+    TRACE("opened %s AAudio output rate=%u ch=%u burst=%d hw_buf=%d ring_capacity=%u\n",
+          s->bus ? "shared-mixer" : "direct", s->rate, s->channels, burst, hw_buf, s->capacity);
     *p->stream = (UINT_PTR)s;
     *p->channel_count = s->channels;
     p->result = S_OK;
@@ -517,6 +857,12 @@ static NTSTATUS aaudio_release_stream(void *args)
 static void recover_output(struct stream *s)
 {
     aaudio_result_t ret;
+    if (s->bus)
+    {
+        maybe_recover_mixer_bus(s->bus);
+        if (stream_is_invalid(s) && s->event) NtSetEvent(s->event, NULL);
+        return;
+    }
     if (s->invalid || !atomic_load(&s->disconnected)) return;
     AAudioStream_close(s->output);
     s->output = NULL;
@@ -547,7 +893,7 @@ static NTSTATUS aaudio_timer_loop(void *args)
         BOOL active;
         if (s->quit) break;
         recover_output(s);
-        active = s->started && !s->invalid;
+        active = s->started && !stream_is_invalid(s);
         if (active)
         {
             UINT64 underruns = atomic_load_explicit(&s->underruns, memory_order_relaxed);
@@ -573,14 +919,16 @@ static NTSTATUS aaudio_timer_loop(void *args)
             NtSetEvent(signal_event, NULL);
             pthread_mutex_lock(&s->lock);
             if (s->quit) break;
-            active = s->started && !s->invalid;
+            active = s->started && !stream_is_invalid(s);
         }
-        if (active)
+        if (active && (s->event || !s->bus))
         {
+            /* Polling-mode direct streams only need occasional disconnect checks. */
+            int64_t wait_ns = s->event ? period_ns : 250000000;
             struct timespec ts;
             clock_gettime(CLOCK_MONOTONIC, &ts);
-            ts.tv_sec += period_ns / 1000000000;
-            ts.tv_nsec += period_ns % 1000000000;
+            ts.tv_sec += wait_ns / 1000000000;
+            ts.tv_nsec += wait_ns % 1000000000;
             if (ts.tv_nsec >= 1000000000)
             {
                 ts.tv_sec += 1;
@@ -590,6 +938,8 @@ static NTSTATUS aaudio_timer_loop(void *args)
         }
         else
         {
+            /* Polling-mode shared-mixer streams and stopped streams sleep with zero wakeups;
+             * disconnects are recovered lazily by get_current_padding/get_render_buffer. */
             pthread_cond_wait(&s->wake_cond, &s->lock);
         }
     }
@@ -603,11 +953,36 @@ static NTSTATUS aaudio_start(void *args)
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
     recover_output(s);
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     if (s->started) return finish(s, &p->result, AUDCLNT_E_NOT_STOPPED);
     if ((s->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) && !s->event)
         return finish(s, &p->result, AUDCLNT_E_EVENTHANDLE_NOT_SET);
-    if (AAudioStream_requestStart(s->output) != AAUDIO_OK)
+    if (s->bus)
+    {
+        struct mixer_bus *bus = s->bus;
+        pthread_mutex_lock(&bus->lock);
+        recover_mixer_bus_locked(bus);
+        if (atomic_load_explicit(&bus->invalid, memory_order_acquire))
+        {
+            pthread_mutex_unlock(&bus->lock);
+            return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+        }
+        atomic_store_explicit(&s->active, 1, memory_order_seq_cst);
+        bus->active_count++;
+        if (bus->active_count == 1 && !bus->started)
+        {
+            if (AAudioStream_requestStart(bus->output) != AAUDIO_OK)
+            {
+                atomic_store_explicit(&s->active, 0, memory_order_seq_cst);
+                bus->active_count--;
+                pthread_mutex_unlock(&bus->lock);
+                return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+            }
+            bus->started = TRUE;
+        }
+        pthread_mutex_unlock(&bus->lock);
+    }
+    else if (AAudioStream_requestStart(s->output) != AAUDIO_OK)
         return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     s->started = TRUE;
     pthread_cond_signal(&s->wake_cond);
@@ -630,10 +1005,30 @@ static NTSTATUS aaudio_stop(void *args)
     struct stop_params *p = args;
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     if (!s->started) return finish(s, &p->result, S_FALSE);
     s->started = FALSE;
     pthread_cond_signal(&s->wake_cond);
+    if (s->bus)
+    {
+        struct mixer_bus *bus = s->bus;
+        atomic_store_explicit(&s->active, 0, memory_order_seq_cst);
+        mixer_bus_quiesce(bus);
+        pthread_mutex_lock(&bus->lock);
+        if (bus->active_count > 0) bus->active_count--;
+        if (bus->active_count == 0 && bus->started && bus->output)
+        {
+            bus->started = FALSE;
+            if (AAudioStream_requestPause(bus->output) != AAUDIO_OK ||
+                !wait_for_state(bus->output, AAUDIO_STREAM_STATE_PAUSED))
+            {
+                atomic_store_explicit(&bus->disconnected, AAUDIO_ERROR_INVALID_STATE, memory_order_release);
+                recover_mixer_bus_locked(bus);
+            }
+        }
+        pthread_mutex_unlock(&bus->lock);
+        return finish(s, &p->result, stream_is_invalid(s) ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
+    }
     if (AAudioStream_requestPause(s->output) != AAUDIO_OK || !wait_for_state(s->output, AAUDIO_STREAM_STATE_PAUSED))
     {
         /* A fresh, stopped stream also guarantees that Reset can rewind the ring. */
@@ -648,10 +1043,10 @@ static NTSTATUS aaudio_reset(void *args)
     struct reset_params *p = args;
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     if (s->started) return finish(s, &p->result, AUDCLNT_E_NOT_STOPPED);
     if (s->reserved) return finish(s, &p->result, AUDCLNT_E_BUFFER_OPERATION_PENDING);
-    if (AAudioStream_getState(s->output) == AAUDIO_STREAM_STATE_PAUSED &&
+    if (!s->bus && AAudioStream_getState(s->output) == AAUDIO_STREAM_STATE_PAUSED &&
         (AAudioStream_requestFlush(s->output) != AAUDIO_OK || !wait_for_state(s->output, AAUDIO_STREAM_STATE_FLUSHED)))
         return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     atomic_store(&s->written, 0);
@@ -667,7 +1062,8 @@ static NTSTATUS aaudio_get_render_buffer(void *args)
     unsigned int offset;
     pthread_mutex_lock(&s->lock);
     *p->data = NULL;
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (s->bus) maybe_recover_mixer_bus(s->bus);
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     if (s->reserved) return finish(s, &p->result, AUDCLNT_E_OUT_OF_ORDER);
     if (!p->frames) return finish(s, &p->result, S_OK);
     written = atomic_load(&s->written);
@@ -688,7 +1084,7 @@ static NTSTATUS aaudio_release_render_buffer(void *args)
     UINT64 written;
     BYTE *dst;
     pthread_mutex_lock(&s->lock);
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     if (frames && !s->reserved) return finish(s, &p->result, AUDCLNT_E_OUT_OF_ORDER);
     if (frames > s->reserved) return finish(s, &p->result, AUDCLNT_E_INVALID_SIZE);
     written = atomic_load(&s->written);
@@ -716,7 +1112,7 @@ static NTSTATUS aaudio_get_buffer_size(void *args)
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
     *p->frames = s->capacity;
-    return finish(s, &p->result, s->invalid ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
+    return finish(s, &p->result, stream_is_invalid(s) ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
 }
 
 static NTSTATUS aaudio_get_current_padding(void *args)
@@ -724,17 +1120,26 @@ static NTSTATUS aaudio_get_current_padding(void *args)
     struct get_current_padding_params *p = args;
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
+    if (s->bus) maybe_recover_mixer_bus(s->bus);
     *p->padding = atomic_load(&s->written) - atomic_load(&s->played);
-    return finish(s, &p->result, s->invalid ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
+    return finish(s, &p->result, stream_is_invalid(s) ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
 }
 
 static NTSTATUS aaudio_get_latency(void *args)
 {
     struct get_latency_params *p = args;
     struct stream *s = get_stream(p->stream);
+    int32_t hw_buf;
     pthread_mutex_lock(&s->lock);
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
-    *p->latency = s->period + (REFERENCE_TIME)AAudioStream_getBufferSizeInFrames(s->output) * 10000000 / s->rate;
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (s->bus)
+    {
+        pthread_mutex_lock(&s->bus->lock);
+        hw_buf = s->bus->hw_buf_frames;
+        pthread_mutex_unlock(&s->bus->lock);
+    }
+    else hw_buf = AAudioStream_getBufferSizeInFrames(s->output);
+    *p->latency = s->period + (REFERENCE_TIME)hw_buf * 10000000 / s->rate;
     return finish(s, &p->result, S_OK);
 }
 
@@ -744,7 +1149,7 @@ static NTSTATUS aaudio_get_frequency(void *args)
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
     *p->freq = s->rate * s->align; /* Shared-mode IAudioClock uses bytes. */
-    return finish(s, &p->result, s->invalid ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
+    return finish(s, &p->result, stream_is_invalid(s) ? AUDCLNT_E_DEVICE_INVALIDATED : S_OK);
 }
 
 static NTSTATUS aaudio_get_position(void *args)
@@ -756,10 +1161,25 @@ static NTSTATUS aaudio_get_position(void *args)
     int64_t frame, ns, age = 0;
     HRESULT hr = S_OK;
     pthread_mutex_lock(&s->lock);
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (s->bus) maybe_recover_mixer_bus(s->bus);
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     if (p->device)
     {
-        if (AAudioStream_getTimestamp(s->output, CLOCK_MONOTONIC, &frame, &ns) == AAUDIO_OK)
+        if (s->bus)
+        {
+            struct mixer_bus *bus = s->bus;
+            pthread_mutex_lock(&bus->lock);
+            if (bus->output && AAudioStream_getTimestamp(bus->output, CLOCK_MONOTONIC, &frame, &ns) == AAUDIO_OK)
+            {
+                bus->device_position = bus->device_base + frame;
+                s->device_position = bus->device_position;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                age = ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec - ns) / 100;
+            }
+            else hr = S_FALSE;
+            pthread_mutex_unlock(&bus->lock);
+        }
+        else if (AAudioStream_getTimestamp(s->output, CLOCK_MONOTONIC, &frame, &ns) == AAUDIO_OK)
         {
             s->device_position = s->device_base + frame;
             clock_gettime(CLOCK_MONOTONIC, &now);
@@ -796,7 +1216,7 @@ static NTSTATUS aaudio_set_event_handle(void *args)
     struct set_event_handle_params *p = args;
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     if (!(s->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) return finish(s, &p->result, AUDCLNT_E_EVENTHANDLE_NOT_EXPECTED);
     if (s->event) return finish(s, &p->result, HRESULT_FROM_WIN32(ERROR_INVALID_NAME));
     s->event = p->event;
@@ -808,7 +1228,7 @@ static NTSTATUS aaudio_is_started(void *args)
     struct is_started_params *p = args;
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
-    if (s->invalid) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    if (stream_is_invalid(s)) return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     return finish(s, &p->result, s->started ? S_OK : S_FALSE);
 }
 
