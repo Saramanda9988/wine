@@ -1031,6 +1031,10 @@ enum
     UMESHU_NWP_SET_BUFFERS_ADDITIONAL_OPTIONS    = 50,
 };
 
+#define UMESHU_DEFAULT_VK_BUFFER_COUNT  4u
+#define UMESHU_MIN_SLOT_REUSE_NS        34000000LL /* ~2 display refreshes at 60 Hz */
+#define UMESHU_FENCE_WAIT_TIMEOUT_MS    1000
+
 struct umeshu_vk_slot
 {
     struct AHardwareBuffer *ahb;
@@ -1043,8 +1047,44 @@ struct umeshu_vk_slot
     uint64_t usage;
     uint32_t stride;
     uint32_t registered_gen;
+    int64_t last_present_ns;
     BOOL dequeued;
 };
+
+static int64_t vk_monotonic_now_ns( void )
+{
+    struct timespec ts;
+    clock_gettime( CLOCK_MONOTONIC, &ts );
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void vk_sleep_ns( int64_t duration_ns )
+{
+    struct timespec ts;
+    if (duration_ns <= 0) return;
+    ts.tv_sec = (time_t)(duration_ns / 1000000000LL);
+    ts.tv_nsec = (long)(duration_ns % 1000000000LL);
+    while (nanosleep( &ts, &ts ) == -1 && errno == EINTR) {}
+}
+
+/* Returns >0 when signaled cleanly, 0 on timeout, <0 on error/POLLERR. */
+static int vk_wait_sync_fd( int fd, int timeout_ms )
+{
+    struct pollfd pfd;
+    int rc;
+
+    if (fd < 0) return 1;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    do
+    {
+        rc = poll( &pfd, 1, timeout_ms );
+    } while (rc < 0 && errno == EINTR);
+    if (rc <= 0) return rc;
+    if (pfd.revents & (POLLERR | POLLNVAL)) return -1;
+    return 1;
+}
 
 static void vk_fallback_anb_ref( struct android_native_base_t *base )
 {
@@ -1139,7 +1179,7 @@ static int vk_window_query( const struct ANativeWindow *window, int what, int *v
         *value = (int)(win->format ? win->format : UMESHU_AHB_FORMAT_R8G8B8A8_UNORM);
         break;
     case NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS:
-        *value = 1;
+        *value = win->buffer_count >= 4 ? 2 : 1;
         break;
     case NATIVE_WINDOW_QUEUES_TO_WINDOW_COMPOSER:
         *value = 1;
@@ -1411,13 +1451,14 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
     uint32_t count, i, chosen = UMESHU_MAX_SWAPCHAIN_SLOTS;
     uint32_t w, h, fmt, stride = 0, ahb_fmt = 0, reg_gen = 0, current_gen = 0;
     uint64_t usage;
+    int64_t last_present_ns = 0;
     BOOL need_alloc;
 
     if (!out_buf || !out_fence) return -EINVAL;
 
     pthread_mutex_lock( &win->lock );
     count = win->buffer_count;
-    if (count < 1 || count > UMESHU_MAX_SWAPCHAIN_SLOTS) count = 3;
+    if (count < 1 || count > UMESHU_MAX_SWAPCHAIN_SLOTS) count = UMESHU_DEFAULT_VK_BUFFER_COUNT;
     for (i = 0; i < count; ++i)
     {
         uint32_t idx = (win->next_slot + i) % count;
@@ -1456,6 +1497,7 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
         win->slots[chosen].ahb = NULL;
         win->slots[chosen].anb = NULL;
         win->slots[chosen].registered_gen = 0;
+        win->slots[chosen].last_present_ns = 0;
     }
     else
     {
@@ -1464,10 +1506,18 @@ static int vk_window_dequeue_buffer( struct ANativeWindow *window, struct ANativ
         stride = win->slots[chosen].stride;
         ahb_fmt = win->slots[chosen].ahb_format;
         reg_gen = win->slots[chosen].registered_gen;
+        last_present_ns = win->slots[chosen].last_present_ns;
     }
     pthread_mutex_unlock( &win->lock );
 
     if (old_ahb) ahb_release( old_ahb );
+
+    if (!need_alloc && last_present_ns > 0)
+    {
+        int64_t elapsed = vk_monotonic_now_ns() - last_present_ns;
+        if (elapsed >= 0 && elapsed < UMESHU_MIN_SLOT_REUSE_NS)
+            vk_sleep_ns( UMESHU_MIN_SLOT_REUSE_NS - elapsed );
+    }
 
     if (need_alloc)
     {
@@ -1579,7 +1629,8 @@ static int vk_window_queue_buffer( struct ANativeWindow *window, struct ANativeW
     uint32_t chosen = UMESHU_MAX_SWAPCHAIN_SLOTS, i;
     uint32_t sw = 0, sh = 0, sstride = 0, sfmt = 0, reg_gen = 0, current_gen = 0;
     uint32_t last_geom_w = 0, last_geom_h = 0, last_geom_gen = 0, sent_geom_gen = 0;
-    BOOL can_present = FALSE;
+    BOOL can_present = FALSE, fence_ok = TRUE;
+    int64_t presented_ns = 0;
 
     pthread_mutex_lock( &win->lock );
     for (i = 0; i < UMESHU_MAX_SWAPCHAIN_SLOTS; ++i)
@@ -1607,8 +1658,33 @@ static int vk_window_queue_buffer( struct ANativeWindow *window, struct ANativeW
         return -EINVAL;
     }
 
+    /* Wait for GPU rendering & cache flushes to complete before handing the AHB to
+     * SurfaceFlinger (matching umeshu_vk_loader.cpp). This provides GPU backpressure
+     * for Mesa EGL/Zink (which passes __DRI2_NOTHROTTLE_SWAPBUFFER) and avoids piling
+     * unsignaled KGSL fences onto SurfaceFlinger. */
+    if (fence_fd >= 0)
+    {
+        int wait_rc = vk_wait_sync_fd( fence_fd, UMESHU_FENCE_WAIT_TIMEOUT_MS );
+        close( fence_fd );
+        fence_fd = -1;
+        if (wait_rc <= 0)
+        {
+            static int64_t last_warn_ns;
+            int64_t now = vk_monotonic_now_ns();
+            int64_t prev = __atomic_load_n( &last_warn_ns, __ATOMIC_RELAXED );
+            if (!prev || now - prev >= 1000000000LL)
+            {
+                WARN( "vk_window_queue_buffer slot %u fence wait %s (rc=%d), dropping frame\n",
+                      chosen, wait_rc == 0 ? "timed out" : "failed", wait_rc );
+                __atomic_store_n( &last_warn_ns, now, __ATOMIC_RELAXED );
+            }
+            fence_ok = FALSE;
+        }
+    }
+
     pthread_mutex_lock( &mutex );
-    can_present = (control_fd >= 0 && foreground && attached && !shutdown_requested && delivery.surface_generation != 0);
+    can_present = fence_ok && (control_fd >= 0 && foreground && attached && !shutdown_requested &&
+                               delivery.surface_generation != 0);
     current_gen = can_present ? delivery.surface_generation : 0;
     pthread_mutex_unlock( &mutex );
 
@@ -1656,10 +1732,10 @@ static int vk_window_queue_buffer( struct ANativeWindow *window, struct ANativeW
                     .dirty_count = 1,
                 };
                 frame.dirty_rects[0] = (struct umeshu_dirty_rect){0, 0, sw, sh};
-                if (send_packet( control_fd, UMESHU_MSG_FRAME_PRESENT, &frame, sizeof(frame),
-                                 fence_fd >= 0 ? fence_fd : -1 ))
+                if (send_packet( control_fd, UMESHU_MSG_FRAME_PRESENT, &frame, sizeof(frame), -1 ))
                 {
                     ++frame_number;
+                    presented_ns = vk_monotonic_now_ns();
                 }
             }
         }
@@ -1674,11 +1750,14 @@ static int vk_window_queue_buffer( struct ANativeWindow *window, struct ANativeW
         win->last_geom_gen = sent_geom_gen;
     }
     if (win->slots[chosen].ahb == ahb)
+    {
+        if (presented_ns > 0)
+            win->slots[chosen].last_present_ns = presented_ns;
         win->slots[chosen].dequeued = FALSE;
+    }
     win->next_frame_id++;
     pthread_mutex_unlock( &win->lock );
 
-    if (fence_fd >= 0) close( fence_fd );
     return 0;
 }
 
@@ -1766,7 +1845,7 @@ struct ANativeWindow *umeshu_bridge_create_vulkan_window( HWND hwnd )
     win->ref = 1;
     win->hwnd = hwnd;
     win->format = UMESHU_AHB_FORMAT_R8G8B8A8_UNORM;
-    win->buffer_count = 3;
+    win->buffer_count = UMESHU_DEFAULT_VK_BUFFER_COUNT;
     win->next_frame_id = 1;
     vk_window_get_hwnd_size( hwnd, &win->default_width, &win->default_height );
 
