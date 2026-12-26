@@ -130,9 +130,9 @@ static	DWORD	ADPCM_GetFormatIndex(const WAVEFORMATEX* wfx)
     case WAVE_FORMAT_PCM:
 	if(3 > wfx->nChannels &&
 	   wfx->nChannels > 0 &&
-	   wfx->nAvgBytesPerSec == 2 * wfx->nSamplesPerSec * wfx->nChannels &&
-	   wfx->nBlockAlign == 2 * wfx->nChannels &&
-	   wfx->wBitsPerSample == 16)
+	   (wfx->wBitsPerSample == 8 || wfx->wBitsPerSample == 16) &&
+	   wfx->nBlockAlign == (wfx->wBitsPerSample / 8) * wfx->nChannels &&
+	   wfx->nAvgBytesPerSec == (UINT64)wfx->nSamplesPerSec * wfx->nBlockAlign)
 	   return hi;
 	break;
     case WAVE_FORMAT_ADPCM:
@@ -299,66 +299,55 @@ static	void cvtSSms16K(const ACMDRVSTREAMINSTANCE *adsi,
     }
 }
 
-static	void cvtMMms16K(const ACMDRVSTREAMINSTANCE *adsi,
-                        const unsigned char* src, LPDWORD nsrc,
-                        unsigned char* dst, LPDWORD ndst)
+static unsigned char *write_mono_sample(unsigned char *dst, const WAVEFORMATEX *format, short sample)
 {
-    int                 idelta;
-    int                 sample1, sample2;
-    ADPCMCOEFSET        coeff;
-    int                 nsamp;
-    int		        nsamp_blk = ((ADPCMWAVEFORMAT*)adsi->pwfxSrc)->wSamplesPerBlock;
-    DWORD	        nblock = min(*nsrc / adsi->pwfxSrc->nBlockAlign,
-                                     *ndst / (nsamp_blk * adsi->pwfxDst->nBlockAlign));
-
-    *nsrc = nblock * adsi->pwfxSrc->nBlockAlign;
-    *ndst = nblock * nsamp_blk * adsi->pwfxDst->nBlockAlign;
-
-    nsamp_blk -= 2; /* see below for samples from block head */
-    for (; nblock > 0; nblock--)
+    if (format->wBitsPerSample == 8)
     {
-        const unsigned char*    in_src = src;
+        dst[0] = C168(sample);
+        if (format->nChannels == 2) dst[1] = dst[0];
+    }
+    else
+    {
+        W16(dst, sample);
+        if (format->nChannels == 2) W16(dst + 2, sample);
+    }
+    return dst + format->nBlockAlign;
+}
 
-        /* Catch a problem from Lord of the Rings War of the Ring where it
-         * passes invalid data. */
-        if (*src > 6)
+static void decode_mono(const ACMDRVSTREAMINSTANCE *adsi, const unsigned char *src, DWORD *nsrc,
+                        unsigned char *dst, DWORD *ndst)
+{
+    const ADPCMWAVEFORMAT *format = (const ADPCMWAVEFORMAT *)adsi->pwfxSrc;
+    DWORD frames = format->wSamplesPerBlock, block_size = format->wfx.nBlockAlign;
+    DWORD output_size = frames * adsi->pwfxDst->nBlockAlign;
+    DWORD blocks = min(*nsrc / block_size, *ndst / output_size);
+    DWORD i;
+
+    *nsrc = blocks * block_size;
+    *ndst = 0;
+    for (; blocks; --blocks, src += block_size)
+    {
+        int delta, sample1, sample2;
+        const ADPCMCOEFSET *coeff;
+
+        if (*src >= ARRAY_SIZE(MSADPCM_CoeffSet))
         {
-                *ndst -= nblock * nsamp_blk * adsi->pwfxDst->nBlockAlign;
-                WARN("Invalid ADPCM data, stopping conversion\n");
-                break;
+            WARN("Invalid ADPCM predictor %u\n", *src);
+            break;
         }
-        coeff = MSADPCM_CoeffSet[*src++];
-
-        idelta =  R16(src);     src += 2;
-        sample1 = R16(src);     src += 2;
-        sample2 = R16(src);     src += 2;
-
-        /* store samples from block head */
-        if(adsi->pwfxDst->wBitsPerSample == 8){
-            *dst = C168(sample2);    ++dst;
-            *dst = C168(sample1);    ++dst;
-
-            for (nsamp = nsamp_blk; nsamp > 0; nsamp -= 2)
-            {
-                process_nibble(*src >> 4, &idelta, &sample1, &sample2, &coeff);
-                *dst = C168(sample1); ++dst;
-                process_nibble(*src++ & 0x0F, &idelta, &sample1, &sample2, &coeff);
-                *dst = C168(sample1); ++dst;
-            }
-        }else if(adsi->pwfxDst->wBitsPerSample == 16){
-            W16(dst, sample2);      dst += 2;
-            W16(dst, sample1);      dst += 2;
-
-            for (nsamp = nsamp_blk; nsamp > 0; nsamp -= 2)
-            {
-                process_nibble(*src >> 4, &idelta, &sample1, &sample2, &coeff);
-                W16(dst, sample1); dst += 2;
-                process_nibble(*src++ & 0x0F, &idelta, &sample1, &sample2, &coeff);
-                W16(dst, sample1); dst += 2;
-            }
+        coeff = &MSADPCM_CoeffSet[*src];
+        delta = R16(src + 1);
+        sample1 = R16(src + 3);
+        sample2 = R16(src + 5);
+        dst = write_mono_sample(dst, adsi->pwfxDst, sample2);
+        dst = write_mono_sample(dst, adsi->pwfxDst, sample1);
+        for (i = 0; i < frames - 2; ++i)
+        {
+            unsigned char byte = src[7 + i / 2];
+            process_nibble((i & 1) ? byte & 15 : byte >> 4, &delta, &sample1, &sample2, coeff);
+            dst = write_mono_sample(dst, adsi->pwfxDst, sample1);
         }
-
-        src = in_src + adsi->pwfxSrc->nBlockAlign;
+        *ndst += output_size;
     }
 }
 
@@ -599,31 +588,17 @@ static	LRESULT	ADPCM_StreamOpen(PACMDRVSTREAMINSTANCE adsi)
     else if (adsi->pwfxSrc->wFormatTag == WAVE_FORMAT_ADPCM &&
              adsi->pwfxDst->wFormatTag == WAVE_FORMAT_PCM)
     {
-	/* resampling or mono <=> stereo not available */
-	if (adsi->pwfxSrc->nSamplesPerSec != adsi->pwfxDst->nSamplesPerSec ||
-	    adsi->pwfxSrc->nChannels != adsi->pwfxDst->nChannels)
-	    goto theEnd;
+        const ADPCMWAVEFORMAT *format = (const ADPCMWAVEFORMAT *)adsi->pwfxSrc;
+        unsigned int channels = format->wfx.nChannels, bits = adsi->pwfxDst->wBitsPerSample;
 
-#if 0
-        {
-            unsigned int nspb = ((IMAADPCMWAVEFORMAT*)adsi->pwfxSrc)->wSamplesPerBlock;
-            FIXME("spb=%u\n", nspb);
+        if (format->wfx.nSamplesPerSec != adsi->pwfxDst->nSamplesPerSec ||
+            (channels == 2 && adsi->pwfxDst->nChannels != 2) ||
+            adsi->pwfxDst->nBlockAlign != adsi->pwfxDst->nChannels * bits / 8 ||
+            format->wfx.cbSize < sizeof(format->wSamplesPerBlock) || format->wSamplesPerBlock < 2 ||
+            7 * channels + ((format->wSamplesPerBlock - 2) * channels + 1) / 2 > format->wfx.nBlockAlign)
+            goto theEnd;
 
-            /* we check that in a block, after the header, samples are present on
-             * 4-sample packet pattern
-             * we also check that the block alignment is bigger than the expected size
-             */
-            if (((nspb - 1) & 3) != 0) goto theEnd;
-            if ((((nspb - 1) / 2) + 4) * adsi->pwfxSrc->nChannels < adsi->pwfxSrc->nBlockAlign)
-                goto theEnd;
-        }
-#endif
-
-	/* adpcm decoding... */
-	if (adsi->pwfxDst->nChannels == 2)
-	    aad->convert = cvtSSms16K;
-	else if (adsi->pwfxDst->nChannels == 1)
-	    aad->convert = cvtMMms16K;
+        aad->convert = channels == 2 ? cvtSSms16K : decode_mono;
     }
     else if (adsi->pwfxSrc->wFormatTag == WAVE_FORMAT_PCM &&
              adsi->pwfxDst->wFormatTag == WAVE_FORMAT_ADPCM)
@@ -700,10 +675,11 @@ static	LRESULT ADPCM_StreamSize(const ACMDRVSTREAMINSTANCE *adsi, PACMDRVSTREAMS
         else if (adsi->pwfxSrc->wFormatTag == WAVE_FORMAT_ADPCM &&
                  adsi->pwfxDst->wFormatTag == WAVE_FORMAT_PCM)
         {
-	    wSamplesPerBlock = adsi->pwfxSrc->nBlockAlign * 2 / adsi->pwfxSrc->nChannels - 12;
+	    wSamplesPerBlock = ((const ADPCMWAVEFORMAT *)adsi->pwfxSrc)->wSamplesPerBlock;
 	    nblocks = adss->cbDstLength / (adsi->pwfxDst->nBlockAlign * wSamplesPerBlock);
 	    if (nblocks == 0)
 		return ACMERR_NOTPOSSIBLE;
+            if (nblocks > MAXDWORD / adsi->pwfxSrc->nBlockAlign) return ACMERR_NOTPOSSIBLE;
 	    adss->cbSrcLength = nblocks * adsi->pwfxSrc->nBlockAlign;
 	}
         else
@@ -728,13 +704,15 @@ static	LRESULT ADPCM_StreamSize(const ACMDRVSTREAMINSTANCE *adsi, PACMDRVSTREAMS
         else if (adsi->pwfxSrc->wFormatTag == WAVE_FORMAT_ADPCM &&
                  adsi->pwfxDst->wFormatTag == WAVE_FORMAT_PCM)
         {
-	    wSamplesPerBlock = adsi->pwfxSrc->nBlockAlign * 2 / adsi->pwfxSrc->nChannels - 12;
+	    wSamplesPerBlock = ((const ADPCMWAVEFORMAT *)adsi->pwfxSrc)->wSamplesPerBlock;
 	    nblocks = adss->cbSrcLength / adsi->pwfxSrc->nBlockAlign;
 	    if (nblocks == 0)
 		return ACMERR_NOTPOSSIBLE;
 	    if (adss->cbSrcLength % adsi->pwfxSrc->nBlockAlign)
 		/* Round block count up. */
 		nblocks++;
+            if (nblocks > MAXDWORD / (adsi->pwfxDst->nBlockAlign * wSamplesPerBlock))
+                return ACMERR_NOTPOSSIBLE;
 	    adss->cbDstLength = nblocks * adsi->pwfxDst->nBlockAlign * wSamplesPerBlock;
 	}
         else

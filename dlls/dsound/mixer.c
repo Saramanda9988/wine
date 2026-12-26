@@ -757,24 +757,17 @@ static void DSOUND_MixToPrimary(const DirectSoundDevice *device, float *mix_buff
 	for (i = 0; i < device->nrofbuffers; i++) {
 		dsb = device->buffers[i];
 
+		AcquireSRWLockExclusive(&dsb->lock);
 		TRACE("MixToPrimary for %p, state=%ld\n", dsb, dsb->state);
 
-		if (dsb->buflen && dsb->state) {
-			TRACE("Checking %p, frames=%ld\n", dsb, frames);
-			AcquireSRWLockShared(&dsb->lock);
-			if (dsb->state != STATE_STOPPED) {
+		if (dsb->buflen && dsb->state != STATE_STOPPED) {
+			if (dsb->state == STATE_STARTING)
+				dsb->state = STATE_PLAYING;
 
-				/* if the buffer was starting, it must be playing now */
-				if (dsb->state == STATE_STARTING)
-					dsb->state = STATE_PLAYING;
-
-				/* mix next buffer into the main buffer */
-				DSOUND_MixOne(dsb, mix_buffer, frames);
-
-				*all_stopped = FALSE;
-			}
-			ReleaseSRWLockShared(&dsb->lock);
+			DSOUND_MixOne(dsb, mix_buffer, frames);
+			*all_stopped = FALSE;
 		}
+		ReleaseSRWLockExclusive(&dsb->lock);
 	}
 }
 

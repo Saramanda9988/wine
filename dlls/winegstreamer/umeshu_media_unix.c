@@ -946,6 +946,34 @@ static NTSTATUS convert_frame(const AVFrame *frame, const struct wg_format *form
 enum umeshu_backend { UMESHU_BACKEND_MEDIACODEC, UMESHU_BACKEND_FFMPEG };
 
 #ifdef HAVE_FFMPEG
+struct packet_delay
+{
+    int64_t pts;
+    bool valid;
+};
+
+/* WMA Lossless emits the previous packet's frames with the submitting
+ * packet's timestamps. Advance the delay only after input is accepted. */
+static int send_decoder_packet(AVCodecContext *codec, AVPacket *packet, struct packet_delay *delay)
+{
+    int64_t pts, dts;
+    int ret;
+
+    if (!packet || codec->codec_id != AV_CODEC_ID_WMALOSSLESS) return avcodec_send_packet(codec, packet);
+    pts = packet->pts;
+    dts = packet->dts;
+    packet->pts = packet->dts = delay->valid ? delay->pts : pts;
+    ret = avcodec_send_packet(codec, packet);
+    packet->pts = pts;
+    packet->dts = dts;
+    if (ret >= 0)
+    {
+        delay->pts = pts;
+        delay->valid = true;
+    }
+    return ret;
+}
+
 struct replay_packet
 {
     AVPacket *packet;
@@ -959,6 +987,7 @@ struct umeshu_wg_transform
     bool float_audio;
 #ifdef HAVE_FFMPEG
     AVCodecContext *codec;
+    struct packet_delay delay;
     AVFrame *frame;
     bool pending, blocked, drain_sent;
     struct wg_media_type saved_input;
@@ -1259,7 +1288,7 @@ static NTSTATUS ff_push(struct umeshu_wg_transform *t, struct wg_transform_push_
         return STATUS_SUCCESS;
     }
     if (!(packet = copy_sample(sample))) return STATUS_NO_MEMORY;
-    ret = avcodec_send_packet(t->codec, packet);
+    ret = send_decoder_packet(t->codec, packet, &t->delay);
     av_packet_free(&packet);
     t->blocked = ret == AVERROR(EAGAIN);
     params->result = t->blocked ? MF_E_NOTACCEPTING : S_OK;
@@ -1321,6 +1350,7 @@ static NTSTATUS ff_read(struct umeshu_wg_transform *t, struct wg_transform_read_
             if (ret == AVERROR_EOF)
             {
                 avcodec_flush_buffers(t->codec);
+                t->delay.valid = false;
                 t->draining = t->drain_sent = false;
             }
             sample->size = 0;
@@ -1984,6 +2014,7 @@ static NTSTATUS wg_transform_flush(void *args)
     if (t->backend == UMESHU_BACKEND_FFMPEG)
     {
         avcodec_flush_buffers(t->codec);
+        t->delay.valid = false;
         av_frame_unref(t->frame);
         return STATUS_SUCCESS;
     }
@@ -2040,6 +2071,7 @@ struct media_stream
     unsigned int number;
     struct wg_format codec_format, current_format;
     AVCodecContext *decoder;
+    struct packet_delay delay;
     AVBSFContext *bsf;
     AVFrame *frame;
     struct queued_packet *head, **tail;
@@ -2342,6 +2374,7 @@ static void clear_packets(struct media_stream *s)
     s->queued = s->queued_bytes = 0;
     av_packet_free(&s->active);
     if (s->frame) av_frame_unref(s->frame);
+    s->delay.valid = false;
     s->draining = s->eos = false;
     s->discontinuity = true;
 }
@@ -2689,7 +2722,7 @@ static int fill_buffer(struct media_stream *s)
         ret = next_packet(s, packet);
         if (ret == AVERROR_EOF) s->draining = true;
         else if (ret < 0) break;
-        if (s->decoder) ret = avcodec_send_packet(s->decoder, s->draining ? NULL : packet);
+        if (s->decoder) ret = send_decoder_packet(s->decoder, s->draining ? NULL : packet, &s->delay);
         else if (s->bsf) ret = av_bsf_send_packet(s->bsf, s->draining ? NULL : packet);
         else break;
         av_packet_unref(packet);

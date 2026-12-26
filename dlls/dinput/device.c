@@ -378,7 +378,8 @@ static HRESULT save_mapping_settings(IDirectInputDevice8W *iface, LPDIACTIONFORM
     {
         WCHAR label[9];
 
-        if (IsEqualGUID(&didev.guidInstance, &lpdiaf->rgoAction[i].guidInstance) &&
+        if (!(lpdiaf->rgoAction[i].dwFlags & DIA_APPNOMAP) &&
+            IsEqualGUID(&didev.guidInstance, &lpdiaf->rgoAction[i].guidInstance) &&
             lpdiaf->rgoAction[i].dwHow != DIAH_UNMAPPED)
         {
             swprintf( label, 9, L"%x", lpdiaf->rgoAction[i].dwSemantic );
@@ -391,6 +392,12 @@ static HRESULT save_mapping_settings(IDirectInputDevice8W *iface, LPDIACTIONFORM
     CoTaskMemFree(guid_str);
 
     return DI_OK;
+}
+
+static BOOL action_matches_device( const DIACTIONW *action, const GUID *guid )
+{
+    return !(action->dwFlags & DIA_APPNOMAP) &&
+           (IsEqualGUID( &action->guidInstance, &GUID_NULL ) || IsEqualGUID( &action->guidInstance, guid ));
 }
 
 static BOOL load_mapping_settings( struct dinput_device *This, LPDIACTIONFORMATW lpdiaf, const WCHAR *username )
@@ -419,7 +426,8 @@ static BOOL load_mapping_settings( struct dinput_device *This, LPDIACTIONFORMATW
         DWORD id, size = sizeof(DWORD);
         WCHAR label[9];
 
-        swprintf( label, 9, L"%x", lpdiaf->rgoAction[i].dwSemantic );
+        if (!action_matches_device( action, &This->guid )) continue;
+        swprintf( label, 9, L"%x", action->dwSemantic );
 
         if (!action->dwHow && !RegQueryValueExW( hkey, label, 0, NULL, (BYTE *)&id, &size ))
         {
@@ -1864,16 +1872,14 @@ static HRESULT WINAPI dinput_device_BuildActionMap( IDirectInputDevice8W *iface,
     action_end = format->rgoAction + format->dwNumActions;
     for (action = format->rgoAction; action < action_end; action++)
     {
+        if (!action_matches_device( action, &impl->guid )) continue;
         if (!action->dwSemantic) return DIERR_INVALIDPARAM;
-        if (flags == DIDBAM_PRESERVE && !IsEqualCLSID( &action->guidInstance, &GUID_NULL ) &&
-            !IsEqualCLSID( &action->guidInstance, &impl->guid )) continue;
         if (action->dwFlags & DIA_APPMAPPED)
         {
             action->dwHow = DIAH_APPREQUESTED;
             continue;
         }
-        if ((action->dwSemantic & 0xf0000000) == 0x80000000) action->dwFlags &= ~DIA_APPNOMAP;
-        if (!(action->dwFlags & DIA_APPNOMAP)) action->guidInstance = GUID_NULL;
+        action->guidInstance = GUID_NULL;
         action->dwHow = 0;
     }
 
@@ -1892,7 +1898,7 @@ static HRESULT WINAPI dinput_device_BuildActionMap( IDirectInputDevice8W *iface,
     action_end = format->rgoAction + format->dwNumActions;
     for (action = format->rgoAction; action < action_end; action++)
     {
-        if (!action->dwHow || !action->dwObjID) continue;
+        if (!action->dwHow || !action->dwObjID || (action->dwFlags & DIA_APPNOMAP)) continue;
         if (!IsEqualGUID(&action->guidInstance, &impl->guid)) continue;
 
         object_end = impl->device_format.rgodf + impl->device_format.dwNumObjs;
@@ -1908,7 +1914,7 @@ static HRESULT WINAPI dinput_device_BuildActionMap( IDirectInputDevice8W *iface,
     action_end = format->rgoAction + format->dwNumActions;
     for (action = format->rgoAction; action < action_end; action++)
     {
-        if (action->dwHow || (action->dwFlags & DIA_APPNOMAP)) continue; /* already mapped */
+        if (action->dwHow || !action_matches_device( action, &impl->guid )) continue; /* already mapped */
         if (action->dwSemantic & 0x4000) continue; /* priority 1 */
 
         object_end = impl->device_format.rgodf + impl->device_format.dwNumObjs;
@@ -1928,7 +1934,7 @@ static HRESULT WINAPI dinput_device_BuildActionMap( IDirectInputDevice8W *iface,
     /* map any unmapped priority 2 objects */
     for (action = format->rgoAction; action < action_end; action++)
     {
-        if (action->dwHow || (action->dwFlags & DIA_APPNOMAP)) continue; /* already mapped */
+        if (action->dwHow || !action_matches_device( action, &impl->guid )) continue; /* already mapped */
         if (!(action->dwSemantic & 0x4000)) continue; /* priority 2 */
 
         object_end = impl->device_format.rgodf + impl->device_format.dwNumObjs;
@@ -1967,6 +1973,7 @@ static BOOL init_object_app_data( struct dinput_device *device, UINT index, stru
 
     while (action-- > format->rgoAction)
     {
+        if ((action->dwFlags & DIA_APPNOMAP) || !IsEqualGUID( &action->guidInstance, &device->guid )) continue;
         if (action->dwObjID != instance->dwType) continue;
         properties->app_data = action->uAppData;
         break;

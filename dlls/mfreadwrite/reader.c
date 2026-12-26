@@ -33,6 +33,7 @@
 #include "d3d9.h"
 #include "initguid.h"
 #include "dxva2api.h"
+#include "evr.h"
 
 #include "wine/debug.h"
 #include "wine/list.h"
@@ -82,6 +83,7 @@ struct transform_entry
     GUID category;
     BOOL hidden;
     BOOL attributes_initialized;
+    BOOL d3d_aware;
 };
 
 struct media_stream
@@ -1218,6 +1220,43 @@ static struct stream_response * media_stream_detach_response(struct source_reade
     return response;
 }
 
+static BOOL sample_has_d3d_buffer(const struct source_reader *reader, IMFSample *sample)
+{
+    IMFMediaBuffer *buffer;
+    BOOL is_d3d = FALSE;
+
+    if (FAILED(IMFSample_GetBufferByIndex(sample, 0, &buffer)))
+        return FALSE;
+
+    if (reader->flags & SOURCE_READER_DXGI_DEVICE_MANAGER)
+    {
+        IMFDXGIBuffer *dxgi_buffer;
+        if (SUCCEEDED(IMFMediaBuffer_QueryInterface(buffer, &IID_IMFDXGIBuffer, (void **)&dxgi_buffer)))
+        {
+            IMFDXGIBuffer_Release(dxgi_buffer);
+            is_d3d = TRUE;
+        }
+    }
+    else if (reader->flags & SOURCE_READER_D3D9_DEVICE_MANAGER)
+    {
+        IMFGetService *service;
+        IUnknown *surface;
+        if (SUCCEEDED(IMFMediaBuffer_QueryInterface(buffer, &IID_IMFGetService, (void **)&service)))
+        {
+            if (SUCCEEDED(IMFGetService_GetService(service, &MR_BUFFER_SERVICE, &IID_IUnknown,
+                    (void **)&surface)))
+            {
+                IUnknown_Release(surface);
+                is_d3d = TRUE;
+            }
+            IMFGetService_Release(service);
+        }
+    }
+
+    IMFMediaBuffer_Release(buffer);
+    return is_d3d;
+}
+
 static struct stream_response *media_stream_pop_response(struct source_reader *reader, struct media_stream *stream)
 {
     struct stream_response *response;
@@ -1231,7 +1270,7 @@ static struct stream_response *media_stream_pop_response(struct source_reader *r
 
         if (!stream) stream = &reader->streams[response->stream_index];
 
-        if (response->sample && stream->allocator)
+        if (response->sample && stream->allocator && !sample_has_d3d_buffer(reader, response->sample))
         {
             /* Return allocation error to the caller, while keeping original response sample in for later. */
             if (SUCCEEDED(hr = IMFVideoSampleAllocatorEx_AllocateSample(stream->allocator, &sample)))
@@ -1971,6 +2010,25 @@ static HRESULT source_reader_create_sample_allocator_attributes(const struct sou
     return hr;
 }
 
+static BOOL stream_transform_provides_d3d_samples(struct media_stream *stream)
+{
+    struct list *tail = list_tail(&stream->transforms);
+    struct transform_entry *entry;
+    MFT_OUTPUT_STREAM_INFO info;
+
+    if (!tail)
+        return FALSE;
+
+    entry = LIST_ENTRY(tail, struct transform_entry, entry);
+    if (!entry->d3d_aware)
+        return FALSE;
+
+    if (FAILED(IMFTransform_GetOutputStreamInfo(entry->transform, 0, &info)))
+        return FALSE;
+
+    return !!(info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES);
+}
+
 static HRESULT source_reader_setup_sample_allocator(struct source_reader *reader, unsigned int index)
 {
     struct media_stream *stream = &reader->streams[index];
@@ -1984,6 +2042,17 @@ static HRESULT source_reader_setup_sample_allocator(struct source_reader *reader
 
     if (!(reader->flags & SOURCE_READER_HAS_DEVICE_MANAGER))
         return S_OK;
+
+    if (stream_transform_provides_d3d_samples(stream))
+    {
+        if (stream->allocator)
+        {
+            IMFVideoSampleAllocatorEx_UninitializeSampleAllocator(stream->allocator);
+            IMFVideoSampleAllocatorEx_Release(stream->allocator);
+            stream->allocator = NULL;
+        }
+        return S_OK;
+    }
 
     if (!stream->allocator)
     {
@@ -2145,6 +2214,7 @@ static HRESULT source_reader_create_transform(struct source_reader *reader, BOOL
             if (FAILED(hr = IMFActivate_ActivateObject(activates[i], &IID_IMFTransform, (void **)&transform)))
                 continue;
 
+            entry->d3d_aware = FALSE;
             if (!reader->device_manager || FAILED(IMFTransform_GetAttributes(transform, &attributes)))
                 entry->attributes_initialized = TRUE;
             else
@@ -2154,15 +2224,17 @@ static HRESULT source_reader_create_transform(struct source_reader *reader, BOOL
                 if (reader->flags & SOURCE_READER_DXGI_DEVICE_MANAGER)
                 {
                     if (SUCCEEDED(IMFAttributes_GetUINT32(attributes, &MF_SA_D3D11_AWARE, &d3d_aware)) && d3d_aware)
-                        IMFTransform_ProcessMessage(transform, MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)reader->device_manager);
+                        entry->d3d_aware = SUCCEEDED(IMFTransform_ProcessMessage(transform,
+                                MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)reader->device_manager));
                 }
                 else if (reader->flags & SOURCE_READER_D3D9_DEVICE_MANAGER)
                 {
                     if (SUCCEEDED(IMFAttributes_GetUINT32(attributes, &MF_SA_D3D_AWARE, &d3d_aware)) && d3d_aware)
-                        IMFTransform_ProcessMessage(transform, MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)reader->device_manager);
+                        entry->d3d_aware = SUCCEEDED(IMFTransform_ProcessMessage(transform,
+                                MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)reader->device_manager));
                 }
 
-                entry->attributes_initialized = !d3d_aware;
+                entry->attributes_initialized = !entry->d3d_aware;
                 IMFAttributes_Release(attributes);
             }
 

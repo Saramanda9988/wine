@@ -471,6 +471,10 @@ static aaudio_result_t open_mixer_output(struct mixer_bus *bus)
     if (ret != AAUDIO_OK) return ret;
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+#if __ANDROID_API__ >= 28
+    AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
+    AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MUSIC);
+#endif
     AAudioStreamBuilder_setSampleRate(builder, bus->rate);
     AAudioStreamBuilder_setChannelCount(builder, 2);
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
@@ -683,6 +687,10 @@ static aaudio_result_t open_output(struct stream *s)
     if (ret != AAUDIO_OK) return ret;
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+#if __ANDROID_API__ >= 28
+    AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
+    AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MUSIC);
+#endif
     AAudioStreamBuilder_setSampleRate(builder, s->rate);
     if (s->channel_mask) AAudioStreamBuilder_setChannelMask(builder, s->channel_mask);
     else AAudioStreamBuilder_setChannelCount(builder, s->channels);
