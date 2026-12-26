@@ -415,6 +415,9 @@ static HRESULT init_video_media_types(struct wg_format *format, IMFMediaType *ty
         struct wg_format new_format = *format;
         IMFMediaType *new_type;
 
+        if (video_formats[i] == format->u.video.format)
+            continue;
+
         new_format.u.video.format = video_formats[i];
 
         if (!(new_type = mf_media_type_from_wg_format(&new_format)))

@@ -2315,7 +2315,10 @@ static bool init_stream_formats(struct media_stream *s)
         raw->u.video.height = par->height;
         raw->u.video.fps_n = fps.num;
         raw->u.video.fps_d = fps.den ? fps.den : 1;
-        raw->u.video.format = WG_VIDEO_FORMAT_BGRA;
+        /* Prefer NV12 over BGRA to match upstream GStreamer decodebin: media_source
+         * exposes YUV types so mfreadwrite inserts the D3D11-aware video_processor
+         * when callers request ARGB32 with a DXGI device manager (e.g. Unity). */
+        raw->u.video.format = WG_VIDEO_FORMAT_NV12;
         *codec = *raw;
         codec->u.video.format = WG_VIDEO_FORMAT_UNKNOWN;
         switch (id)
