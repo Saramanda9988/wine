@@ -47,7 +47,7 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(aaudio);
 
-static const REFERENCE_TIME default_period = 150000, minimum_period = 100000;
+static const REFERENCE_TIME default_period = 100000, minimum_period = 50000;
 static ULONG_PTR zero_bits;
 
 static REFERENCE_TIME configured_default_period(void)
@@ -57,7 +57,7 @@ static REFERENCE_TIME configured_default_period(void)
     {
         char *end = NULL;
         long ms = strtol(env, &end, 10);
-        if (end != env && ms >= 10 && ms <= 40) return (REFERENCE_TIME)ms * 10000;
+        if (end != env && ms >= 5 && ms <= 40) return (REFERENCE_TIME)ms * 10000;
     }
     return default_period;
 }
@@ -463,6 +463,23 @@ static void mixer_bus_quiesce(struct mixer_bus *bus)
     }
 }
 
+static void configure_hw_buffer(AAudioStream *stream, unsigned int rate, aaudio_performance_mode_t mode)
+{
+    int32_t burst, cap, cur, desired;
+    UINT64 target;
+
+    if (mode == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) return;
+    burst = AAudioStream_getFramesPerBurst(stream);
+    cap = AAudioStream_getBufferCapacityInFrames(stream);
+    cur = AAudioStream_getBufferSizeInFrames(stream);
+    if (burst <= 0 || cap <= 0) return;
+    target = max((UINT64)burst * 4, (UINT64)rate * 40 / 1000);
+    if (target > (UINT64)cap) target = (UINT64)cap;
+    desired = (int32_t)target;
+    if (desired > cur)
+        AAudioStream_setBufferSizeInFrames(stream, desired);
+}
+
 static aaudio_result_t open_mixer_output(struct mixer_bus *bus)
 {
     AAudioStreamBuilder *builder;
@@ -484,12 +501,14 @@ static aaudio_result_t open_mixer_output(struct mixer_bus *bus)
     if ((ret = AAudioStreamBuilder_openStream(builder, &bus->output)) != AAUDIO_OK &&
         mode != AAUDIO_PERFORMANCE_MODE_NONE)
     {
-        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
+        mode = AAUDIO_PERFORMANCE_MODE_NONE;
+        AAudioStreamBuilder_setPerformanceMode(builder, mode);
         ret = AAudioStreamBuilder_openStream(builder, &bus->output);
     }
     AAudioStreamBuilder_delete(builder);
     if (ret == AAUDIO_OK)
     {
+        configure_hw_buffer(bus->output, bus->rate, mode);
         bus->burst_frames = AAudioStream_getFramesPerBurst(bus->output);
         bus->hw_buf_frames = AAudioStream_getBufferSizeInFrames(bus->output);
     }
@@ -701,10 +720,13 @@ static aaudio_result_t open_output(struct stream *s)
     if ((ret = AAudioStreamBuilder_openStream(builder, &s->output)) != AAUDIO_OK &&
         mode != AAUDIO_PERFORMANCE_MODE_NONE)
     {
-        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
+        mode = AAUDIO_PERFORMANCE_MODE_NONE;
+        AAudioStreamBuilder_setPerformanceMode(builder, mode);
         ret = AAudioStreamBuilder_openStream(builder, &s->output);
     }
     AAudioStreamBuilder_delete(builder);
+    if (ret == AAUDIO_OK)
+        configure_hw_buffer(s->output, s->rate, mode);
     return ret;
 }
 
@@ -891,8 +913,10 @@ static NTSTATUS aaudio_timer_loop(void *args)
     struct timer_loop_params *p = args;
     struct stream *s = get_stream(p->stream);
     int64_t period_ns = s->period * 100;
+    UINT64 target_frames = (UINT64)s->rate * 40 / 1000;
 
     if (period_ns < 5000000) period_ns = 5000000;
+    if (target_frames > s->capacity / 2) target_frames = s->capacity / 2;
 
     pthread_mutex_lock(&s->lock);
     for (;;)
@@ -918,7 +942,8 @@ static NTSTATUS aaudio_timer_loop(void *args)
         {
             UINT64 written = atomic_load_explicit(&s->written, memory_order_relaxed);
             UINT64 played = atomic_load_explicit(&s->played, memory_order_acquire);
-            if (written - played < s->capacity)
+            UINT64 buffered = written > played ? written - played : 0;
+            if (buffered < s->capacity)
                 signal_event = s->event;
         }
         if (signal_event)
@@ -932,8 +957,18 @@ static NTSTATUS aaudio_timer_loop(void *args)
         if (active && (s->event || !s->bus))
         {
             /* Polling-mode direct streams only need occasional disconnect checks. */
-            int64_t wait_ns = s->event ? period_ns : 250000000;
+            int64_t wait_ns = 250000000;
             struct timespec ts;
+            if (s->event)
+            {
+                UINT64 written = atomic_load_explicit(&s->written, memory_order_relaxed);
+                UINT64 played = atomic_load_explicit(&s->played, memory_order_acquire);
+                UINT64 buffered = written > played ? written - played : 0;
+                if (buffered < target_frames)
+                    wait_ns = period_ns < 4000000 ? period_ns : 4000000;
+                else
+                    wait_ns = period_ns;
+            }
             clock_gettime(CLOCK_MONOTONIC, &ts);
             ts.tv_sec += wait_ns / 1000000000;
             ts.tv_nsec += wait_ns % 1000000000;
