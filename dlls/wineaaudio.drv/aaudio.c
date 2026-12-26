@@ -25,9 +25,12 @@
 #endif
 
 #include <aaudio/AAudio.h>
+#include <dlfcn.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -46,6 +49,34 @@
 #include "pcm.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(aaudio);
+
+typedef int (*android_log_print_fn)(int prio, const char *tag, const char *fmt, ...);
+static android_log_print_fn p_android_log_print;
+static pthread_once_t android_log_once = PTHREAD_ONCE_INIT;
+
+static void resolve_android_log(void)
+{
+    void *fn = dlsym(RTLD_DEFAULT, "__android_log_print");
+    if (!fn)
+    {
+        void *lib = dlopen("liblog.so", RTLD_LAZY | RTLD_LOCAL);
+        if (lib) fn = dlsym(lib, "__android_log_print");
+    }
+    p_android_log_print = fn;
+}
+
+static void aaudio_diag_log(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+
+    pthread_once(&android_log_once, resolve_android_log);
+    if (!p_android_log_print) return;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    p_android_log_print(4 /* ANDROID_LOG_INFO */, "umeshu_aaudio", "%s", buf);
+}
 
 static const REFERENCE_TIME default_period = 100000, minimum_period = 50000;
 static ULONG_PTR zero_bits;
@@ -121,6 +152,7 @@ struct mixer_bus
     _Atomic int invalid;
     _Atomic int disconnected;
     _Atomic unsigned int cb_active;
+    _Atomic int32_t last_cb_frames;
     BOOL slot_reserved[MAX_MIXER_STREAMS];
     struct stream *_Atomic slots[MAX_MIXER_STREAMS];
 };
@@ -155,9 +187,11 @@ struct stream
     _Atomic float gain[8];
     _Atomic int disconnected;
     _Atomic int active; /* 1 when stream is started on its shared mixer_bus. */
+    _Atomic int32_t last_cb_frames;
 };
 
 C_ASSERT(__atomic_always_lock_free(sizeof(UINT64), 0));
+C_ASSERT(__atomic_always_lock_free(sizeof(int32_t), 0));
 C_ASSERT(__atomic_always_lock_free(sizeof(float), 0));
 C_ASSERT(__atomic_always_lock_free(sizeof(struct stream *), 0));
 
@@ -357,6 +391,7 @@ static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *u
     size_t i;
 
     if (count <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    atomic_store_explicit(&s->last_cb_frames, count, memory_order_relaxed);
 
     played = atomic_load_explicit(&s->played, memory_order_relaxed);
     written = atomic_load_explicit(&s->written, memory_order_acquire);
@@ -400,6 +435,7 @@ static aaudio_data_callback_result_t mixer_data_callback(AAudioStream *output, v
     unsigned int i, mixed = 0;
 
     if (count <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    atomic_store_explicit(&bus->last_cb_frames, count, memory_order_relaxed);
 
     memset(out, 0, (size_t)count * 2 * sizeof(float));
 
@@ -473,7 +509,7 @@ static void configure_hw_buffer(AAudioStream *stream, unsigned int rate, aaudio_
     cap = AAudioStream_getBufferCapacityInFrames(stream);
     cur = AAudioStream_getBufferSizeInFrames(stream);
     if (burst <= 0 || cap <= 0) return;
-    target = max((UINT64)burst * 4, (UINT64)rate * 40 / 1000);
+    target = max((UINT64)burst * 3, (UINT64)rate * 40 / 1000);
     if (target > (UINT64)cap) target = (UINT64)cap;
     desired = (int32_t)target;
     if (desired > cur)
@@ -485,7 +521,9 @@ static aaudio_result_t open_mixer_output(struct mixer_bus *bus)
     AAudioStreamBuilder *builder;
     aaudio_result_t ret = AAudio_createStreamBuilder(&builder);
     aaudio_performance_mode_t mode = configured_performance_mode();
+    int32_t cb_frames = (int32_t)(bus->rate / 100);
     if (ret != AAUDIO_OK) return ret;
+    if (cb_frames < 1) cb_frames = AAUDIO_UNSPECIFIED;
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
 #if __ANDROID_API__ >= 28
@@ -495,6 +533,7 @@ static aaudio_result_t open_mixer_output(struct mixer_bus *bus)
     AAudioStreamBuilder_setSampleRate(builder, bus->rate);
     AAudioStreamBuilder_setChannelCount(builder, 2);
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setFramesPerDataCallback(builder, cb_frames);
     AAudioStreamBuilder_setDataCallback(builder, mixer_data_callback, bus);
     AAudioStreamBuilder_setErrorCallback(builder, mixer_error_callback, bus);
     AAudioStreamBuilder_setPerformanceMode(builder, mode);
@@ -505,12 +544,22 @@ static aaudio_result_t open_mixer_output(struct mixer_bus *bus)
         AAudioStreamBuilder_setPerformanceMode(builder, mode);
         ret = AAudioStreamBuilder_openStream(builder, &bus->output);
     }
+    if (ret != AAUDIO_OK && cb_frames != AAUDIO_UNSPECIFIED)
+    {
+        cb_frames = AAUDIO_UNSPECIFIED;
+        AAudioStreamBuilder_setFramesPerDataCallback(builder, cb_frames);
+        ret = AAudioStreamBuilder_openStream(builder, &bus->output);
+    }
     AAudioStreamBuilder_delete(builder);
     if (ret == AAUDIO_OK)
     {
+        int32_t cap;
         configure_hw_buffer(bus->output, bus->rate, mode);
         bus->burst_frames = AAudioStream_getFramesPerBurst(bus->output);
         bus->hw_buf_frames = AAudioStream_getBufferSizeInFrames(bus->output);
+        cap = AAudioStream_getBufferCapacityInFrames(bus->output);
+        aaudio_diag_log("open_mixer_output: rate=%u burst=%d hw_buf=%d cb_frames_req=%d cap=%d mode=%d",
+                        bus->rate, bus->burst_frames, bus->hw_buf_frames, cb_frames, cap, (int)mode);
     }
     return ret;
 }
@@ -529,6 +578,7 @@ static void recover_mixer_bus_locked(struct mixer_bus *bus)
         bus->output = NULL;
     }
     atomic_store_explicit(&bus->disconnected, AAUDIO_OK, memory_order_release);
+    atomic_store_explicit(&bus->last_cb_frames, 0, memory_order_relaxed);
     bus->device_base = bus->device_position;
     ret = open_mixer_output(bus);
     if (ret == AAUDIO_OK && bus->active_count > 0)
@@ -607,6 +657,7 @@ static struct mixer_bus *mixer_acquire_bus(unsigned int rate, unsigned int *slot
         atomic_init(&bus->invalid, 0);
         atomic_init(&bus->disconnected, AAUDIO_OK);
         atomic_init(&bus->cb_active, 0);
+        atomic_init(&bus->last_cb_frames, 0);
         for (slot = 0; slot < MAX_MIXER_STREAMS; ++slot)
             atomic_init(&bus->slots[slot], NULL);
         if (open_mixer_output(bus) != AAUDIO_OK)
@@ -703,7 +754,9 @@ static aaudio_result_t open_output(struct stream *s)
     AAudioStreamBuilder *builder;
     aaudio_result_t ret = AAudio_createStreamBuilder(&builder);
     aaudio_performance_mode_t mode = configured_performance_mode();
+    int32_t cb_frames = (int32_t)(s->rate / 100);
     if (ret != AAUDIO_OK) return ret;
+    if (cb_frames < 1) cb_frames = AAUDIO_UNSPECIFIED;
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
 #if __ANDROID_API__ >= 28
@@ -714,6 +767,7 @@ static aaudio_result_t open_output(struct stream *s)
     if (s->channel_mask) AAudioStreamBuilder_setChannelMask(builder, s->channel_mask);
     else AAudioStreamBuilder_setChannelCount(builder, s->channels);
     AAudioStreamBuilder_setFormat(builder, s->format);
+    AAudioStreamBuilder_setFramesPerDataCallback(builder, cb_frames);
     AAudioStreamBuilder_setDataCallback(builder, data_callback, s);
     AAudioStreamBuilder_setErrorCallback(builder, error_callback, s);
     AAudioStreamBuilder_setPerformanceMode(builder, mode);
@@ -724,9 +778,23 @@ static aaudio_result_t open_output(struct stream *s)
         AAudioStreamBuilder_setPerformanceMode(builder, mode);
         ret = AAudioStreamBuilder_openStream(builder, &s->output);
     }
+    if (ret != AAUDIO_OK && cb_frames != AAUDIO_UNSPECIFIED)
+    {
+        cb_frames = AAUDIO_UNSPECIFIED;
+        AAudioStreamBuilder_setFramesPerDataCallback(builder, cb_frames);
+        ret = AAudioStreamBuilder_openStream(builder, &s->output);
+    }
     AAudioStreamBuilder_delete(builder);
     if (ret == AAUDIO_OK)
+    {
+        int32_t burst, hw_buf, cap;
         configure_hw_buffer(s->output, s->rate, mode);
+        burst = AAudioStream_getFramesPerBurst(s->output);
+        hw_buf = AAudioStream_getBufferSizeInFrames(s->output);
+        cap = AAudioStream_getBufferCapacityInFrames(s->output);
+        aaudio_diag_log("open_output: rate=%u ch=%u burst=%d hw_buf=%d cb_frames_req=%d cap=%d mode=%d",
+                        s->rate, s->channels, burst, hw_buf, cb_frames, cap, (int)mode);
+    }
     return ret;
 }
 
@@ -752,7 +820,7 @@ static NTSTATUS aaudio_create_stream(void *args)
     REFERENCE_TIME def_period = configured_default_period();
     REFERENCE_TIME min_period = configured_minimum_period();
     REFERENCE_TIME period = p->period > 0 ? max(p->period, min_period) : def_period;
-    UINT64 min_duration = max((UINT64)period * 6, (UINT64)1000000);
+    UINT64 min_duration = max((UINT64)period * 6, (UINT64)1600000);
     UINT64 frames, duration = max(p->duration, min_duration);
     pthread_condattr_t cond_attr;
     struct stream *s;
@@ -813,6 +881,7 @@ static NTSTATUS aaudio_create_stream(void *args)
     atomic_init(&s->underruns, 0);
     atomic_init(&s->disconnected, AAUDIO_OK);
     atomic_init(&s->active, 0);
+    atomic_init(&s->last_cb_frames, 0);
 
     if (stream_can_use_mixer(s))
         s->bus = mixer_acquire_bus(s->rate, &s->bus_slot, &burst, &hw_buf);
@@ -832,8 +901,9 @@ static NTSTATUS aaudio_create_stream(void *args)
     }
 
     /* Stream is OPEN (not yet started), so data_callback cannot run for s yet.
-     * Size the internal ring above both the hardware burst multiple and the
-     * AudioFlinger track buffer so deep/multi-burst refills cannot starve it. */
+     * Size the internal ring to at least 160 ms and above both the hardware burst
+     * multiple and the AudioFlinger track buffer so deep refills cannot starve it. */
+    min_hw_frames = max(min_hw_frames, (UINT64)s->rate * 160 / 1000);
     if (burst > 0)
         min_hw_frames = max(min_hw_frames, (UINT64)burst * 4);
     if (hw_buf > 0)
@@ -897,6 +967,7 @@ static void recover_output(struct stream *s)
     AAudioStream_close(s->output);
     s->output = NULL;
     atomic_store(&s->disconnected, AAUDIO_OK);
+    atomic_store_explicit(&s->last_cb_frames, 0, memory_order_relaxed);
     s->device_base = s->device_position;
     ret = open_output(s);
     if (ret == AAUDIO_OK && s->started) ret = AAudioStream_requestStart(s->output);
@@ -913,7 +984,9 @@ static NTSTATUS aaudio_timer_loop(void *args)
     struct timer_loop_params *p = args;
     struct stream *s = get_stream(p->stream);
     int64_t period_ns = s->period * 100;
-    UINT64 target_frames = (UINT64)s->rate * 40 / 1000;
+    UINT64 target_frames = max((UINT64)s->rate * 80 / 1000, (UINT64)s->burst_frames * 4);
+    BOOL logged_cb = FALSE;
+    unsigned int underrun_logs = 0;
 
     if (period_ns < 5000000) period_ns = 5000000;
     if (target_frames > s->capacity / 2) target_frames = s->capacity / 2;
@@ -929,21 +1002,36 @@ static NTSTATUS aaudio_timer_loop(void *args)
         if (active)
         {
             UINT64 underruns = atomic_load_explicit(&s->underruns, memory_order_relaxed);
+            UINT64 written = atomic_load_explicit(&s->written, memory_order_relaxed);
+            UINT64 played = atomic_load_explicit(&s->played, memory_order_acquire);
+            UINT64 buffered = written > played ? written - played : 0;
+            int32_t actual_cb_frames = s->bus
+                ? atomic_load_explicit(&s->bus->last_cb_frames, memory_order_relaxed)
+                : atomic_load_explicit(&s->last_cb_frames, memory_order_relaxed);
+
+            if (!logged_cb && actual_cb_frames > 0)
+            {
+                aaudio_diag_log("first_cb: actual_cb_frames=%d buffered=%llu capacity=%u underruns=%llu rate=%u",
+                                actual_cb_frames, (unsigned long long)buffered, s->capacity,
+                                (unsigned long long)underruns, s->rate);
+                logged_cb = TRUE;
+            }
             if (underruns != s->reported_underruns)
             {
                 WARN("AAudio ring underrun total=%llu (+%llu), burst=%u capacity=%u\n",
                      (unsigned long long)underruns,
                      (unsigned long long)(underruns - s->reported_underruns),
                      s->burst_frames, s->capacity);
+                if (underrun_logs < 10)
+                {
+                    aaudio_diag_log("underrun: actual_cb_frames=%d buffered=%llu capacity=%u underruns=%llu",
+                                    actual_cb_frames, (unsigned long long)buffered, s->capacity,
+                                    (unsigned long long)underruns);
+                    underrun_logs++;
+                }
                 s->reported_underruns = underruns;
             }
-        }
-        if (active && s->event)
-        {
-            UINT64 written = atomic_load_explicit(&s->written, memory_order_relaxed);
-            UINT64 played = atomic_load_explicit(&s->played, memory_order_acquire);
-            UINT64 buffered = written > played ? written - played : 0;
-            if (buffered < s->capacity)
+            if (s->event && buffered < s->capacity)
                 signal_event = s->event;
         }
         if (signal_event)
