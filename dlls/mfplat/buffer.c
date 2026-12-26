@@ -963,6 +963,7 @@ static HRESULT dxgi_surface_buffer_map(struct buffer *buffer, MF2DBuffer_LockFla
 {
     ID3D11DeviceContext *immediate_context;
     ID3D11Device *device;
+    D3D11_MAP map_type;
     HRESULT hr;
 
     if (FAILED(hr = dxgi_surface_buffer_create_readback_texture(buffer)))
@@ -977,9 +978,16 @@ static HRESULT dxgi_surface_buffer_map(struct buffer *buffer, MF2DBuffer_LockFla
                 0, 0, 0, 0, (ID3D11Resource *)buffer->dxgi_surface.texture, buffer->dxgi_surface.sub_resource_idx, NULL);
     }
 
+    if (flags == MF2DBuffer_LockFlags_Write)
+        map_type = D3D11_MAP_WRITE;
+    else if (flags == MF2DBuffer_LockFlags_Read)
+        map_type = D3D11_MAP_READ;
+    else
+        map_type = D3D11_MAP_READ_WRITE;
+
     memset(&buffer->dxgi_surface.map_desc, 0, sizeof(buffer->dxgi_surface.map_desc));
     if (FAILED(hr = ID3D11DeviceContext_Map(immediate_context, (ID3D11Resource *)buffer->dxgi_surface.rb_texture,
-            0, D3D11_MAP_READ_WRITE, 0, &buffer->dxgi_surface.map_desc)))
+            0, map_type, 0, &buffer->dxgi_surface.map_desc)))
     {
         WARN("Failed to map readback texture, hr %#lx.\n", hr);
     }

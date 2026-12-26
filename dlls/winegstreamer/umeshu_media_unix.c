@@ -1411,6 +1411,8 @@ static NTSTATUS ff_read(struct umeshu_wg_transform *t, struct wg_transform_read_
         sample->duration = duration > 0 ? duration : 0;
         if (sample->duration) sample->flags |= WG_SAMPLE_FLAG_HAS_DURATION;
         if (frame_key(f) || f->nb_samples) sample->flags |= WG_SAMPLE_FLAG_SYNC_POINT;
+        if (t->attrs.preserve_timestamps && (sample->flags & WG_SAMPLE_FLAG_HAS_PTS))
+            sample->flags |= WG_SAMPLE_FLAG_PRESERVE_TIMESTAMPS;
         params->result = S_OK;
     }
     av_frame_unref(f);
@@ -1860,6 +1862,8 @@ static NTSTATUS native_read(struct umeshu_wg_transform *t, struct wg_transform_r
     sample->flags = WG_SAMPLE_FLAG_HAS_PTS;
     if (sample->duration) sample->flags |= WG_SAMPLE_FLAG_HAS_DURATION;
     if (frame->flags & UMESHU_PKT_KEYFRAME) sample->flags |= WG_SAMPLE_FLAG_SYNC_POINT;
+    if (t->attrs.preserve_timestamps && (sample->flags & WG_SAMPLE_FLAG_HAS_PTS))
+        sample->flags |= WG_SAMPLE_FLAG_PRESERVE_TIMESTAMPS;
     if (t->create_desc.input_format.codec == UMESHU_CODEC_RAW_VIDEO && t->history)
         pop_history(t);
     else
@@ -1940,6 +1944,8 @@ static NTSTATUS wg_transform_read_data(void *args)
             sample->flags |= WG_SAMPLE_FLAG_HAS_DURATION;
         if (frame.flags & UMESHU_PKT_KEYFRAME)
             sample->flags |= WG_SAMPLE_FLAG_SYNC_POINT;
+        if (t->attrs.preserve_timestamps && (sample->flags & WG_SAMPLE_FLAG_HAS_PTS))
+            sample->flags |= WG_SAMPLE_FLAG_PRESERVE_TIMESTAMPS;
         params->result = S_OK;
         return STATUS_SUCCESS;
     }
