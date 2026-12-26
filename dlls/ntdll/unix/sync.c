@@ -2746,21 +2746,38 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
             NtQuerySystemTime( &now );
             when = now.QuadPart - when;
         }
+        else if (!when)
+        {
+            /* Sleep(0): yield directly without the two getrusage() syscalls
+             * that NtYieldExecution() needs only to report STATUS_NO_YIELD_PERFORMED. */
+#ifdef HAVE_SCHED_YIELD
+            sched_yield();
+#endif
+            return STATUS_SUCCESS;
+        }
+        else
+        {
+            NtQuerySystemTime( &now );
+        }
 
-        /* Note that we yield after establishing the desired timeout, but
-           we only care about the result of the yield for zero timeouts */
-        status = NtYieldExecution();
-        if (!when) return status;
+        diff = (when - now.QuadPart + 9) / 10;
+        if (diff <= 0)
+        {
+#ifdef HAVE_SCHED_YIELD
+            sched_yield();
+#endif
+            return STATUS_SUCCESS;
+        }
 
         for (;;)
         {
             struct timeval tv;
-            NtQuerySystemTime( &now );
-            diff = (when - now.QuadPart + 9) / 10;
-            if (diff <= 0) break;
             tv.tv_sec  = diff / 1000000;
             tv.tv_usec = diff % 1000000;
             if (select( 0, NULL, NULL, NULL, &tv ) != -1) break;
+            NtQuerySystemTime( &now );
+            diff = (when - now.QuadPart + 9) / 10;
+            if (diff <= 0) break;
         }
     }
     return STATUS_SUCCESS;
