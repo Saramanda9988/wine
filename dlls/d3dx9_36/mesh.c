@@ -564,6 +564,34 @@ static void convert_component(BYTE *dst, BYTE *src, D3DDECLTYPE type_dst, D3DDEC
             convert_float4(dst, &src_float4, type_dst);
             break;
         }
+        case D3DDECLTYPE_USHORT2N:
+        case D3DDECLTYPE_USHORT4N:
+        {
+            USHORT *values = (USHORT *)src;
+            D3DXVECTOR4 value = {values[0] / 65535.0f, values[1] / 65535.0f, 0.0f, 1.0f};
+            if (type_src == D3DDECLTYPE_USHORT4N)
+            {
+                value.z = values[2] / 65535.0f;
+                value.w = values[3] / 65535.0f;
+            }
+            convert_float4(dst, &value, type_dst);
+            break;
+        }
+        case D3DDECLTYPE_UDEC3:
+        case D3DDECLTYPE_DEC3N:
+        {
+            DWORD packed = *(const DWORD *)src;
+            int x = packed & 0x3ff, y = (packed >> 10) & 0x3ff, z = (packed >> 20) & 0x3ff;
+            D3DXVECTOR4 value = {x, y, z, 1.0f};
+            if (type_src == D3DDECLTYPE_DEC3N)
+            {
+                value.x = max((x ^ 512) - 512, -511) / 511.0f;
+                value.y = max((y ^ 512) - 512, -511) / 511.0f;
+                value.z = max((z ^ 512) - 512, -511) / 511.0f;
+            }
+            convert_float4(dst, &value, type_dst);
+            break;
+        }
         case D3DDECLTYPE_FLOAT16_2:
         {
             D3DXVECTOR4 src_float4 = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -4096,6 +4124,116 @@ HRESULT WINAPI D3DXCleanMesh(D3DXCLEANTYPE clean_type, ID3DXMesh *mesh_in, const
     FIXME("(%u, %p, %p, %p, %p, %p)\n", clean_type, mesh_in, adjacency_in, mesh_out, adjacency_out, errors_and_warnings);
 
     return E_NOTIMPL;
+}
+
+struct frame_bounds
+{
+    D3DXVECTOR3 min, max, center;
+    BOOL have_vertices;
+    float radius_sq;
+};
+
+static HRESULT include_mesh_vertices(const D3DXMESHDATA *data, const D3DXMATRIX *world,
+        struct frame_bounds *bounds, BOOL measure_radius)
+{
+    D3DVERTEXELEMENT9 decl[MAX_FVF_DECL_SIZE];
+    IDirect3DVertexBuffer9 *buffer;
+    unsigned int i, count, stride;
+    const D3DVERTEXELEMENT9 *pos;
+    BYTE *vertices;
+    HRESULT hr;
+
+    if (!data->pMesh) return D3D_OK;
+    if (data->Type == D3DXMESHTYPE_PATCHMESH)
+    {
+        ID3DXPatchMesh *mesh = data->pPatchMesh;
+        if (!(count = mesh->lpVtbl->GetNumVertices(mesh))) return D3D_OK;
+        if (FAILED(hr = mesh->lpVtbl->GetDeclaration(mesh, decl))) return hr;
+        stride = D3DXGetDeclVertexSize(decl, 0);
+        hr = mesh->lpVtbl->GetVertexBuffer(mesh, &buffer);
+    }
+    else if (data->Type == D3DXMESHTYPE_MESH || data->Type == D3DXMESHTYPE_PMESH)
+    {
+        ID3DXBaseMesh *mesh = (ID3DXBaseMesh *)data->pMesh;
+        if (!(count = mesh->lpVtbl->GetNumVertices(mesh))) return D3D_OK;
+        if (FAILED(hr = mesh->lpVtbl->GetDeclaration(mesh, decl))) return hr;
+        stride = mesh->lpVtbl->GetNumBytesPerVertex(mesh);
+        hr = mesh->lpVtbl->GetVertexBuffer(mesh, &buffer);
+    }
+    else return D3DERR_INVALIDCALL;
+    if (FAILED(hr)) return hr;
+
+    for (pos = decl; pos->Stream != 0xff; ++pos)
+        if (!pos->Stream && pos->Usage == D3DDECLUSAGE_POSITION && !pos->UsageIndex) break;
+
+    if (pos->Stream == 0xff || pos->Type >= D3DDECLTYPE_UNUSED ||
+        pos->Offset + d3dx_decltype_size[pos->Type] > stride)
+        hr = D3DERR_INVALIDCALL;
+    else if (SUCCEEDED(hr = IDirect3DVertexBuffer9_Lock(buffer, 0, 0, (void **)&vertices, D3DLOCK_READONLY)))
+    {
+        for (i = 0; i < count; ++i)
+        {
+            D3DXVECTOR3 v;
+            BYTE *src = vertices + (size_t)i * stride + pos->Offset;
+
+            convert_component((BYTE *)&v, src, D3DDECLTYPE_FLOAT3, pos->Type);
+            D3DXVec3TransformCoord(&v, &v, world);
+            if (measure_radius)
+            {
+                float distance = D3DXVec3LengthSq(D3DXVec3Subtract(&v, &v, &bounds->center));
+                if (distance > bounds->radius_sq) bounds->radius_sq = distance;
+            }
+            else if (bounds->have_vertices)
+            {
+                D3DXVec3Minimize(&bounds->min, &bounds->min, &v);
+                D3DXVec3Maximize(&bounds->max, &bounds->max, &v);
+            }
+            else
+            {
+                bounds->min = bounds->max = v;
+                bounds->have_vertices = TRUE;
+            }
+        }
+        hr = IDirect3DVertexBuffer9_Unlock(buffer);
+    }
+    IDirect3DVertexBuffer9_Release(buffer);
+    return hr;
+}
+
+static HRESULT calculate_frame_bounds(const D3DXFRAME *frame, const D3DXMATRIX *parent,
+        struct frame_bounds *bounds, BOOL measure_radius)
+{
+    const D3DXMESHCONTAINER *container;
+    D3DXMATRIX world;
+    HRESULT hr;
+
+    for (; frame; frame = frame->pFrameSibling)
+    {
+        D3DXMatrixMultiply(&world, &frame->TransformationMatrix, parent);
+        for (container = frame->pMeshContainer; container; container = container->pNextMeshContainer)
+            if (FAILED(hr = include_mesh_vertices(&container->MeshData, &world, bounds, measure_radius))) return hr;
+        if (FAILED(hr = calculate_frame_bounds(frame->pFrameFirstChild, &world, bounds, measure_radius))) return hr;
+    }
+    return D3D_OK;
+}
+
+HRESULT WINAPI D3DXFrameCalculateBoundingSphere(const D3DXFRAME *root, D3DXVECTOR3 *center, float *radius)
+{
+    struct frame_bounds bounds = {0};
+    D3DXMATRIX identity;
+    HRESULT hr;
+
+    if (!root || !center || !radius) return D3DERR_INVALIDCALL;
+    D3DXMatrixIdentity(&identity);
+    if (FAILED(hr = calculate_frame_bounds(root, &identity, &bounds, FALSE))) return hr;
+    if (bounds.have_vertices)
+    {
+        D3DXVec3Lerp(&bounds.center, &bounds.min, &bounds.max, 0.5f);
+        if (FAILED(hr = calculate_frame_bounds(root, &identity, &bounds, TRUE))) return hr;
+    }
+    *center = bounds.center;
+    *radius = sqrtf(bounds.radius_sq);
+    return D3D_OK;
 }
 
 HRESULT WINAPI D3DXFrameDestroy(D3DXFRAME *frame, ID3DXAllocateHierarchy *alloc_hier)
