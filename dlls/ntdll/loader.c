@@ -190,7 +190,7 @@ static WINE_MODREF *last_failed_modref;
 
 static LDR_DDAG_NODE *node_ntdll, *node_kernel32;
 
-static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD flags, WINE_MODREF** pwm, BOOL system );
+static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD flags, WINE_MODREF** pwm, BOOL system, BOOL *missing );
 static NTSTATUS process_attach( LDR_DDAG_NODE *node, LPVOID lpReserved );
 static FARPROC find_ordinal_export( HMODULE module, const IMAGE_EXPORT_DIRECTORY *exports,
                                     DWORD exp_size, DWORD ordinal, LPCWSTR load_path,
@@ -751,10 +751,13 @@ static NTSTATUS get_apiset_target( const API_SET_NAMESPACE *map, const API_SET_N
 }
 
 
+enum import_name_encoding { IMPORT_NAME_ASCII, IMPORT_NAME_UTF8, IMPORT_NAME_ACP };
+
 /**********************************************************************
  *	    build_import_name
  */
-static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], const char *import, int len )
+static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], const char *import, unsigned int len,
+                                   enum import_name_encoding encoding )
 {
     const API_SET_NAMESPACE *map = NtCurrentTeb()->Peb->ApiSetMap;
     const API_SET_NAMESPACE_ENTRY *entry;
@@ -762,8 +765,28 @@ static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], con
     UNICODE_STRING str;
 
     while (len && import[len-1] == ' ') len--;  /* remove trailing spaces */
-    if (len + sizeof(".dll") > 256) return STATUS_DLL_NOT_FOUND;
-    ascii_to_unicode( buffer, import, len );
+    if (encoding == IMPORT_NAME_UTF8)
+    {
+        DWORD size;
+
+        if (RtlUTF8ToUnicodeN( buffer, (256 - sizeof(".dll")) * sizeof(WCHAR), &size, import, len ))
+            return STATUS_DLL_NOT_FOUND;
+        len = size / sizeof(WCHAR);
+    }
+    else if (encoding == IMPORT_NAME_ACP)
+    {
+        DWORD size;
+
+        RtlMultiByteToUnicodeSize( &size, import, len );
+        if (size > (256 - sizeof(".dll")) * sizeof(WCHAR)) return STATUS_DLL_NOT_FOUND;
+        RtlMultiByteToUnicodeN( buffer, size, NULL, import, len );
+        len = size / sizeof(WCHAR);
+    }
+    else
+    {
+        if (len > 256 - sizeof(".dll")) return STATUS_DLL_NOT_FOUND;
+        ascii_to_unicode( buffer, import, len );
+    }
     buffer[len] = 0;
     if (!wcschr( buffer, '.' )) wcscpy( buffer + len, L".dll" );
 
@@ -977,13 +1000,13 @@ static FARPROC find_forwarded_export( HMODULE module, const char *forward, LPCWS
     BOOL wm_loaded = FALSE;
 
     if (!end) return NULL;
-    if (build_import_name( importer, mod_name, forward, end - forward )) return NULL;
+    if (build_import_name( importer, mod_name, forward, end - forward, IMPORT_NAME_ASCII )) return NULL;
 
     if (!(wm = find_basename_module( mod_name )))
     {
         WINE_MODREF *imp = get_modref( module );
         TRACE( "delay loading %s for '%s'\n", debugstr_w(mod_name), forward );
-        if (load_dll( load_path, mod_name, 0, &wm, imp->system ) != STATUS_SUCCESS)
+        if (load_dll( load_path, mod_name, 0, &wm, imp->system, NULL ) != STATUS_SUCCESS)
         {
             ERR( "module not found for forward '%s' used by %s\n",
                  forward, debugstr_w(imp->ldr.FullDllName.Buffer) );
@@ -1172,6 +1195,7 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
     WCHAR buffer[256];
     const char *name = get_rva( module, descr->Name );
     DWORD len = strlen(name);
+    BOOL missing = TRUE;
     PVOID protect_base;
     SIZE_T protect_size = 0;
     DWORD protect_old;
@@ -1189,8 +1213,19 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
         return TRUE;
     }
 
-    status = build_import_name( wm, buffer, name, len );
-    if (!status) status = load_dll( load_path, buffer, 0, &wmImp, system );
+    status = build_import_name( wm, buffer, name, len, IMPORT_NAME_ASCII );
+    if (!status) status = load_dll( load_path, buffer, 0, &wmImp, system, &missing );
+
+    if (missing && status == STATUS_DLL_NOT_FOUND)
+    {
+        const unsigned char *p = (const unsigned char *)name;
+        while (*p && *p < 0x80) ++p;
+        if (*p && !build_import_name( wm, buffer, name, len, IMPORT_NAME_UTF8 ))
+            status = load_dll( load_path, buffer, 0, &wmImp, system, &missing );
+        if (*p && missing && status == STATUS_DLL_NOT_FOUND &&
+            !build_import_name( wm, buffer, name, len, IMPORT_NAME_ACP ))
+            status = load_dll( load_path, buffer, 0, &wmImp, system, &missing );
+    }
 
     if (status)
     {
@@ -1473,7 +1508,7 @@ static NTSTATUS fixup_imports_ilonly( WINE_MODREF *wm, LPCWSTR load_path, void *
     wm->ldr.Flags &= ~LDR_DONT_RESOLVE_REFS;
 
     assert( !wm->ldr.DdagNode->Dependencies.Tail );
-    if (!(status = load_dll( load_path, L"mscoree.dll", 0, &imp, FALSE ))
+    if (!(status = load_dll( load_path, L"mscoree.dll", 0, &imp, FALSE, NULL ))
           && !add_module_dependency_after( wm->ldr.DdagNode, imp->ldr.DdagNode, NULL ))
         status = STATUS_NO_MEMORY;
     if (status)
@@ -3362,7 +3397,7 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
  * Load a PE style module according to the load order.
  * The loader_section must be locked while calling this function.
  */
-static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD flags, WINE_MODREF** pwm, BOOL system )
+static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD flags, WINE_MODREF** pwm, BOOL system, BOOL *missing )
 {
     UNICODE_STRING nt_name;
     struct file_id id;
@@ -3383,6 +3418,8 @@ static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD fl
                              &redirected, FALSE );
         system = FALSE;
     }
+
+    if (missing) *missing = nts == STATUS_DLL_NOT_FOUND && !*pwm;
 
     if (*pwm)  /* found already loaded module */
     {
@@ -3497,7 +3534,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrLoadDll(LPCWSTR path_name, DWORD flags,
 
     RtlEnterCriticalSection( &loader_section );
 
-    nts = load_dll( path_name, dllname, flags, &wm, FALSE );
+    nts = load_dll( path_name, dllname, flags, &wm, FALSE, NULL );
 
     if (nts == STATUS_SUCCESS)
     {
@@ -4317,7 +4354,7 @@ static void load_arm64ec_module(void)
         NtClose( key );
     }
 
-    if ((status = load_dll( NULL, module, 0, &wm, FALSE )) ||
+    if ((status = load_dll( NULL, module, 0, &wm, FALSE, NULL )) ||
         (status = arm64ec_process_init( wm->ldr.DllBase )))
     {
         ERR( "could not load %s, status %lx\n", debugstr_w(module), status );
@@ -4359,7 +4396,7 @@ static void init_wow64( CONTEXT *context )
         build_wow64_main_module();
         build_ntdll_module();
 
-        if ((status = load_dll( NULL, wow64_path, 0, &wm, FALSE )))
+        if ((status = load_dll( NULL, wow64_path, 0, &wm, FALSE, NULL )))
         {
             ERR( "could not load %s, status %lx\n", debugstr_w(wow64_path), status );
             NtTerminateProcess( GetCurrentProcess(), status );
@@ -4517,7 +4554,7 @@ void loader_init( CONTEXT *context, void **entry )
         if (!(wm->ldr.Flags & LDR_COR_ILONLY) && alloc_tls_slot( &wm->ldr )) wm->ldr.TlsIndex = -1;
 #endif
 
-        if ((status = load_dll( NULL, L"kernel32.dll", 0, &kernel32, FALSE )) != STATUS_SUCCESS)
+        if ((status = load_dll( NULL, L"kernel32.dll", 0, &kernel32, FALSE, NULL )) != STATUS_SUCCESS)
         {
             MESSAGE( "wine: could not load kernel32.dll, status %lx\n", status );
             NtTerminateProcess( GetCurrentProcess(), status );

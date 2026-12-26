@@ -99,6 +99,8 @@ static const struct font_backend_funcs *font_funcs;
 
 static const MAT2 identity = { {0,1}, {0,0}, {0,0}, {0,1} };
 
+static const WCHAR ms_shell_dlgW[] = {'M','S',' ','S','h','e','l','l',' ','D','l','g',0};
+static const WCHAR ms_shell_dlg_2W[] = {'M','S',' ','S','h','e','l','l',' ','D','l','g',' ','2',0};
 static const WCHAR nt_prefixW[] = {'\\','?','?','\\'};
 
 static const WCHAR true_type_suffixW[] = {' ','(','T','r','u','e','T','y','p','e',')',0};
@@ -2026,7 +2028,6 @@ static void load_system_links(void)
     struct gdi_font_link *font_link, *system_font_link;
     struct gdi_font_face *face;
 
-    static const WCHAR ms_shell_dlgW[] = {'M','S',' ','S','h','e','l','l',' ','D','l','g',0};
     static const WCHAR systemW[] = {'S','y','s','t','e','m',0};
     static const WCHAR tahoma_ttfW[] = {'t','a','h','o','m','a','.','t','t','f',0};
 
@@ -4178,36 +4179,45 @@ static void scale_outline_font_metrics( const struct gdi_font *font, OUTLINETEXT
 static UINT font_GetOutlineTextMetrics( PHYSDEV dev, UINT size, OUTLINETEXTMETRICW *metrics )
 {
     struct font_physdev *physdev = get_font_dev( dev );
+    struct gdi_font *font = physdev->font;
     UINT ret = 0;
 
-    if (!physdev->font)
+    if (!font)
     {
         dev = GET_NEXT_PHYSDEV( dev, pGetOutlineTextMetrics );
         return dev->funcs->pGetOutlineTextMetrics( dev, size, metrics );
     }
 
-    if (!physdev->font->scalable) return 0;
+    if (!font->scalable) return 0;
 
     pthread_mutex_lock( &font_lock );
-    if (font_funcs->set_outline_text_metrics( physdev->font ))
+    if (font_funcs->set_outline_text_metrics( font ))
     {
-	ret = physdev->font->otm.otmSize;
-        if (metrics && size >= physdev->font->otm.otmSize)
+        const WCHAR *family = (const WCHAR *)font->otm.otmpFamilyName;
+        ret = font->otm.otmSize;
+        if (font->use_logfont_name && facename_compare( font->lf.lfFaceName, ms_shell_dlgW, -1 ) &&
+            facename_compare( font->lf.lfFaceName, ms_shell_dlg_2W, -1 ))
+        {
+            ret += (lstrlenW( font->lf.lfFaceName ) - lstrlenW( family )) * sizeof(WCHAR);
+            family = font->lf.lfFaceName;
+        }
+        if (metrics && size >= ret)
         {
             WCHAR *ptr = (WCHAR *)(metrics + 1);
-            *metrics = physdev->font->otm;
+            *metrics = font->otm;
+            metrics->otmSize = ret;
             metrics->otmpFamilyName = (char *)ptr - (ULONG_PTR)metrics;
-            lstrcpyW( ptr, (WCHAR *)physdev->font->otm.otmpFamilyName );
+            lstrcpyW( ptr, family );
             ptr += lstrlenW(ptr) + 1;
             metrics->otmpStyleName = (char *)ptr - (ULONG_PTR)metrics;
-            lstrcpyW( ptr, (WCHAR *)physdev->font->otm.otmpStyleName );
+            lstrcpyW( ptr, (WCHAR *)font->otm.otmpStyleName );
             ptr += lstrlenW(ptr) + 1;
             metrics->otmpFaceName = (char *)ptr - (ULONG_PTR)metrics;
-            lstrcpyW( ptr, (WCHAR *)physdev->font->otm.otmpFaceName );
+            lstrcpyW( ptr, (WCHAR *)font->otm.otmpFaceName );
             ptr += lstrlenW(ptr) + 1;
             metrics->otmpFullName = (char *)ptr - (ULONG_PTR)metrics;
-            lstrcpyW( ptr, (WCHAR *)physdev->font->otm.otmpFullName );
-            scale_outline_font_metrics( physdev->font, metrics );
+            lstrcpyW( ptr, (WCHAR *)font->otm.otmpFullName );
+            scale_outline_font_metrics( font, metrics );
         }
     }
     pthread_mutex_unlock( &font_lock );

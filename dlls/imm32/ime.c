@@ -433,6 +433,29 @@ static LRESULT WINAPI ime_ui_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LP
     case WM_IME_NOTIFY:
         return ime_ui_notify( himc, hwnd, wparam, lparam );
     case WM_IME_CONTROL:
+        switch (wparam)
+        {
+        case IMC_CLOSESTATUSWINDOW:
+        case IMC_OPENSTATUSWINDOW:
+            return 0;
+        case IMC_GETSTATUSWINDOWPOS:
+        {
+            POINT pos = {0};
+            ImmGetStatusWindowPos( himc, &pos );
+            return MAKELONG( pos.x, pos.y );
+        }
+        case IMC_SETSTATUSWINDOWPOS:
+        {
+            POINT pos = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
+            return !ImmSetStatusWindowPos( himc, &pos );
+        }
+        case IMC_GETCANDIDATEPOS:
+        {
+            CANDIDATEFORM *form = (CANDIDATEFORM *)lparam;
+            if (!form || form->dwIndex >= ARRAY_SIZE(((INPUTCONTEXT *)0)->cfCandForm)) return 1;
+            return !ImmGetCandidateWindow( himc, form->dwIndex, form );
+        }
+        }
         FIXME( "hwnd %p, himc %p, msg %s, wparam %s, lparam %#Ix stub!\n", hwnd, himc,
                debugstr_wm_ime(msg), debugstr_imc(wparam), lparam );
         return 1;

@@ -184,6 +184,50 @@ static const WORD *DIALOG_GetControl32( const WORD *p, DLG_CONTROL_INFO *info,
 }
 
 
+/* Templates contain Unicode strings even for ANSI dialogs. Preserve the
+ * class lookup and CREATESTRUCT encoding used by CreateWindowExA. */
+static HWND create_dialog_window( CREATESTRUCTW *cs, BOOL unicode )
+{
+    const WCHAR *class = cs->lpszClass, *name = cs->lpszName;
+    WCHAR class_w[256];
+    char ordinal[4];
+    char *class_a = NULL, *name_a = NULL;
+    HWND hwnd = 0;
+    int len;
+
+    if (unicode) return WIN_CreateWindowEx( cs, class, cs->hInstance, TRUE );
+
+    if (!IS_INTRESOURCE(class))
+    {
+        len = WideCharToMultiByte( CP_ACP, 0, class, -1, NULL, 0, NULL, NULL );
+        if (!len || !(class_a = HeapAlloc( GetProcessHeap(), 0, len ))) goto done;
+        if (!WideCharToMultiByte( CP_ACP, 0, class, -1, class_a, len, NULL, NULL ) ||
+            !MultiByteToWideChar( CP_ACP, 0, class_a, -1, class_w, ARRAY_SIZE(class_w) )) goto done;
+        class = class_w;
+        cs->lpszClass = (const WCHAR *)class_a;
+    }
+    if (!IS_INTRESOURCE(name) && name[0] == 0xffff)
+    {
+        ordinal[0] = 0xff;
+        ordinal[1] = LOBYTE(name[1]);
+        ordinal[2] = HIBYTE(name[1]);
+        ordinal[3] = 0;
+        cs->lpszName = (const WCHAR *)ordinal;
+    }
+    else if (!IS_INTRESOURCE(name))
+    {
+        len = WideCharToMultiByte( CP_ACP, 0, name, -1, NULL, 0, NULL, NULL );
+        if (!len || !(name_a = HeapAlloc( GetProcessHeap(), 0, len ))) goto done;
+        if (!WideCharToMultiByte( CP_ACP, 0, name, -1, name_a, len, NULL, NULL )) goto done;
+        cs->lpszName = (const WCHAR *)name_a;
+    }
+    hwnd = WIN_CreateWindowEx( cs, class, cs->hInstance, FALSE );
+done:
+    HeapFree( GetProcessHeap(), 0, class_a );
+    HeapFree( GetProcessHeap(), 0, name_a );
+    return hwnd;
+}
+
 /***********************************************************************
  *           DIALOG_CreateControls32
  *
@@ -200,6 +244,9 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
     TRACE(" BEGIN\n" );
     while (items--)
     {
+        CREATESTRUCTW cs;
+        WCHAR caption_w[3];
+
         template = (LPCSTR)DIALOG_GetControl32( (const WORD *)template, &info,
                                                 dlgTemplate->dialogEx );
         info.style &= ~WS_POPUP;
@@ -210,71 +257,26 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
             info.style &= ~WS_BORDER;
             info.exStyle |= WS_EX_CLIENTEDGE;
         }
-        if (unicode)
+        cs.dwExStyle = info.exStyle | WS_EX_NOPARENTNOTIFY;
+        cs.lpszClass = info.className;
+        cs.lpszName = info.windowName;
+        cs.style = info.style;
+        cs.x = MulDiv( info.x, dlgInfo->xBaseUnit, 4 );
+        cs.y = MulDiv( info.y, dlgInfo->yBaseUnit, 8 );
+        cs.cx = MulDiv( info.cx, dlgInfo->xBaseUnit, 4 );
+        cs.cy = MulDiv( info.cy, dlgInfo->yBaseUnit, 8 );
+        cs.hwndParent = hwnd;
+        cs.hMenu = (HMENU)info.id;
+        cs.hInstance = hInst;
+        cs.lpCreateParams = (void *)info.data;
+        if (IS_INTRESOURCE(info.windowName) && info.windowName)
         {
-            const WCHAR *caption = info.windowName;
-            WCHAR caption_buf[3];
-
-            if (IS_INTRESOURCE(caption) && caption)
-            {
-                caption_buf[0] = 0xffff;
-                caption_buf[1] = PtrToUlong( caption );
-                caption_buf[2] = 0;
-                caption = caption_buf;
-            }
-
-            hwndCtrl = CreateWindowExW( info.exStyle | WS_EX_NOPARENTNOTIFY,
-                                        info.className, caption,
-                                        info.style | WS_CHILD,
-                                        MulDiv(info.x, dlgInfo->xBaseUnit, 4),
-                                        MulDiv(info.y, dlgInfo->yBaseUnit, 8),
-                                        MulDiv(info.cx, dlgInfo->xBaseUnit, 4),
-                                        MulDiv(info.cy, dlgInfo->yBaseUnit, 8),
-                                        hwnd, (HMENU)info.id,
-                                        hInst, (LPVOID)info.data );
+            caption_w[0] = 0xffff;
+            caption_w[1] = PtrToUlong( info.windowName );
+            caption_w[2] = 0;
+            cs.lpszName = caption_w;
         }
-        else
-        {
-            LPCSTR class = (LPCSTR)info.className;
-            LPCSTR caption = (LPCSTR)info.windowName;
-            LPSTR class_tmp = NULL;
-            LPSTR caption_tmp = NULL;
-            char caption_buf[4];
-
-            if (!IS_INTRESOURCE(class))
-            {
-                DWORD len = WideCharToMultiByte( CP_ACP, 0, info.className, -1, NULL, 0, NULL, NULL );
-                class_tmp = HeapAlloc( GetProcessHeap(), 0, len );
-                WideCharToMultiByte( CP_ACP, 0, info.className, -1, class_tmp, len, NULL, NULL );
-                class = class_tmp;
-            }
-            if (!IS_INTRESOURCE(caption))
-            {
-                DWORD len = WideCharToMultiByte( CP_ACP, 0, info.windowName, -1, NULL, 0, NULL, NULL );
-                caption_tmp = HeapAlloc( GetProcessHeap(), 0, len );
-                WideCharToMultiByte( CP_ACP, 0, info.windowName, -1, caption_tmp, len, NULL, NULL );
-                caption = caption_tmp;
-            }
-            else if (caption)
-            {
-                caption_buf[0] = 0xff;
-                caption_buf[1] = PtrToUlong( caption );
-                caption_buf[2] = PtrToUlong( caption ) >> 8;
-                caption_buf[3] = 0;
-                caption = caption_buf;
-            }
-
-            hwndCtrl = CreateWindowExA( info.exStyle | WS_EX_NOPARENTNOTIFY,
-                                        class, caption, info.style | WS_CHILD,
-                                        MulDiv(info.x, dlgInfo->xBaseUnit, 4),
-                                        MulDiv(info.y, dlgInfo->yBaseUnit, 8),
-                                        MulDiv(info.cx, dlgInfo->xBaseUnit, 4),
-                                        MulDiv(info.cy, dlgInfo->yBaseUnit, 8),
-                                        hwnd, (HMENU)info.id,
-                                        hInst, (LPVOID)info.data );
-            HeapFree( GetProcessHeap(), 0, class_tmp );
-            HeapFree( GetProcessHeap(), 0, caption_tmp );
-        }
+        hwndCtrl = create_dialog_window( &cs, unicode );
         if (!hwndCtrl)
         {
             WARN("control %s %s creation failed\n", debugstr_w(info.className),
@@ -449,6 +451,7 @@ static HWND DIALOG_CreateIndirect( HINSTANCE hInst, LPCVOID dlgTemplate,
     RECT rect;
     POINT pos;
     SIZE size;
+    CREATESTRUCTW cs;
     DLG_TEMPLATE template;
     DIALOGINFO * dlgInfo;
     DWORD units = GetDialogBaseUnits();
@@ -603,39 +606,19 @@ static HWND DIALOG_CreateIndirect( HINSTANCE hInst, LPCVOID dlgTemplate,
         }
     }
 
-    if (unicode)
-    {
-        hwnd = CreateWindowExW(template.exStyle, template.className, template.caption,
-                               template.style & ~WS_VISIBLE, pos.x, pos.y, size.cx, size.cy,
-                               owner, hMenu, hInst, NULL );
-    }
-    else
-    {
-        LPCSTR class = (LPCSTR)template.className;
-        LPCSTR caption = (LPCSTR)template.caption;
-        LPSTR class_tmp = NULL;
-        LPSTR caption_tmp = NULL;
-
-        if (!IS_INTRESOURCE(class))
-        {
-            DWORD len = WideCharToMultiByte( CP_ACP, 0, template.className, -1, NULL, 0, NULL, NULL );
-            class_tmp = HeapAlloc( GetProcessHeap(), 0, len );
-            WideCharToMultiByte( CP_ACP, 0, template.className, -1, class_tmp, len, NULL, NULL );
-            class = class_tmp;
-        }
-        if (!IS_INTRESOURCE(caption))
-        {
-            DWORD len = WideCharToMultiByte( CP_ACP, 0, template.caption, -1, NULL, 0, NULL, NULL );
-            caption_tmp = HeapAlloc( GetProcessHeap(), 0, len );
-            WideCharToMultiByte( CP_ACP, 0, template.caption, -1, caption_tmp, len, NULL, NULL );
-            caption = caption_tmp;
-        }
-        hwnd = CreateWindowExA(template.exStyle, class, caption,
-                               template.style & ~WS_VISIBLE, pos.x, pos.y, size.cx, size.cy,
-                               owner, hMenu, hInst, NULL );
-        HeapFree( GetProcessHeap(), 0, class_tmp );
-        HeapFree( GetProcessHeap(), 0, caption_tmp );
-    }
+    cs.dwExStyle = template.exStyle;
+    cs.lpszClass = template.className;
+    cs.lpszName = template.caption;
+    cs.style = template.style & ~WS_VISIBLE;
+    cs.x = pos.x;
+    cs.y = pos.y;
+    cs.cx = size.cx;
+    cs.cy = size.cy;
+    cs.hwndParent = owner;
+    cs.hMenu = hMenu;
+    cs.hInstance = hInst;
+    cs.lpCreateParams = NULL;
+    hwnd = create_dialog_window( &cs, unicode );
 
     if (!hwnd)
     {
