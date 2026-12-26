@@ -351,6 +351,7 @@ extern int verbose;
 extern int link_ext_symbols;
 extern int force_pointer_size;
 extern int unwind_tables;
+extern int ms_hotpatch;
 extern int use_dlltool;
 extern int use_msvcrt;
 extern int native_arch;

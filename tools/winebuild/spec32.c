@@ -31,19 +31,7 @@
 
 #include "build.h"
 
-#define IMAGE_FILE_MACHINE_UNKNOWN 0
-#define IMAGE_FILE_MACHINE_I386    0x014c
-#define IMAGE_FILE_MACHINE_POWERPC 0x01f0
-#define IMAGE_FILE_MACHINE_AMD64   0x8664
-#define IMAGE_FILE_MACHINE_ARMNT   0x01c4
-#define IMAGE_FILE_MACHINE_ARM64   0xaa64
-
-#define IMAGE_SIZEOF_NT_OPTIONAL32_HEADER 224
-#define IMAGE_SIZEOF_NT_OPTIONAL64_HEADER 240
-
-#define IMAGE_NT_OPTIONAL_HDR32_MAGIC 0x10b
-#define IMAGE_NT_OPTIONAL_HDR64_MAGIC 0x20b
-#define IMAGE_ROM_OPTIONAL_HDR_MAGIC  0x107
+#include "windef.h"
 
 int needs_get_pc_thunk = 0;
 
@@ -440,6 +428,8 @@ void output_exports( DLLSPEC *spec )
     const char *func_ptr = is_pe() ? ".rva" : get_asm_ptr_keyword();
     const char *name;
 
+    struct strarray hotpatch_names = empty_strarray;
+
     if (!nr_exports) return;
 
     /* ARM64EC exports are more tricky than other targets. For functions implemented in ARM64EC,
@@ -518,6 +508,13 @@ void output_exports( DLLSPEC *spec )
         else if (odp->flags & FLAG_EXT_LINK)
         {
             output( "\t%s %s_%s\n", func_ptr, asm_name("__wine_spec_ext_link"), odp->link_name );
+        }
+        else if (ms_hotpatch && target.cpu == CPU_i386 && is_pe() && !(odp->flags & FLAG_SYSCALL) &&
+                 (odp->type == TYPE_STDCALL || odp->type == TYPE_VARARGS || odp->type == TYPE_CDECL))
+        {
+            name = get_link_name( odp );
+            output( "\t.rva \".L__wine_hotpatch_%s\"\n", name );
+            strarray_add_uniq( &hotpatch_names, name );
         }
         else
         {
@@ -609,6 +606,21 @@ void output_exports( DLLSPEC *spec )
             output( "\t.balign %u\n", get_ptr_size() );
             output( ".L__wine_spec_exports_end:\n" );
             output( "\t%s 0\n", get_asm_ptr_keyword() );
+    }
+
+    /* The final linker may resolve an export to an import jump or a handwritten
+     * entry without room for a patch. Give aliases of one symbol the same
+     * fallback. --builtin selects the original entry whenever possible. */
+    if (hotpatch_names.count)
+    {
+        output( "\t.section .winehp,\"xr\"\n" );
+        STRARRAY_FOR_EACH( symbol, &hotpatch_names )
+        {
+            output( "\t.balign 2\n\t.fill 6,1,0x90\n" );
+            output( "\".L__wine_hotpatch_%s\":\n\t.byte 0x8b,0xff\n", symbol );
+            output( "\tjmp %s\n", asm_name( symbol ) );
+        }
+        free( hotpatch_names.str );
     }
 
     /* output import thunks */
@@ -1464,6 +1476,106 @@ void output_def_file( DLLSPEC *spec, struct exports *exports, int import_only )
 }
 
 
+/* Map an RVA range into a single section's file-backed bytes. */
+static const BYTE *get_pe_data( const BYTE *image, size_t size, const IMAGE_SECTION_HEADER *sections,
+                                unsigned int count, DWORD rva, size_t len, DWORD flags )
+{
+    unsigned int i;
+
+    for (i = 0; i < count; i++)
+    {
+        const IMAGE_SECTION_HEADER *sec = &sections[i];
+        DWORD offset = rva - sec->VirtualAddress;
+
+        if (rva < sec->VirtualAddress || (sec->Characteristics & flags) != flags) continue;
+        if (offset > sec->SizeOfRawData || len > sec->SizeOfRawData - offset) continue;
+        if (sec->PointerToRawData > size || sec->SizeOfRawData > size - sec->PointerToRawData) continue;
+        return image + sec->PointerToRawData + offset;
+    }
+    return NULL;
+}
+
+/* Older x86 patchers recognize only five single-byte NOPs and MOV EDI,EDI.
+ * Normalize reserved slots in the final export table before signing or packaging. */
+static void fixup_i386_hotpatch( const char *file, int fd, DWORD pe_offset )
+{
+    static const BYTE clang_slot[] = {0x90,0x90,0x90,0x90,0x90,0x66,0x90};
+    static const BYTE int3_slot[] = {0xcc,0xcc,0xcc,0xcc,0xcc,0x8b,0xff};
+    static const BYTE old_slot[] = {0x90,0x90,0x90,0x90,0x90,0x8b,0xff};
+    const IMAGE_EXPORT_DIRECTORY *exports;
+    const IMAGE_SECTION_HEADER *sections;
+    const IMAGE_DATA_DIRECTORY *dir;
+    const IMAGE_NT_HEADERS32 *nt;
+    const IMAGE_SECTION_HEADER *hotpatch = NULL;
+    const BYTE *functions, *slot, *entry;
+    unsigned int count, i;
+    size_t size, offset;
+    BYTE *image;
+    DWORD rva;
+
+    if (!(image = read_file( file, &size ))) fatal_perror( "Cannot read %s", file );
+    if (pe_offset > size || size - pe_offset < sizeof(*nt)) goto done;
+    nt = (const IMAGE_NT_HEADERS32 *)(image + pe_offset);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
+        nt->FileHeader.SizeOfOptionalHeader < sizeof(nt->OptionalHeader) ||
+        !nt->OptionalHeader.NumberOfRvaAndSizes) goto done;
+
+    offset = (const BYTE *)&nt->OptionalHeader - image;
+    if (nt->FileHeader.SizeOfOptionalHeader > size - offset) goto done;
+    offset += nt->FileHeader.SizeOfOptionalHeader;
+    count = nt->FileHeader.NumberOfSections;
+    if (count > (size - offset) / sizeof(*sections)) goto done;
+    sections = (const IMAGE_SECTION_HEADER *)(image + offset);
+    for (i = 0; i < count; ++i)
+        if (!memcmp( sections[i].Name, ".winehp", 8 )) hotpatch = sections + i;
+    dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (dir->Size < sizeof(*exports)) goto done;
+    exports = (const IMAGE_EXPORT_DIRECTORY *)get_pe_data( image, size, sections, count,
+                                                           dir->VirtualAddress, sizeof(*exports), 0 );
+    if (!exports || exports->NumberOfFunctions > size / sizeof(rva)) goto done;
+    functions = get_pe_data( image, size, sections, count, exports->AddressOfFunctions,
+                             exports->NumberOfFunctions * sizeof(rva), 0 );
+    if (!functions) goto done;
+    for (i = 0; i < exports->NumberOfFunctions; i++)
+    {
+        const BYTE *func = functions + i * sizeof(rva);
+        BOOL thunk;
+
+        memcpy( &rva, func, sizeof(rva) );
+        if (!rva || (rva >= dir->VirtualAddress && rva - dir->VirtualAddress < dir->Size)) continue;
+        thunk = hotpatch && rva >= hotpatch->VirtualAddress && rva - hotpatch->VirtualAddress < hotpatch->Misc.VirtualSize;
+        if (thunk)
+        {
+            DWORD disp;
+            entry = get_pe_data( image, size, sections, count, rva, 7, IMAGE_SCN_MEM_EXECUTE );
+            if (!entry || memcmp( entry, "\x8b\xff\xe9", 3 )) continue;
+            memcpy( &disp, entry + 3, sizeof(disp) );
+            rva += 7 + disp;
+        }
+
+        slot = rva >= 5 ? get_pe_data( image, size, sections, count, rva - 5, sizeof(old_slot),
+                                       IMAGE_SCN_MEM_EXECUTE ) : NULL;
+        if (slot && (!memcmp( slot, clang_slot, sizeof(old_slot) ) || !memcmp( slot, int3_slot, sizeof(old_slot) )))
+        {
+            if (lseek( fd, slot - image, SEEK_SET ) == -1 || write( fd, old_slot, sizeof(old_slot) ) != sizeof(old_slot))
+                fatal_perror( "Cannot update hotpatch slot in %s", file );
+        }
+        else if (thunk && (!slot || memcmp( slot, old_slot, sizeof(old_slot) )))
+        {
+            /* Keep the thunk for an import jump or a hotpatch prologue without
+             * sufficient prefix padding. Preserve special assembly entries,
+             * e.g. DbgBreakPoint, at their actual instruction address. */
+            entry = get_pe_data( image, size, sections, count, rva, 2, IMAGE_SCN_MEM_EXECUTE );
+            if (entry && (!memcmp( entry, "\xff\x25", 2 ) || !memcmp( entry, "\x8b\xff", 2 ))) continue;
+        }
+        if (thunk && (lseek( fd, func - image, SEEK_SET ) == -1 || write( fd, &rva, sizeof(rva) ) != sizeof(rva)))
+            fatal_perror( "Cannot update hotpatch export in %s", file );
+    }
+done:
+    free( image );
+}
+
 /*******************************************************************
  *         make_builtin_files
  */
@@ -1492,6 +1604,14 @@ void make_builtin_files( struct strarray files )
             if (header.e_lfanew < sizeof(header) + sizeof(builtin_signature))
                 fatal_error( "%s: Not enough space (%x) for Wine signature\n", file, header.e_lfanew );
             write( fd, builtin_signature, sizeof(builtin_signature) );
+
+            /* Read the machine first to avoid mapping other architectures. */
+            {
+                WORD machine;
+                if (lseek( fd, (off_t)header.e_lfanew + 4, SEEK_SET ) != -1 &&
+                    read( fd, &machine, sizeof(machine) ) == sizeof(machine) && machine == IMAGE_FILE_MACHINE_I386)
+                    fixup_i386_hotpatch( file, fd, header.e_lfanew );
+            }
 
             if (prefer_native)
             {

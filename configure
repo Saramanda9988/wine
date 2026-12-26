@@ -9036,6 +9036,9 @@ if eval test \"x\$"$as_ac_var"\" = x"yes"
 then :
   as_fn_append ${wine_arch}_EXTRACFLAGS " -fms-hotpatch"
                         as_fn_append ${wine_arch}_LDFLAGS " -fms-hotpatch"
+                        case $wine_arch in
+                          i386) as_fn_append ${wine_arch}_EXTRACFLAGS " -fpatchable-function-entry=8,6" ;;
+                        esac
 fi }
 
         { as_ac_var=`printf "%s\n" "ac_cv_${wine_arch}_cflags_-flarge-source-files -Wmisleading-indentation" | sed "$as_sed_sh"`

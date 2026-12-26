@@ -186,6 +186,7 @@ static bool fake_module;
 static bool large_address_aware;
 static bool wine_builtin;
 static bool unwind_tables;
+static bool ms_hotpatch;
 static bool strip;
 static bool compile_only;
 static bool skip_link;
@@ -1112,6 +1113,7 @@ static void build_spec_obj( const char *spec_file, const char *output_file,
         if (use_msvcrt) strarray_add(&spec_args, "-mno-cygwin");
         if (unwind_tables) strarray_add( &spec_args, "-fasynchronous-unwind-tables" );
     }
+    if (is_pe && wine_builtin && ms_hotpatch && target.cpu == CPU_i386) strarray_add( &spec_args, "-fms-hotpatch" );
     strarray_add(&spec_args, is_shared ? "--dll" : "--exe");
     if (fake_module)
     {
@@ -1735,7 +1737,10 @@ int main(int argc, char **argv)
 		    else if (!strcmp("-fno-asynchronous-unwind-tables", args.str[i]))
                         unwind_tables = false;
 		    else if (!strcmp("-fms-hotpatch", args.str[i]))
+                    {
+                        ms_hotpatch = true;
                         raw_linker_arg = 1;
+                    }
                     else if (!strcmp("-fPIC", args.str[i]) || !strcmp("-fpic", args.str[i]))
                         use_pic = true;
                     else if (!strcmp("-fno-PIC", args.str[i]) || !strcmp("-fno-pic", args.str[i]))
