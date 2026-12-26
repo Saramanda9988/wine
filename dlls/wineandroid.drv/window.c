@@ -978,7 +978,17 @@ BOOL ANDROID_CreateWindow( HWND hwnd )
 {
     TRACE( "%p\n", hwnd );
 
-    if (umeshu_bridge_is_active()) return TRUE;
+    if (umeshu_bridge_is_active())
+    {
+        if (hwnd == NtUserGetDesktopWindow())
+        {
+            UINT context = NtUserSetThreadDpiAwarenessContext( NTUSER_DPI_PER_MONITOR_AWARE );
+            NtUserClipCursor( NULL );
+            NtUserSetCursorPos( screen_width / 2, screen_height / 2 );
+            NtUserSetThreadDpiAwarenessContext( context );
+        }
+        return TRUE;
+    }
     if (hwnd == NtUserGetDesktopWindow())
     {
         struct android_win_data *data;
@@ -1270,6 +1280,8 @@ BOOL has_client_surface( HWND hwnd )
  */
 BOOL ANDROID_CreateDesktop( const WCHAR *name, UINT width, UINT height )
 {
+    if (umeshu_bridge_is_active()) return TRUE; /* display geometry comes from the handshake */
+
     /* wait until we receive the surface changed event */
     while (!screen_width)
     {

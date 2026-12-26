@@ -148,6 +148,12 @@ static uint16_t read_packet( int fd, union control_payload *p, int64_t deadline 
 
 /* A native pthread has no Wine TEB. Wake the owning Wine message queue and
  * perform all win32u operations there. Queues belong to GUI threads. */
+enum lifecycle_action
+{
+    ACTION_BACKGROUND = WM_WINE_FIRST_DRIVER_MSG + 1,
+    ACTION_FOREGROUND,
+};
+
 struct action
 {
     struct action *next;
@@ -169,6 +175,7 @@ struct primary_window
     struct list entry;
     HWND hwnd;
     struct gui_queue *queue;
+    BOOL minimized;
     struct window_rects rects;
 };
 static struct list windows = LIST_INIT(windows);
@@ -382,16 +389,38 @@ BOOL umeshu_bridge_process_events(void)
     for (; a; a = next)
     {
         RECT client;
-        BOOL valid;
+        BOOL valid, minimized;
         next = a->next;
         pthread_mutex_lock( &mutex );
         valid = primary && primary->hwnd == a->hwnd &&
                 (a->msg || (a->epoch == input_epoch && foreground && attached && !shutdown_requested));
+        minimized = valid && primary->minimized;
         if (valid) client = primary->rects.client;
         pthread_mutex_unlock( &mutex );
         if (valid)
         {
-            if (a->msg) NtUserPostMessage( a->hwnd, a->msg, 0, 0 );
+            if (minimized && !a->msg && a->input.kind == UMESHU_INPUT_MOUSE_DOWN)
+            {
+                /* The host sends input only to the selected peer. */
+                NtUserPostMessage( a->hwnd, WM_SYSCOMMAND, SC_RESTORE, 0 );
+            }
+            else if (a->msg == ACTION_FOREGROUND || a->msg == ACTION_BACKGROUND)
+            {
+                BOOL active = a->msg == ACTION_FOREGROUND;
+                if (a->hwnd == NtUserGetForegroundWindow())
+                {
+                    if (active && minimized)
+                        NtUserPostMessage( a->hwnd, WM_SYSCOMMAND, SC_RESTORE, 0 );
+                    else
+                    {
+                        NtUserPostMessage( a->hwnd, WM_ACTIVATEAPP, active, 0 );
+                        NtUserPostMessage( a->hwnd, WM_NCACTIVATE, active, 0 );
+                        NtUserPostMessage( a->hwnd, WM_ACTIVATE,
+                                           MAKEWPARAM( active ? WA_ACTIVE : WA_INACTIVE, minimized ), 0 );
+                    }
+                }
+            }
+            else if (a->msg) NtUserPostMessage( a->hwnd, a->msg, 0, 0 );
             else inject( a->hwnd, &client, &a->input );
         }
         free( a );
@@ -405,6 +434,9 @@ static void select_window( struct primary_window *w )
     if (primary != w) ++input_epoch;
     primary = w;
     full_redraw = TRUE;
+    /* Retain the host input route for a minimized primary until a new
+     * window takes over or the guest destroys it. */
+    if (w && w->minimized) return;
     if (w)
     {
         const RECT *r = &w->rects.client;
@@ -429,7 +461,15 @@ static void forget_window( struct primary_window *w )
 {
     list_remove( &w->entry );
     if (w == primary)
-        select_window( list_empty( &windows ) ? NULL : LIST_ENTRY( windows.next, struct primary_window, entry ) );
+    {
+        struct primary_window *next = NULL, *candidate;
+        LIST_FOR_EACH_ENTRY( candidate, &windows, struct primary_window, entry )
+        {
+            next = candidate;
+            if (!candidate->minimized) break;
+        }
+        select_window( next );
+    }
     free( w );
 }
 
@@ -454,8 +494,8 @@ void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *rects, 
 {
     struct primary_window *w;
     HWND focus;
-    BOOL changed;
-    if (!(style & WS_VISIBLE) || (style & (WS_MINIMIZE | WS_CHILD)) || IsRectEmpty( &rects->client ) ||
+    BOOL changed, minimized = !!(style & WS_MINIMIZE);
+    if (!(style & WS_VISIBLE) || (style & WS_CHILD) || (!minimized && IsRectEmpty( &rects->client )) ||
         NtUserGetAncestor( hwnd, GA_PARENT ) != NtUserGetDesktopWindow())
     {
         umeshu_bridge_destroy_window( hwnd );
@@ -466,12 +506,15 @@ void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *rects, 
     pthread_mutex_lock( &mutex );
     if (!(w = find_window( hwnd )))
     {
-        if (!(w = calloc( 1, sizeof(*w) ))) goto done;
+        if (minimized || !(w = calloc( 1, sizeof(*w) ))) goto done;
         w->hwnd = hwnd;
         w->queue = &gui;
         list_add_head( &windows, &w->entry );
     }
-    changed = !EqualRect( &w->rects.client, &rects->client ) || !EqualRect( &w->rects.visible, &rects->visible );
+    changed = w->minimized != minimized || !EqualRect( &w->rects.client, &rects->client ) ||
+              !EqualRect( &w->rects.visible, &rects->visible );
+    if (w == primary && w->minimized != minimized) ++input_epoch;
+    w->minimized = minimized;
     w->rects = *rects;
     if (!primary || (w != primary && hwnd == focus) || (w == primary && changed)) select_window( w );
 done:
@@ -580,10 +623,12 @@ static void *control_reader( void *unused )
             switch (p.lifecycle.command)
             {
             case UMESHU_LIFECYCLE_PREPARE_BACKGROUND:
+                if (foreground) enqueue( ACTION_BACKGROUND, NULL );
                 foreground = FALSE;
                 ++input_epoch;
                 break;
             case UMESHU_LIFECYCLE_RESUME_FOREGROUND:
+                if (!foreground) enqueue( ACTION_FOREGROUND, NULL );
                 foreground = full_redraw = TRUE;
                 enqueue( WM_ANDROID_REFRESH, NULL );
                 break;
@@ -845,7 +890,7 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
     HWND focus = NtUserGetForegroundWindow();
     if (focus && focus != surface->hwnd) return TRUE;
     pthread_mutex_lock( &mutex );
-    if (!primary || surface->hwnd != primary->hwnd || !foreground || !attached || shutdown_requested) goto done;
+    if (!primary || primary->minimized || surface->hwnd != primary->hwnd || !foreground || !attached || shutdown_requested) goto done;
     client = primary->rects.client;
     width = client.right - client.left;
     height = client.bottom - client.top;
