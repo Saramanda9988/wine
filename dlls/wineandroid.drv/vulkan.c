@@ -35,61 +35,71 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(vulkan);
 
-struct android_vk_client_surface
+static struct android_client_surface *impl_from_client_surface( struct client_surface *client )
 {
-    struct client_surface client;
-    struct ANativeWindow *window;
-};
-
-static struct android_vk_client_surface *impl_from_client_surface( struct client_surface *client )
-{
-    return CONTAINING_RECORD( client, struct android_vk_client_surface, client );
+    return CONTAINING_RECORD( client, struct android_client_surface, client );
 }
 
-static void android_vk_client_surface_destroy( struct client_surface *client )
+static void android_client_surface_destroy( struct client_surface *client )
 {
-    struct android_vk_client_surface *surface = impl_from_client_surface( client );
+    struct android_client_surface *surface = impl_from_client_surface( client );
 
     TRACE( "%s window %p\n", debugstr_client_surface( client ), surface->window );
 
     if (surface->window)
     {
+        if (!__atomic_load_n( &surface->detached, __ATOMIC_ACQUIRE ))
+            umeshu_bridge_detach_vulkan_window( surface->window );
         surface->window->common.decRef( &surface->window->common );
         surface->window = NULL;
     }
 }
 
-static void android_vk_client_surface_detach( struct client_surface *client )
+/* win32u publishes the client before the native surface is created. Pair
+ * the two stores and loads so either bind or detach observes the other,
+ * even when the HWND goes away during creation. The client owns the
+ * native reference until destroy, including after detach. */
+void android_bind_client_surface( struct android_client_surface *surface, ANativeWindow *window )
 {
-    TRACE( "%s\n", debugstr_client_surface( client ) );
+    __atomic_store_n( &surface->window, window, __ATOMIC_SEQ_CST );
+    if (__atomic_load_n( &surface->detached, __ATOMIC_SEQ_CST ))
+        umeshu_bridge_detach_vulkan_window( window );
 }
 
-static void android_vk_client_surface_update( struct client_surface *client )
+static void android_client_surface_detach( struct client_surface *client )
 {
-    struct android_vk_client_surface *surface = impl_from_client_surface( client );
+    struct android_client_surface *surface = impl_from_client_surface( client );
 
-    if (surface->window)
-        umeshu_bridge_update_vulkan_window( surface->window, surface->client.hwnd );
+    __atomic_store_n( &surface->detached, TRUE, __ATOMIC_SEQ_CST );
+    umeshu_bridge_detach_vulkan_window( __atomic_load_n( &surface->window, __ATOMIC_SEQ_CST ) );
 }
 
-static void android_vk_client_surface_present( struct client_surface *client, HDC hdc )
+static void android_client_surface_update( struct client_surface *client )
 {
-    /* Presentation is driven by ANativeWindow::queueBuffer during vkQueuePresentKHR. */
+    struct android_client_surface *surface = impl_from_client_surface( client );
+    ANativeWindow *window = __atomic_load_n( &surface->window, __ATOMIC_ACQUIRE );
+
+    if (window) umeshu_bridge_update_vulkan_window( window, client->hwnd );
 }
 
-static const struct client_surface_funcs android_vk_client_surface_funcs =
+static void android_client_surface_present( struct client_surface *client, HDC hdc )
 {
-    .destroy = android_vk_client_surface_destroy,
-    .detach = android_vk_client_surface_detach,
-    .update = android_vk_client_surface_update,
-    .present = android_vk_client_surface_present,
+    /* Presentation is driven by ANativeWindow::queueBuffer for both Vulkan and EGL. */
+}
+
+const struct client_surface_funcs android_client_surface_funcs =
+{
+    .destroy = android_client_surface_destroy,
+    .detach = android_client_surface_detach,
+    .update = android_client_surface_update,
+    .present = android_client_surface_present,
 };
 
 static VkResult android_vulkan_surface_create( HWND hwnd, const struct vulkan_instance *instance, VkSurfaceKHR *handle,
                                                struct client_surface **client )
 {
     VkAndroidSurfaceCreateInfoKHR create_info_host;
-    struct android_vk_client_surface *surface;
+    struct android_client_surface *surface;
     struct ANativeWindow *window;
     VkResult res;
 
@@ -101,7 +111,7 @@ static VkResult android_vulkan_surface_create( HWND hwnd, const struct vulkan_in
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
 
-    if (!(surface = client_surface_create( sizeof(*surface), &android_vk_client_surface_funcs, hwnd )))
+    if (!(surface = client_surface_create( sizeof(*surface), &android_client_surface_funcs, hwnd )))
         return VK_ERROR_OUT_OF_HOST_MEMORY;
 
     if (!(window = umeshu_bridge_create_vulkan_window( hwnd )))
@@ -125,7 +135,7 @@ static VkResult android_vulkan_surface_create( HWND hwnd, const struct vulkan_in
         return res;
     }
 
-    surface->window = window;
+    android_bind_client_surface( surface, window );
     *client = &surface->client;
 
     TRACE( "Created surface=0x%s, client=%p, window=%p\n", wine_dbgstr_longlong(*handle), *client, window );

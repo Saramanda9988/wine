@@ -62,7 +62,6 @@ _Static_assert( sizeof(struct umeshu_gl_surface_desc) == 32, "umeshu_gl_surface_
 
 static const struct egl_platform *egl;
 static const struct opengl_funcs *funcs;
-static const struct client_surface_funcs android_client_surface_funcs;
 static const struct opengl_drawable_funcs android_drawable_funcs;
 
 static BOOL umeshu_gl_active;
@@ -71,17 +70,6 @@ static int32_t (*p_umeshu_gl_create_surface)( const struct umeshu_gl_surface_des
 static int32_t (*p_umeshu_gl_destroy_surface)( uint64_t surface );
 static int32_t (*p_umeshu_gl_swap_buffers)( uint64_t surface );
 static int32_t (*p_umeshu_gl_set_swap_interval)( int32_t interval );
-
-struct android_gl_client_surface
-{
-    struct client_surface client;
-    ANativeWindow *window;
-};
-
-static struct android_gl_client_surface *impl_from_client_surface( struct client_surface *client )
-{
-    return CONTAINING_RECORD( client, struct android_gl_client_surface, client );
-}
 
 struct gl_drawable
 {
@@ -153,7 +141,7 @@ static BOOL android_surface_create( HWND hwnd, int format, struct opengl_drawabl
     {
         static const int attribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
         EGLConfig config = egl_config_for_format( format );
-        struct android_gl_client_surface *surface;
+        struct android_client_surface *surface;
 
         if (!(surface = client_surface_create( sizeof(*surface), &android_client_surface_funcs, hwnd ))) return FALSE;
         gl = opengl_drawable_create( sizeof(*gl), &android_drawable_funcs, format, &surface->client );
@@ -162,7 +150,7 @@ static BOOL android_surface_create( HWND hwnd, int format, struct opengl_drawabl
 
         if (umeshu_gl_active)
         {
-            ANativeWindow *window = umeshu_bridge_create_vulkan_window( surface->client.hwnd );
+            ANativeWindow *window = umeshu_bridge_create_vulkan_window( hwnd );
 
             if (window)
             {
@@ -180,7 +168,7 @@ static BOOL android_surface_create( HWND hwnd, int format, struct opengl_drawabl
                     return FALSE;
                 }
 
-                surface->window = window;
+                android_bind_client_surface( surface, window );
                 window->common.incRef( &window->common );
                 gl->window = window;
             }
@@ -284,43 +272,6 @@ static struct opengl_driver_funcs android_driver_funcs =
     .p_get_proc_address = android_get_proc_address,
     .p_init_wgl_extensions = android_init_wgl_extensions,
     .p_surface_create = android_surface_create,
-};
-
-static void android_client_surface_destroy( struct client_surface *client )
-{
-    struct android_gl_client_surface *surface = impl_from_client_surface( client );
-
-    TRACE( "%s window %p\n", debugstr_client_surface( client ), surface->window );
-
-    if (surface->window)
-    {
-        surface->window->common.decRef( &surface->window->common );
-        surface->window = NULL;
-    }
-}
-
-static void android_client_surface_detach( struct client_surface *client )
-{
-}
-
-static void android_client_surface_update( struct client_surface *client )
-{
-    struct android_gl_client_surface *surface = impl_from_client_surface( client );
-
-    if (surface->window)
-        umeshu_bridge_update_vulkan_window( surface->window, surface->client.hwnd );
-}
-
-static void android_client_surface_present( struct client_surface *client, HDC hdc )
-{
-}
-
-static const struct client_surface_funcs android_client_surface_funcs =
-{
-    .destroy = android_client_surface_destroy,
-    .detach = android_client_surface_detach,
-    .update = android_client_surface_update,
-    .present = android_client_surface_present,
 };
 
 static const struct opengl_drawable_funcs android_drawable_funcs =

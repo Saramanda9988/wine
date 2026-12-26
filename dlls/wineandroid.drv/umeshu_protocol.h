@@ -1,6 +1,6 @@
 /*
  * Umeshu cross-process wire protocol between game process (wineandroid.drv,
- * umeshu-wsi, wineaaudio.drv) and host Android process (umeshu-host).
+ * umeshu_vk_loader, wineaaudio.drv) and host Android process (umeshu-host).
  *
  * Must stay strictly synchronized with crates/umeshu-protocol/src/lib.rs.
  * Any incompatible wire layout change MUST increment UMESHU_PROTOCOL_VERSION.
@@ -76,7 +76,14 @@ enum umeshu_window_state {
     UMESHU_WINDOW_VISIBLE_PRIMARY = 1,
     UMESHU_WINDOW_RESIZED         = 2,
     UMESHU_WINDOW_DESTROYED       = 3,
+    UMESHU_WINDOW_VISIBLE_POPUP   = 4,
 };
+
+/* Backward-compatible v2 flag bits carried in umeshu_window_geometry_payload.reserved. */
+#define UMESHU_WINDOW_FLAG_POPUP              (1u << 0)
+#define UMESHU_WINDOW_FLAG_MODAL              (1u << 1)
+#define UMESHU_WINDOW_FLAG_DISABLED           (1u << 2)
+#define UMESHU_WINDOW_FLAG_SWAPCHAIN_INACTIVE (1u << 3)
 
 enum umeshu_mouse_button {
     UMESHU_MOUSE_LEFT   = 1,

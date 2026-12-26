@@ -1111,6 +1111,17 @@ void ANDROID_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UI
 }
 
 
+/* EnableWindow can change WS_DISABLED without a position or activation event. */
+void ANDROID_SetWindowStyle( HWND hwnd, INT offset, STYLESTRUCT *style )
+{
+    if (!umeshu_bridge_is_active() || offset != GWL_STYLE) return;
+    if ((style->styleOld & WS_VISIBLE) && !(style->styleNew & WS_VISIBLE))
+        umeshu_bridge_destroy_window( hwnd );
+    else if ((style->styleOld ^ style->styleNew) & WS_DISABLED)
+        umeshu_bridge_set_disabled( hwnd, !!(style->styleNew & WS_DISABLED) );
+}
+
+
 /***********************************************************************
  *           ANDROID_ShowWindow
  */
