@@ -121,9 +121,39 @@ static aaudio_performance_mode_t configured_performance_mode(void)
         if (!strcmp(env, "normal") || !strcmp(env, "none")) return AAUDIO_PERFORMANCE_MODE_NONE;
     }
     env = getenv("UMESHU_AUDIO_LOW_LATENCY");
+    if (env && env[0] == '0' && env[1] == '\0')
+        return AAUDIO_PERFORMANCE_MODE_NONE;
     if (env && env[0] == '1' && env[1] == '\0')
         return AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
-    return AAUDIO_PERFORMANCE_MODE_NONE;
+    return AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+}
+
+static int64_t monotonic_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static int64_t record_cb_telemetry(_Atomic int64_t *last_cb_mono_ns,
+                                   _Atomic uint64_t *cb_count,
+                                   _Atomic int64_t *cb_dt_min_us,
+                                   _Atomic int64_t *cb_dt_max_us)
+{
+    int64_t now_ns = monotonic_now_ns();
+    int64_t prev_ns = atomic_exchange_explicit(last_cb_mono_ns, now_ns, memory_order_relaxed);
+    if (prev_ns > 0 && now_ns >= prev_ns)
+    {
+        int64_t dt_us = (now_ns - prev_ns) / 1000;
+        int64_t cur_min = atomic_load_explicit(cb_dt_min_us, memory_order_relaxed);
+        int64_t cur_max = atomic_load_explicit(cb_dt_max_us, memory_order_relaxed);
+        if (dt_us < cur_min)
+            atomic_store_explicit(cb_dt_min_us, dt_us, memory_order_relaxed);
+        if (dt_us > cur_max)
+            atomic_store_explicit(cb_dt_max_us, dt_us, memory_order_relaxed);
+    }
+    atomic_fetch_add_explicit(cb_count, 1, memory_order_release);
+    return now_ns;
 }
 
 static BOOL configured_mixer_enabled(void)
@@ -153,6 +183,10 @@ struct mixer_bus
     _Atomic int disconnected;
     _Atomic unsigned int cb_active;
     _Atomic int32_t last_cb_frames;
+    _Atomic int64_t last_cb_mono_ns;
+    _Atomic uint64_t cb_count;
+    _Atomic int64_t cb_dt_min_us;
+    _Atomic int64_t cb_dt_max_us;
     BOOL slot_reserved[MAX_MIXER_STREAMS];
     struct stream *_Atomic slots[MAX_MIXER_STREAMS];
 };
@@ -176,7 +210,7 @@ struct stream
     REFERENCE_TIME period;
     unsigned int rate, channels, align, capacity, reserved, burst_frames;
     DWORD flags;
-    UINT64 device_base, device_position, reported_underruns;
+    UINT64 device_base, device_position, reported_underruns, last_reported_frames;
     BOOL started, invalid, quit;
     BYTE *local_buffer, *wrap_buffer;
 
@@ -184,13 +218,19 @@ struct stream
      * Publish samples before advancing written, and finish copying before
      * advancing played. Only Reset, with the callback stopped, rewinds them. */
     _Atomic UINT64 written, played, underruns;
+    _Atomic int64_t played_cb_ns;
     _Atomic float gain[8];
     _Atomic int disconnected;
     _Atomic int active; /* 1 when stream is started on its shared mixer_bus. */
     _Atomic int32_t last_cb_frames;
+    _Atomic int64_t last_cb_mono_ns;
+    _Atomic uint64_t cb_count;
+    _Atomic int64_t cb_dt_min_us;
+    _Atomic int64_t cb_dt_max_us;
 };
 
 C_ASSERT(__atomic_always_lock_free(sizeof(UINT64), 0));
+C_ASSERT(__atomic_always_lock_free(sizeof(int64_t), 0));
 C_ASSERT(__atomic_always_lock_free(sizeof(int32_t), 0));
 C_ASSERT(__atomic_always_lock_free(sizeof(float), 0));
 C_ASSERT(__atomic_always_lock_free(sizeof(struct stream *), 0));
@@ -389,8 +429,10 @@ static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *u
     UINT64 played, written;
     unsigned int frames, offset, first, channel;
     size_t i;
+    int64_t cb_now_ns;
 
     if (count <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    cb_now_ns = record_cb_telemetry(&s->last_cb_mono_ns, &s->cb_count, &s->cb_dt_min_us, &s->cb_dt_max_us);
     atomic_store_explicit(&s->last_cb_frames, count, memory_order_relaxed);
 
     played = atomic_load_explicit(&s->played, memory_order_relaxed);
@@ -399,11 +441,15 @@ static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *u
     offset = played % s->capacity;
     first = min(frames, s->capacity - offset);
 
-    copy_pcm(data, s->local_buffer + (size_t)offset * s->align, (size_t)first * s->channels, s->client_format);
-    if (frames > first)
-        copy_pcm((BYTE *)data + (size_t)first * s->output_align, s->local_buffer,
-                 (size_t)(frames - first) * s->channels, s->client_format);
-    atomic_store_explicit(&s->played, played + frames, memory_order_release);
+    if (frames > 0)
+    {
+        copy_pcm(data, s->local_buffer + (size_t)offset * s->align, (size_t)first * s->channels, s->client_format);
+        if (frames > first)
+            copy_pcm((BYTE *)data + (size_t)first * s->output_align, s->local_buffer,
+                     (size_t)(frames - first) * s->channels, s->client_format);
+        atomic_store_explicit(&s->played_cb_ns, cb_now_ns, memory_order_relaxed);
+        atomic_store_explicit(&s->played, played + frames, memory_order_release);
+    }
     for (channel = 0; channel < s->channels; ++channel)
     {
         float gain = atomic_load_explicit(&s->gain[channel], memory_order_relaxed);
@@ -433,8 +479,10 @@ static aaudio_data_callback_result_t mixer_data_callback(AAudioStream *output, v
     struct mixer_bus *bus = user;
     float *out = data;
     unsigned int i, mixed = 0;
+    int64_t cb_now_ns;
 
     if (count <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    cb_now_ns = record_cb_telemetry(&bus->last_cb_mono_ns, &bus->cb_count, &bus->cb_dt_min_us, &bus->cb_dt_max_us);
     atomic_store_explicit(&bus->last_cb_frames, count, memory_order_relaxed);
 
     memset(out, 0, (size_t)count * 2 * sizeof(float));
@@ -463,6 +511,7 @@ static aaudio_data_callback_result_t mixer_data_callback(AAudioStream *output, v
             if (frames > first)
                 mix_pcm_stereo_f32(out + (size_t)first * 2, s->local_buffer,
                                    frames - first, s->channels, s->client_format, gain_l, gain_r);
+            atomic_store_explicit(&s->played_cb_ns, cb_now_ns, memory_order_relaxed);
             atomic_store_explicit(&s->played, played + frames, memory_order_release);
             if (gain_l != 0.0f || gain_r != 0.0f) mixed++;
         }
@@ -504,12 +553,14 @@ static void configure_hw_buffer(AAudioStream *stream, unsigned int rate, aaudio_
     int32_t burst, cap, cur, desired;
     UINT64 target;
 
-    if (mode == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) return;
     burst = AAudioStream_getFramesPerBurst(stream);
     cap = AAudioStream_getBufferCapacityInFrames(stream);
     cur = AAudioStream_getBufferSizeInFrames(stream);
     if (burst <= 0 || cap <= 0) return;
-    target = max((UINT64)burst * 3, (UINT64)rate * 40 / 1000);
+    if (mode == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY)
+        target = max((UINT64)burst * 4, (UINT64)rate * 16 / 1000);
+    else
+        target = max((UINT64)burst * 3, (UINT64)rate * 40 / 1000);
     if (target > (UINT64)cap) target = (UINT64)cap;
     desired = (int32_t)target;
     if (desired > cur)
@@ -554,12 +605,13 @@ static aaudio_result_t open_mixer_output(struct mixer_bus *bus)
     if (ret == AAUDIO_OK)
     {
         int32_t cap;
-        configure_hw_buffer(bus->output, bus->rate, mode);
+        aaudio_performance_mode_t actual_mode = AAudioStream_getPerformanceMode(bus->output);
+        configure_hw_buffer(bus->output, bus->rate, actual_mode);
         bus->burst_frames = AAudioStream_getFramesPerBurst(bus->output);
         bus->hw_buf_frames = AAudioStream_getBufferSizeInFrames(bus->output);
         cap = AAudioStream_getBufferCapacityInFrames(bus->output);
-        aaudio_diag_log("open_mixer_output: rate=%u burst=%d hw_buf=%d cb_frames_req=%d cap=%d mode=%d",
-                        bus->rate, bus->burst_frames, bus->hw_buf_frames, cb_frames, cap, (int)mode);
+        aaudio_diag_log("open_mixer_output: rate=%u burst=%d hw_buf=%d cb_frames_req=%d cap=%d mode=%d actual_mode=%d",
+                        bus->rate, bus->burst_frames, bus->hw_buf_frames, cb_frames, cap, (int)mode, (int)actual_mode);
     }
     return ret;
 }
@@ -579,6 +631,7 @@ static void recover_mixer_bus_locked(struct mixer_bus *bus)
     }
     atomic_store_explicit(&bus->disconnected, AAUDIO_OK, memory_order_release);
     atomic_store_explicit(&bus->last_cb_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&bus->last_cb_mono_ns, 0, memory_order_relaxed);
     bus->device_base = bus->device_position;
     ret = open_mixer_output(bus);
     if (ret == AAUDIO_OK && bus->active_count > 0)
@@ -658,6 +711,10 @@ static struct mixer_bus *mixer_acquire_bus(unsigned int rate, unsigned int *slot
         atomic_init(&bus->disconnected, AAUDIO_OK);
         atomic_init(&bus->cb_active, 0);
         atomic_init(&bus->last_cb_frames, 0);
+        atomic_init(&bus->last_cb_mono_ns, 0);
+        atomic_init(&bus->cb_count, 0);
+        atomic_init(&bus->cb_dt_min_us, INT64_MAX);
+        atomic_init(&bus->cb_dt_max_us, 0);
         for (slot = 0; slot < MAX_MIXER_STREAMS; ++slot)
             atomic_init(&bus->slots[slot], NULL);
         if (open_mixer_output(bus) != AAUDIO_OK)
@@ -788,12 +845,13 @@ static aaudio_result_t open_output(struct stream *s)
     if (ret == AAUDIO_OK)
     {
         int32_t burst, hw_buf, cap;
-        configure_hw_buffer(s->output, s->rate, mode);
+        aaudio_performance_mode_t actual_mode = AAudioStream_getPerformanceMode(s->output);
+        configure_hw_buffer(s->output, s->rate, actual_mode);
         burst = AAudioStream_getFramesPerBurst(s->output);
         hw_buf = AAudioStream_getBufferSizeInFrames(s->output);
         cap = AAudioStream_getBufferCapacityInFrames(s->output);
-        aaudio_diag_log("open_output: rate=%u ch=%u burst=%d hw_buf=%d cb_frames_req=%d cap=%d mode=%d",
-                        s->rate, s->channels, burst, hw_buf, cb_frames, cap, (int)mode);
+        aaudio_diag_log("open_output: rate=%u ch=%u burst=%d hw_buf=%d cb_frames_req=%d cap=%d mode=%d actual_mode=%d",
+                        s->rate, s->channels, burst, hw_buf, cb_frames, cap, (int)mode, (int)actual_mode);
     }
     return ret;
 }
@@ -879,9 +937,14 @@ static NTSTATUS aaudio_create_stream(void *args)
     atomic_init(&s->played, 0);
     atomic_init(&s->written, 0);
     atomic_init(&s->underruns, 0);
+    atomic_init(&s->played_cb_ns, 0);
     atomic_init(&s->disconnected, AAUDIO_OK);
     atomic_init(&s->active, 0);
     atomic_init(&s->last_cb_frames, 0);
+    atomic_init(&s->last_cb_mono_ns, 0);
+    atomic_init(&s->cb_count, 0);
+    atomic_init(&s->cb_dt_min_us, INT64_MAX);
+    atomic_init(&s->cb_dt_max_us, 0);
 
     if (stream_can_use_mixer(s))
         s->bus = mixer_acquire_bus(s->rate, &s->bus_slot, &burst, &hw_buf);
@@ -968,6 +1031,7 @@ static void recover_output(struct stream *s)
     s->output = NULL;
     atomic_store(&s->disconnected, AAUDIO_OK);
     atomic_store_explicit(&s->last_cb_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&s->last_cb_mono_ns, 0, memory_order_relaxed);
     s->device_base = s->device_position;
     ret = open_output(s);
     if (ret == AAUDIO_OK && s->started) ret = AAudioStream_requestStart(s->output);
@@ -985,7 +1049,7 @@ static NTSTATUS aaudio_timer_loop(void *args)
     struct stream *s = get_stream(p->stream);
     int64_t period_ns = s->period * 100;
     UINT64 target_frames = max((UINT64)s->rate * 80 / 1000, (UINT64)s->burst_frames * 4);
-    BOOL logged_cb = FALSE;
+    BOOL logged_cb = FALSE, logged_cb_stats = FALSE;
     unsigned int underrun_logs = 0;
 
     if (period_ns < 5000000) period_ns = 5000000;
@@ -1008,6 +1072,9 @@ static NTSTATUS aaudio_timer_loop(void *args)
             int32_t actual_cb_frames = s->bus
                 ? atomic_load_explicit(&s->bus->last_cb_frames, memory_order_relaxed)
                 : atomic_load_explicit(&s->last_cb_frames, memory_order_relaxed);
+            uint64_t cb_count = s->bus
+                ? atomic_load_explicit(&s->bus->cb_count, memory_order_acquire)
+                : atomic_load_explicit(&s->cb_count, memory_order_acquire);
 
             if (!logged_cb && actual_cb_frames > 0)
             {
@@ -1015,6 +1082,24 @@ static NTSTATUS aaudio_timer_loop(void *args)
                                 actual_cb_frames, (unsigned long long)buffered, s->capacity,
                                 (unsigned long long)underruns, s->rate);
                 logged_cb = TRUE;
+            }
+            if (!logged_cb_stats && cb_count >= 100)
+            {
+                int64_t dt_min_us = s->bus
+                    ? atomic_load_explicit(&s->bus->cb_dt_min_us, memory_order_relaxed)
+                    : atomic_load_explicit(&s->cb_dt_min_us, memory_order_relaxed);
+                int64_t dt_max_us = s->bus
+                    ? atomic_load_explicit(&s->bus->cb_dt_max_us, memory_order_relaxed)
+                    : atomic_load_explicit(&s->cb_dt_max_us, memory_order_relaxed);
+                if (dt_min_us == INT64_MAX) dt_min_us = 0;
+                aaudio_diag_log("cb_stats: count=%llu dt_min_us=%lld dt_max_us=%lld actual_cb_frames=%d buffered=%llu underruns=%llu",
+                                (unsigned long long)cb_count,
+                                (long long)dt_min_us,
+                                (long long)dt_max_us,
+                                actual_cb_frames,
+                                (unsigned long long)buffered,
+                                (unsigned long long)underruns);
+                logged_cb_stats = TRUE;
             }
             if (underruns != s->reported_underruns)
             {
@@ -1042,7 +1127,7 @@ static NTSTATUS aaudio_timer_loop(void *args)
             if (s->quit) break;
             active = s->started && !stream_is_invalid(s);
         }
-        if (active && (s->event || !s->bus))
+        if (active && (s->event || !s->bus || !logged_cb_stats))
         {
             /* Polling-mode direct streams only need occasional disconnect checks. */
             int64_t wait_ns = 250000000;
@@ -1088,6 +1173,7 @@ static NTSTATUS aaudio_start(void *args)
     if (s->started) return finish(s, &p->result, AUDCLNT_E_NOT_STOPPED);
     if ((s->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) && !s->event)
         return finish(s, &p->result, AUDCLNT_E_EVENTHANDLE_NOT_SET);
+    atomic_store_explicit(&s->played_cb_ns, 0, memory_order_release);
     if (s->bus)
     {
         struct mixer_bus *bus = s->bus;
@@ -1102,6 +1188,7 @@ static NTSTATUS aaudio_start(void *args)
         bus->active_count++;
         if (bus->active_count == 1 && !bus->started)
         {
+            atomic_store_explicit(&bus->last_cb_mono_ns, 0, memory_order_relaxed);
             if (AAudioStream_requestStart(bus->output) != AAUDIO_OK)
             {
                 atomic_store_explicit(&s->active, 0, memory_order_seq_cst);
@@ -1113,8 +1200,12 @@ static NTSTATUS aaudio_start(void *args)
         }
         pthread_mutex_unlock(&bus->lock);
     }
-    else if (AAudioStream_requestStart(s->output) != AAUDIO_OK)
-        return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    else
+    {
+        atomic_store_explicit(&s->last_cb_mono_ns, 0, memory_order_relaxed);
+        if (AAudioStream_requestStart(s->output) != AAUDIO_OK)
+            return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+    }
     s->started = TRUE;
     pthread_cond_signal(&s->wake_cond);
     return finish(s, &p->result, S_OK);
@@ -1182,6 +1273,8 @@ static NTSTATUS aaudio_reset(void *args)
         return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
     atomic_store(&s->written, 0);
     atomic_store(&s->played, 0);
+    atomic_store_explicit(&s->played_cb_ns, 0, memory_order_release);
+    s->last_reported_frames = 0;
     return finish(s, &p->result, S_OK);
 }
 
@@ -1319,7 +1412,33 @@ static NTSTATUS aaudio_get_position(void *args)
         else hr = S_FALSE; /* No hardware timestamp before the first burst. */
         *p->pos = s->device_position;
     }
-    else *p->pos = atomic_load(&s->played) * s->align;
+    else
+    {
+        UINT64 played = atomic_load_explicit(&s->played, memory_order_acquire);
+        UINT64 written = atomic_load_explicit(&s->written, memory_order_acquire);
+        int64_t cb_ns = atomic_load_explicit(&s->played_cb_ns, memory_order_acquire);
+        UINT64 pos_frames = played;
+
+        if (s->started && cb_ns > 0 && played < written)
+        {
+            int64_t elapsed_ns = monotonic_now_ns() - cb_ns;
+            if (elapsed_ns > 0)
+            {
+                UINT64 max_interp_frames = max((UINT64)s->burst_frames, (UINT64)s->rate * 40 / 1000);
+                UINT64 remaining = written - played;
+                UINT64 cap_frames = min(remaining, max_interp_frames);
+                UINT64 interp = ((UINT64)elapsed_ns / 1000000000ULL) * s->rate +
+                                (((UINT64)elapsed_ns % 1000000000ULL) * s->rate) / 1000000000ULL;
+                pos_frames = played + min(interp, cap_frames);
+            }
+        }
+        if (pos_frames < s->last_reported_frames)
+            pos_frames = s->last_reported_frames;
+        if (pos_frames > written)
+            pos_frames = written;
+        s->last_reported_frames = pos_frames;
+        *p->pos = pos_frames * s->align;
+    }
     if (p->qpctime)
     {
         NtQueryPerformanceCounter(&counter, &frequency);
