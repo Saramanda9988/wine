@@ -1250,6 +1250,18 @@ done:
 #endif
 
 #ifdef __ANDROID__
+static BOOL android_ascii_prefix_eq( const char *s, const char *lower_prefix, size_t len )
+{
+    size_t i;
+    for (i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != (unsigned char)lower_prefix[i]) return FALSE;
+    }
+    return TRUE;
+}
+
 static const char *strip_android_dosdevices_z( const char *path )
 {
     const char *p = path;
@@ -1261,11 +1273,37 @@ static const char *strip_android_dosdevices_z( const char *path )
         p = z + 14;
         while (p[0] == '/' && p[1] == '/') p++;
     }
-    if (!strncmp( p, "/storage/emulated/", 18 ) ||
-        !strncmp( p, "/sdcard/", 8 ) ||
-        !strcmp( p, "/storage/emulated" ) ||
-        !strcmp( p, "/sdcard" ))
+    if (android_ascii_prefix_eq( p, "/storage/emulated", 17 ) && (p[17] == '/' || p[17] == 0))
         return p;
+    if (android_ascii_prefix_eq( p, "/sdcard", 7 ) && (p[7] == '/' || p[7] == 0))
+        return p;
+    return NULL;
+}
+
+/* Normalize case-folded Android external storage mount prefixes (e.g. from
+ * MoleBox uppercasing Z:\STORAGE\EMULATED\0\...) so fstatat() succeeds without
+ * opendir("/") which SELinux denies with EACCES on Android. */
+static const char *normalize_android_dosdevices_z_prefix( char *path )
+{
+    char *p = path;
+    char *z;
+
+    if (!p) return NULL;
+    if ((z = strstr( p, "/dosdevices/z:" )) || (z = strstr( p, "/dosdevices/Z:" )))
+    {
+        p = z + 14;
+        while (p[0] == '/' && p[1] == '/') p++;
+    }
+    if (android_ascii_prefix_eq( p, "/storage/emulated", 17 ) && (p[17] == '/' || p[17] == 0))
+    {
+        memcpy( p, "/storage/emulated", 17 );
+        return p;
+    }
+    if (android_ascii_prefix_eq( p, "/sdcard", 7 ) && (p[7] == '/' || p[7] == 0))
+    {
+        memcpy( p, "/sdcard", 7 );
+        return p;
+    }
     return NULL;
 }
 
@@ -3396,6 +3434,24 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
     {
         unix_name[pos + ret] = 0;
         if (!fstatat( root_fd, unix_name, &st, 0 )) return STATUS_SUCCESS;
+        /* Fast case-insensitive fallback to ASCII lowercase before opendir().
+         * On Android, parent mount dirs (/, /storage, /storage/emulated, /data,
+         * /data/user) are searchable (+x) but SELinux denies opendir() with EACCES. */
+        if (!check_case)
+        {
+            int i;
+            BOOL had_upper = FALSE;
+            for (i = 0; i < ret; i++)
+            {
+                unsigned char c = (unsigned char)unix_name[pos + i];
+                if (c >= 'A' && c <= 'Z')
+                {
+                    unix_name[pos + i] = (char)(c + ('a' - 'A'));
+                    had_upper = TRUE;
+                }
+            }
+            if (had_upper && !fstatat( root_fd, unix_name, &st, 0 )) return STATUS_SUCCESS;
+        }
     }
     if (check_case) goto not_found;  /* we want an exact match */
 
@@ -4001,15 +4057,17 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
         unix_name[pos + 1 + ret] = 0;
         for (p = unix_name + pos ; *p; p++) if (*p == '\\') *p = '/';
 #ifdef __ANDROID__
-        if (root_fd == AT_FDCWD &&
-            (disposition == FILE_OPEN || disposition == FILE_OVERWRITE) &&
-            !open_reparse &&
-            !has_tilde( name, name_len ))
+        if (root_fd == AT_FDCWD && !is_unix)
         {
-            android_ext = strip_android_dosdevices_z( unix_name );
-            if (android_ext)
+            const char *norm = normalize_android_dosdevices_z_prefix( unix_name );
+            if (norm &&
+                (disposition == FILE_OPEN || disposition == FILE_OVERWRITE) &&
+                !open_reparse &&
+                !has_tilde( name, name_len ))
             {
-                NTSTATUS cached_status = android_dir_cache_check( android_ext );
+                NTSTATUS cached_status;
+                android_ext = norm;
+                cached_status = android_dir_cache_check( android_ext );
                 if (cached_status != STATUS_SUCCESS) return cached_status;
             }
         }
