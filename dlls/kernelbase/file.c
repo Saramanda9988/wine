@@ -1342,7 +1342,7 @@ HANDLE WINAPI DECLSPEC_HOTPATCH FindFirstFileExW( LPCWSTR filename, FINDEX_INFO_
         has_wildcard = wcspbrk( mask, L"*?<>" ) != NULL;
         if (has_wildcard)
         {
-            size = 8192;
+            size = (flags & FIND_FIRST_EX_LARGE_FETCH) ? 65536 : 4096;
             mask = PathFindFileNameW( filename );
         }
         else size = max_entry_size;
@@ -1365,7 +1365,7 @@ HANDLE WINAPI DECLSPEC_HOTPATCH FindFirstFileExW( LPCWSTR filename, FINDEX_INFO_
 
     InitializeObjectAttributes( &attr, &nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );
     status = NtOpenFile( &info->handle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &attr, &io,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                          FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT );
     if (status != STATUS_SUCCESS)
     {
@@ -1404,6 +1404,9 @@ HANDLE WINAPI DECLSPEC_HOTPATCH FindFirstFileExW( LPCWSTR filename, FINDEX_INFO_
         if (has_wildcard && !(fixedup_mask = fixup_mask( mask ))) status = STATUS_NO_MEMORY;
         else
         {
+            memset( &io, 0, sizeof(io) );
+            if (info->data_size >= offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName ))
+                memset( info->data, 0, offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName ) );
             RtlInitUnicodeString( &mask_str, fixedup_mask );
             status = NtQueryDirectoryFile( info->handle, 0, NULL, NULL, &io, info->data, info->data_size,
                                            FileBothDirectoryInformation, FALSE, &mask_str, TRUE );
@@ -1416,7 +1419,10 @@ HANDLE WINAPI DECLSPEC_HOTPATCH FindFirstFileExW( LPCWSTR filename, FINDEX_INFO_
             return INVALID_HANDLE_VALUE;
         }
 
-        info->data_len = io.Information;
+        /* Walk entries via NextEntryOffset bounded by the allocated buffer,
+         * matching Windows FindFirstFileExW/FindNextFileW behavior even when
+         * VFS hooks (e.g. MoleBox) leave io.Information unset or understated. */
+        info->data_len = info->data_size;
         if (!has_wildcard) info->data_size = 0;  /* we read everything */
 
         if (!FindNextFileW( info, data ))
@@ -1527,11 +1533,15 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileW( HANDLE handle, WIN32_FIND_DATAW *da
     {
         if (info->data_pos >= info->data_len)  /* need to read some more data */
         {
-            IO_STATUS_BLOCK io;
+            IO_STATUS_BLOCK io = { { 0 } };
 
             if (info->data_size)
+            {
+                if (info->data_size >= offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName ))
+                    memset( info->data, 0, offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName ) );
                 status = NtQueryDirectoryFile( info->handle, 0, NULL, NULL, &io, info->data, info->data_size,
                                                FileBothDirectoryInformation, FALSE, NULL, FALSE );
+            }
             else
                 status = STATUS_NO_MORE_FILES;
 
@@ -1544,7 +1554,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileW( HANDLE handle, WIN32_FIND_DATAW *da
                 }
                 break;
             }
-            info->data_len = io.Information;
+            info->data_len = info->data_size;
             info->data_pos = 0;
             if (info->data_len < offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName ))
             {
@@ -1564,8 +1574,26 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileW( HANDLE handle, WIN32_FIND_DATAW *da
 
         dir_info = (FILE_BOTH_DIRECTORY_INFORMATION *)(info->data + info->data_pos);
 
-        if (dir_info->NextEntryOffset && dir_info->NextEntryOffset <= entry_bytes)
+        if (!dir_info->NextEntryOffset && !dir_info->FileNameLength)
+        {
+            if (info->data_pos == 0)
+            {
+                SetLastError( ERROR_NO_MORE_FILES );
+                CloseHandle( info->handle );
+                info->handle = 0;
+                break;
+            }
+            info->data_pos = info->data_len;
+            continue;
+        }
+
+        if (dir_info->NextEntryOffset &&
+            dir_info->NextEntryOffset >= offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName ) &&
+            dir_info->NextEntryOffset <= entry_bytes)
+        {
+            entry_bytes = dir_info->NextEntryOffset;
             info->data_pos += dir_info->NextEntryOffset;
+        }
         else
             info->data_pos = info->data_len;
 

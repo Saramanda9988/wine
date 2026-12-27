@@ -1873,6 +1873,17 @@ static NTSTATUS WINAPI harddisk_ioctl( DEVICE_OBJECT *device, IRP *irp )
         status = STATUS_SUCCESS;
         break;
     }
+    case IOCTL_STORAGE_CHECK_VERIFY:
+    case IOCTL_STORAGE_CHECK_VERIFY2:
+    {
+        if (irpsp->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ULONG))
+        {
+            *(ULONG *)irp->AssociatedIrp.SystemBuffer = 0;
+            irp->IoStatus.Information = sizeof(ULONG);
+        }
+        status = STATUS_SUCCESS;
+        break;
+    }
     case IOCTL_STORAGE_QUERY_PROPERTY:
         status = query_property( dev, irp );
         break;
