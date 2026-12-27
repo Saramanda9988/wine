@@ -1274,6 +1274,15 @@ static bool switch_to_ffmpeg(struct umeshu_wg_transform *t)
     return true;
 }
 
+static bool is_recoverable_decode_error(const AVCodecContext *codec, int ret)
+{
+    if (ret == AVERROR_INVALIDDATA) return true;
+    if (ret == AVERROR(EINVAL) && codec &&
+        (codec->codec_id == AV_CODEC_ID_MPEG1VIDEO || codec->codec_id == AV_CODEC_ID_MPEG2VIDEO))
+        return true;
+    return false;
+}
+
 static NTSTATUS ff_push(struct umeshu_wg_transform *t, struct wg_transform_push_data_params *params)
 {
     const struct wg_sample *sample = params->sample;
@@ -1292,6 +1301,8 @@ static NTSTATUS ff_push(struct umeshu_wg_transform *t, struct wg_transform_push_
     av_packet_free(&packet);
     t->blocked = ret == AVERROR(EAGAIN);
     params->result = t->blocked ? MF_E_NOTACCEPTING : S_OK;
+    if (ret < 0 && !t->blocked && is_recoverable_decode_error(t->codec, ret))
+        return STATUS_SUCCESS;
     return ret < 0 && !t->blocked ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
 }
 
@@ -1330,11 +1341,12 @@ static NTSTATUS ff_read(struct umeshu_wg_transform *t, struct wg_transform_read_
                 av_frame_unref(f);
                 continue;
             }
+            if (ret < 0 && is_recoverable_decode_error(t->codec, ret)) ret = AVERROR(EAGAIN);
             if (ret != AVERROR(EAGAIN)) break;
             if (t->history)
             {
                 ret = avcodec_send_packet(t->codec, t->history->packet);
-                if (ret < 0) return STATUS_UNSUCCESSFUL;
+                if (ret < 0 && !is_recoverable_decode_error(t->codec, ret)) return STATUS_UNSUCCESSFUL;
                 pop_history(t);
             }
             else if (t->draining && !t->drain_sent)
@@ -1390,6 +1402,8 @@ static NTSTATUS ff_read(struct umeshu_wg_transform *t, struct wg_transform_read_
         format.u.video.height = out->height;
         for (i = 0; i < ARRAYSIZE(pixel_types); ++i)
             if (pixel_types[i].abi == out->pixel_format) format.u.video.format = pixel_types[i].wg;
+        if (!duration && t->fps.Numerator && t->fps.Denominator)
+            duration = av_rescale(10000000, t->fps.Denominator, t->fps.Numerator);
     }
     else
     {
@@ -2085,7 +2099,9 @@ struct media_stream
     size_t queued_bytes;
     AVPacket *active;
     struct wg_parser_buffer buffer;
-    bool enabled, discontinuity, draining, eos;
+    uint8_t *mpeg_seq_hdr;
+    size_t mpeg_seq_hdr_len;
+    bool enabled, discontinuity, draining, eos, need_mpeg_seq_hdr;
     /* A synchronous reader may request only one track for an entire movie.
      * Resume a lagging track from a private cursor if its queue fills. */
     bool detached;
@@ -2097,7 +2113,7 @@ struct media_parser
 {
     pthread_mutex_t mutex, io_mutex;
     pthread_cond_t read_cond, read_done_cond;
-    bool output_compressed, sink_connected, read_request, flushing;
+    bool output_compressed, sink_connected, read_request, flushing, at_start;
     int64_t file_size, read_offset;
     int pushed_size, read_size;
     uint8_t *read_buf;
@@ -2105,7 +2121,7 @@ struct media_parser
     struct media_stream *streams;
     struct media_stream **by_index;
     unsigned int count, index_count;
-    int64_t seek_target, stop;
+    int64_t seek_target, stop, first_dts;
     bool eof;
 };
 
@@ -2385,7 +2401,7 @@ static void clear_packets(struct media_stream *s)
     if (s->frame) av_frame_unref(s->frame);
     s->delay.valid = false;
     s->draining = s->eos = false;
-    s->discontinuity = true;
+    s->discontinuity = s->need_mpeg_seq_hdr = true;
 }
 
 static void disable_stream(struct media_stream *s)
@@ -2404,6 +2420,9 @@ static void close_parser(struct media_parser *p)
     {
         disable_stream(&p->streams[i]);
         close_input(&p->streams[i].cursor);
+        free(p->streams[i].mpeg_seq_hdr);
+        p->streams[i].mpeg_seq_hdr = NULL;
+        p->streams[i].mpeg_seq_hdr_len = 0;
     }
     /* Stream handles can still be returning from copy/release after read
      * cancellation. Retain their shells until reconnect or destruction. */
@@ -2452,8 +2471,9 @@ static NTSTATUS wg_parser_connect(void *args)
     p->file_size = params->file_size;
     p->sink_connected = true;
     pthread_mutex_unlock(&p->io_mutex);
-    p->seek_target = p->stop = AV_NOPTS_VALUE;
+    p->seek_target = p->stop = p->first_dts = AV_NOPTS_VALUE;
     p->eof = false;
+    p->at_start = true;
     if (open_input(p, &p->input) < 0) goto fail;
     p->index_count = p->input.format->nb_streams;
     if (!(p->streams = calloc(p->index_count, sizeof(*p->streams))) ||
@@ -2628,9 +2648,15 @@ static int next_packet(struct media_stream *s, AVPacket *packet)
         return ret;
     }
     if (p->eof) return AVERROR_EOF;
+    p->at_start = false;
     while ((ret = av_read_frame(p->input.format, packet)) >= 0)
     {
         other = (unsigned int)packet->stream_index < p->index_count ? p->by_index[packet->stream_index] : NULL;
+        if (other && packet->dts != AV_NOPTS_VALUE)
+        {
+            int64_t dts_us = av_rescale_q(packet->dts, other->av->time_base, AV_TIME_BASE_Q);
+            if (p->first_dts == AV_NOPTS_VALUE || dts_us < p->first_dts) p->first_dts = dts_us;
+        }
         if (other && !other->detached)
         {
             ++other->ordinal;
@@ -2702,6 +2728,82 @@ static int buffer_frame(struct media_stream *s, AVPacket *output)
     return 0;
 }
 
+static const uint8_t *find_mpeg_start_code(const uint8_t *data, size_t size, uint8_t code)
+{
+    size_t i;
+    if (size < 4) return NULL;
+    for (i = 0; i + 4 <= size; ++i)
+        if (!data[i] && !data[i + 1] && data[i + 2] == 1 && data[i + 3] == code)
+            return data + i;
+    return NULL;
+}
+
+static void cache_mpeg_seq_hdr(struct media_stream *s, const AVPacket *packet)
+{
+    const uint8_t *start, *p, *end;
+    size_t len;
+    uint8_t *copy;
+
+    if (!packet->data || packet->size < 12) return;
+    if (s->av->codecpar->codec_id != AV_CODEC_ID_MPEG1VIDEO &&
+        s->av->codecpar->codec_id != AV_CODEC_ID_MPEG2VIDEO) return;
+    start = find_mpeg_start_code(packet->data, (size_t)packet->size, 0xb3);
+    if (!start) return;
+    end = packet->data + packet->size;
+    p = start + 4;
+    while (p + 4 <= end)
+    {
+        if (!p[0] && !p[1] && p[2] == 1)
+        {
+            if (p[3] == 0xb5) { p += 4; continue; } /* Keep MPEG-2 sequence extension with header. */
+            break;
+        }
+        ++p;
+    }
+    len = (size_t)(p - start);
+    if (len < 12 || len > 512) return;
+    if (s->mpeg_seq_hdr_len == len && !memcmp(s->mpeg_seq_hdr, start, len)) return;
+    if (!(copy = malloc(len))) return;
+    memcpy(copy, start, len);
+    free(s->mpeg_seq_hdr);
+    s->mpeg_seq_hdr = copy;
+    s->mpeg_seq_hdr_len = len;
+}
+
+static void prepend_mpeg_seq_hdr(struct media_stream *s, AVPacket *packet)
+{
+    AVPacket *merged;
+
+    if (!s->need_mpeg_seq_hdr || !packet->data || packet->size <= 0)
+        return;
+    if (s->av->codecpar->codec_id != AV_CODEC_ID_MPEG1VIDEO &&
+        s->av->codecpar->codec_id != AV_CODEC_ID_MPEG2VIDEO)
+    {
+        s->need_mpeg_seq_hdr = false;
+        return;
+    }
+    if (find_mpeg_start_code(packet->data, (size_t)packet->size, 0xb3))
+    {
+        s->need_mpeg_seq_hdr = false;
+        return;
+    }
+    if (!s->mpeg_seq_hdr || !s->mpeg_seq_hdr_len) return;
+    if ((size_t)packet->size > (size_t)INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE - s->mpeg_seq_hdr_len) return;
+    if (!(merged = av_packet_alloc())) return;
+    if (av_new_packet(merged, (int)(s->mpeg_seq_hdr_len + (size_t)packet->size)) < 0)
+    {
+        av_packet_free(&merged);
+        return;
+    }
+    memcpy(merged->data, s->mpeg_seq_hdr, s->mpeg_seq_hdr_len);
+    memcpy(merged->data + s->mpeg_seq_hdr_len, packet->data, packet->size);
+    av_packet_copy_props(merged, packet);
+    av_packet_unref(packet);
+    av_packet_move_ref(packet, merged);
+    av_packet_free(&merged);
+    s->need_mpeg_seq_hdr = false;
+}
+
 static int fill_buffer(struct media_stream *s)
 {
     AVPacket *packet;
@@ -2720,6 +2822,7 @@ static int fill_buffer(struct media_stream *s)
                 av_frame_unref(s->frame);
                 break;
             }
+            if (ret < 0 && is_recoverable_decode_error(s->decoder, ret)) ret = AVERROR(EAGAIN);
             if (ret != AVERROR(EAGAIN)) break;
         }
         else if (s->bsf)
@@ -2731,11 +2834,16 @@ static int fill_buffer(struct media_stream *s)
         ret = next_packet(s, packet);
         if (ret == AVERROR_EOF) s->draining = true;
         else if (ret < 0) break;
+        else
+        {
+            cache_mpeg_seq_hdr(s, packet);
+            prepend_mpeg_seq_hdr(s, packet);
+        }
         if (s->decoder) ret = send_decoder_packet(s->decoder, s->draining ? NULL : packet, &s->delay);
         else if (s->bsf) ret = av_bsf_send_packet(s->bsf, s->draining ? NULL : packet);
         else break;
         av_packet_unref(packet);
-        if (ret < 0 && ret != AVERROR_INVALIDDATA) break;
+        if (ret < 0 && !is_recoverable_decode_error(s->decoder, ret)) break;
     }
     if (ret >= 0 && !s->active)
     {
@@ -2863,13 +2971,38 @@ static NTSTATUS wg_parser_stream_seek(void *args)
     if (!(ctx = p->input.format)) status = STATUS_UNSUCCESSFUL;
     else if (params->start_flags & AM_SEEKING_PositioningBitsMask)
     {
+        bool reset_to_start = !params->start_pos && p->at_start;
         target = av_rescale_q(params->start_pos, wine_time_base, AV_TIME_BASE_Q);
-        if (ctx->start_time != AV_NOPTS_VALUE) target = av_sat_add64(target, ctx->start_time);
-        p->flushing = true;
-        if (av_seek_frame(ctx, -1, target, AVSEEK_FLAG_BACKWARD) < 0) status = STATUS_UNSUCCESSFUL;
-        else
+        if (ctx->start_time != AV_NOPTS_VALUE)
         {
-            p->seek_target = target;
+            if (!params->start_pos)
+            {
+                /* av_seek_frame searches by DTS, whereas ctx->start_time is the first PTS.
+                 * In MPEG-PS/B-frame streams, the initial I-frame and sequence header have
+                 * DTS < PTS; seeking to ctx->start_time skips them and lands on a later frame. */
+                if (p->first_dts != AV_NOPTS_VALUE && p->first_dts < ctx->start_time)
+                    target = p->first_dts > 0 ? 0 : p->first_dts;
+                else if (ctx->start_time > 0)
+                    target = 0;
+                else
+                    target = ctx->start_time;
+            }
+            else
+                target = av_sat_add64(target, ctx->start_time);
+        }
+        p->flushing = true;
+        if (!reset_to_start && av_seek_frame(ctx, -1, target, AVSEEK_FLAG_BACKWARD) < 0)
+        {
+            int64_t fallback = ctx->start_time != AV_NOPTS_VALUE ? ctx->start_time : 0;
+            if (params->start_pos || target == fallback ||
+                av_seek_frame(ctx, -1, fallback, AVSEEK_FLAG_BACKWARD) < 0)
+                status = STATUS_UNSUCCESSFUL;
+            else
+                target = fallback;
+        }
+        if (!status)
+        {
+            p->seek_target = reset_to_start ? AV_NOPTS_VALUE : target;
             p->eof = false;
             for (i = 0; i < p->count; ++i)
             {
