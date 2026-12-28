@@ -312,6 +312,8 @@ static unsigned int validate_open_object_attributes( const OBJECT_ATTRIBUTES *at
 
 #define UMESHU_NTSYNC_ABI_VERSION    1u
 #define UMESHU_NTSYNC_WAIT_REALTIME  0x1u
+#define UMESHU_NTSYNC_TIMER_MANUAL_RESET    0x1u
+#define UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION 0x2u
 #define UMESHU_SYNC_EPERM            (-1)
 #define UMESHU_SYNC_EOVERFLOW        (-75)
 #define UMESHU_SYNC_ETIMEDOUT        (-110)
@@ -2442,27 +2444,22 @@ NTSTATUS WINAPI NtMakeTemporaryObject( HANDLE handle )
 }
 
 
-/**************************************************************************
- *		NtCreateTimer (NTDLL.@)
- */
-NTSTATUS WINAPI NtCreateTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr,
-                               TIMER_TYPE type )
+static NTSTATUS create_timer_common( HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr,
+                                     ULONG flags )
 {
     unsigned int ret;
     data_size_t len;
     struct object_attributes *objattr;
 
-    TRACE( "access %#x, name %s, type %u\n", access,
-           attr ? debugstr_us(attr->ObjectName) : "(null)", type );
+    TRACE( "access %#x, name %s, flags %#x\n", access,
+           attr ? debugstr_us(attr->ObjectName) : "(null)", flags );
 
-    *handle = 0;
-    if (type != NotificationTimer && type != SynchronizationTimer) return STATUS_INVALID_PARAMETER;
     if ((ret = alloc_object_attributes( attr, &objattr, &len ))) return ret;
 
     SERVER_START_REQ( create_timer )
     {
         req->access  = access;
-        req->manual  = (type == NotificationTimer);
+        req->manual  = flags;
         wine_server_add_data( req, objattr, len );
         ret = wine_server_call( req );
         *handle = wine_server_ptr_handle( reply->handle );
@@ -2471,7 +2468,43 @@ NTSTATUS WINAPI NtCreateTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_
 
     free( objattr );
     return ret;
+}
 
+
+/**************************************************************************
+ *              NtCreateTimer (NTDLL.@)
+ */
+NTSTATUS WINAPI NtCreateTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr,
+                               TIMER_TYPE type )
+{
+    if (!handle) return STATUS_ACCESS_VIOLATION;
+    *handle = 0;
+    if (type != NotificationTimer && type != SynchronizationTimer) return STATUS_INVALID_PARAMETER;
+    return create_timer_common( handle, access, attr, type == NotificationTimer ? UMESHU_NTSYNC_TIMER_MANUAL_RESET : 0 );
+}
+
+
+/**************************************************************************
+ *              NtCreateTimer2 (NTDLL.@)
+ */
+NTSTATUS WINAPI NtCreateTimer2( HANDLE *handle, void *reserved, const OBJECT_ATTRIBUTES *attr,
+                                ULONG attributes, ACCESS_MASK access )
+{
+    ULONG flags = 0;
+
+    if (!handle) return STATUS_ACCESS_VIOLATION;
+    *handle = 0;
+    if (reserved || (attributes & ~(TIMER2_ATTRIBUTE_HIGH_RESOLUTION | TIMER2_ATTRIBUTE_NO_WAKE |
+                                    TIMER2_ATTRIBUTE_NOTIFICATION)))
+        return STATUS_INVALID_PARAMETER;
+    /* Wine timers never request a system wake. */
+    if (attributes & TIMER2_ATTRIBUTE_NOTIFICATION) flags |= UMESHU_NTSYNC_TIMER_MANUAL_RESET;
+    if (attributes & TIMER2_ATTRIBUTE_HIGH_RESOLUTION)
+    {
+        if (attr && attr->ObjectName) return STATUS_INVALID_PARAMETER;
+        flags |= UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION;
+    }
+    return create_timer_common( handle, access, attr, flags );
 }
 
 
@@ -2850,14 +2883,21 @@ NTSTATUS WINAPI NtSetSystemTime( const LARGE_INTEGER *new, LARGE_INTEGER *old )
 }
 
 
+/* The effective system resolution stays at Wine's 1 ms floor even when
+ * this process requests a coarser interval or releases its request. */
+static const ULONG timer_min_res = 156250, timer_max_res = 10000;
+static pthread_mutex_t timer_resolution_mutex = PTHREAD_MUTEX_INITIALIZER;
+static BOOL has_request;
+static ULONG requested_res;
+
 /***********************************************************************
  *              NtQueryTimerResolution (NTDLL.@)
  */
 NTSTATUS WINAPI NtQueryTimerResolution( ULONG *min_res, ULONG *max_res, ULONG *current_res )
 {
-    TRACE( "(%p,%p,%p)\n", min_res, max_res, current_res );
-    *max_res = *current_res = 10000; /* See NtSetTimerResolution() */
-    *min_res = 156250;
+    if (!min_res || !max_res || !current_res) return STATUS_ACCESS_VIOLATION;
+    *min_res = timer_min_res;
+    *max_res = *current_res = timer_max_res;
     return STATUS_SUCCESS;
 }
 
@@ -2867,26 +2907,22 @@ NTSTATUS WINAPI NtQueryTimerResolution( ULONG *min_res, ULONG *max_res, ULONG *c
  */
 NTSTATUS WINAPI NtSetTimerResolution( ULONG res, BOOLEAN set, ULONG *current_res )
 {
-    static BOOL has_request = FALSE;
+    NTSTATUS status = STATUS_SUCCESS;
+    ULONG active;
 
-    TRACE( "(%u,%u,%p), semi-stub!\n", res, set, current_res );
-
-    /* Wine has no support for anything other that 1 ms and does not keep of
-     * track resolution requests anyway.
-     * Fortunately NtSetTimerResolution() should ignore requests to lower the
-     * timer resolution. So by claiming that 'some other process' requested the
-     * max resolution already, there no need to actually change it.
-     */
-    *current_res = 10000;
-
-    /* Just keep track of whether this process requested a specific timer
-     * resolution.
-     */
-    if (!has_request && !set)
-        return STATUS_TIMER_RESOLUTION_NOT_SET;
-    has_request = set;
-
-    return STATUS_SUCCESS;
+    if (!current_res) return STATUS_ACCESS_VIOLATION;
+    pthread_mutex_lock( &timer_resolution_mutex );
+    if (!set && !has_request) status = STATUS_TIMER_RESOLUTION_NOT_SET;
+    else
+    {
+        has_request = !!set;
+        requested_res = set ? min( max( res, timer_max_res ), timer_min_res ) : 0;
+    }
+    active = requested_res;
+    pthread_mutex_unlock( &timer_resolution_mutex );
+    TRACE( "request %u, set %u, active %u\n", res, set, active );
+    *current_res = timer_max_res;
+    return status;
 }
 
 

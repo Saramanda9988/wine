@@ -21,6 +21,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/time.h>
@@ -55,6 +56,7 @@ struct timer
     struct object        obj;       /* object header */
     struct object       *sync;      /* sync object for wait/signal */
     int                  manual;    /* manual reset */
+    int                  high_res;  /* allow relative delays below 1 ms */
     int                  signaled;  /* current signaled state */
     unsigned int         period;    /* timer period in ms */
     abstime_t            when;      /* next expiration */
@@ -96,7 +98,7 @@ static const struct object_ops timer_ops =
 
 /* create a timer object */
 static struct timer *create_timer( struct object *root, const struct unicode_str *name,
-                                   unsigned int attr, int manual, const struct security_descriptor *sd )
+                                   unsigned int attr, unsigned int flags, const struct security_descriptor *sd )
 {
     struct timer *timer;
 
@@ -106,14 +108,15 @@ static struct timer *create_timer( struct object *root, const struct unicode_str
         {
             /* initialize it if it didn't already exist */
             timer->sync     = NULL;
-            timer->manual   = manual;
+            timer->manual   = !!(flags & UMESHU_NTSYNC_TIMER_MANUAL_RESET);
+            timer->high_res = !!(flags & UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION);
             timer->signaled = 0;
             timer->when     = 0;
             timer->period   = 0;
             timer->timeout  = NULL;
             timer->thread   = NULL;
 
-            if (!(timer->sync = create_internal_sync( manual, 0 )))
+            if (!(timer->sync = create_internal_sync( timer->manual, 0 )))
             {
                 release_object( timer );
                 return NULL;
@@ -180,24 +183,37 @@ static int cancel_timer( struct timer *timer )
     return signaled;
 }
 
+static timeout_t timer_delay( const struct timer *timer, timeout_t expire )
+{
+    /* timeout_to_abstime subtracts monotonic_time, and timeout processing
+     * negates the result. Neither operation may produce INT64_MIN. */
+    if (expire == TIMEOUT_INFINITE || expire < monotonic_time - INT64_MAX) return TIMEOUT_INFINITE;
+    if (!timer->high_res && expire < 0 && expire > -10000) return -10000;
+    return expire;
+}
+
 /* set the timer expiration and period */
 static int set_timer( struct timer *timer, timeout_t expire, unsigned int period,
                       client_ptr_t callback, client_ptr_t arg )
 {
     int signaled = cancel_timer( timer );
+    expire = timer_delay( timer, expire );
     if (timer->manual)
     {
         period = 0;  /* period doesn't make any sense for a manual timer */
         timer->signaled = 0;
         reset_sync( timer->sync );
     }
-    timer->when     = (expire <= 0) ? expire - monotonic_time : max( expire, current_time );
+    timer->when     = (expire == TIMEOUT_INFINITE) ? 0 :
+                      (expire <= 0) ? timeout_to_abstime( expire ) : max( expire, current_time );
     timer->period   = period;
     timer->callback = callback;
     timer->arg      = arg;
+    if (expire == TIMEOUT_INFINITE) return signaled;
     if (callback) timer->thread = (struct thread *)grab_object( current );
-    if (expire != TIMEOUT_INFINITE)
-        timer->timeout = add_timeout_user( expire, timer_callback, timer );
+    if (!expire) timer_callback( timer );
+    else if (!(timer->timeout = add_timeout_user( expire, timer_callback, timer )))
+        cancel_timer( timer );
     return signaled;
 }
 

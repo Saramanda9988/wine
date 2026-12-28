@@ -832,32 +832,60 @@ MMRESULT WINAPI timeGetDevCaps(TIMECAPS *caps, UINT size)
     return 0;
 }
 
-/******************************************************************************
- *		timeBeginPeriod (KERNEL32.@)
- */
-MMRESULT WINAPI timeBeginPeriod(UINT period)
+/* Requests of 16 ms or longer all exceed the 15.625 ms system interval. */
+#define PERIOD_MAX_BUCKET 16
+
+static MMRESULT update_timer_period( UINT period, BOOL begin )
 {
+    static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
+    static ULONG counts[PERIOD_MAX_BUCKET + 1];
+    static UINT active_min;
+    UINT bucket, next;
+    ULONG current;
+    MMRESULT result = TIMERR_NOCANDO;
+
     if (period < MMSYSTIME_MININTERVAL || period > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
+    bucket = min( period, PERIOD_MAX_BUCKET );
 
-    if (period > MMSYSTIME_MININTERVAL)
-        WARN("Stub; we set our timer resolution at minimum\n");
-
-    return 0;
+    RtlAcquireSRWLockExclusive( &lock );
+    if (begin)
+    {
+        if (counts[bucket] == ~0u) goto done;
+        ++counts[bucket];
+    }
+    else
+    {
+        if (!counts[bucket]) goto done;
+        --counts[bucket];
+    }
+    for (next = 1; next <= PERIOD_MAX_BUCKET && !counts[next]; ++next) {}
+    if (next > PERIOD_MAX_BUCKET) next = 0;
+    if (next != active_min)
+    {
+        NtSetTimerResolution( next * 10000, next != 0, &current );
+        active_min = next;
+    }
+    result = TIMERR_NOERROR;
+done:
+    RtlReleaseSRWLockExclusive( &lock );
+    return result;
 }
 
 /******************************************************************************
- *		timeEndPeriod (KERNEL32.@)
+ *      timeBeginPeriod (KERNEL32.@)
+ */
+MMRESULT WINAPI timeBeginPeriod(UINT period)
+{
+    return update_timer_period( period, TRUE );
+}
+
+/******************************************************************************
+ *      timeEndPeriod (KERNEL32.@)
  */
 MMRESULT WINAPI timeEndPeriod(UINT period)
 {
-    if (period < MMSYSTIME_MININTERVAL || period > MMSYSTIME_MAXINTERVAL)
-        return TIMERR_NOCANDO;
-
-    if (period > MMSYSTIME_MININTERVAL)
-        WARN("Stub; we set our timer resolution at minimum\n");
-
-    return 0;
+    return update_timer_period( period, FALSE );
 }
 
 

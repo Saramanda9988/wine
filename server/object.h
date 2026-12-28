@@ -259,6 +259,10 @@ extern void abandon_inproc_mutexes( thread_id_t owner );
 extern void signal_inproc_sync( struct inproc_sync *sync );
 extern void reset_inproc_sync( struct inproc_sync *sync );
 
+/* Timer creation flags carried in create_timer.manual and the shared arena. */
+#define UMESHU_NTSYNC_TIMER_MANUAL_RESET    0x1u
+#define UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION 0x2u
+
 /* serial functions */
 
 int get_serial_async_timeout(struct object *obj, int type, int count);
