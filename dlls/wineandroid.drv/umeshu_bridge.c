@@ -231,14 +231,20 @@ static struct ANativeWindowBuffer *(*ahb_to_anb)( struct AHardwareBuffer *buffer
 static const void *(*ahb_get_native_handle)( const struct AHardwareBuffer *buffer );
 
 #define UMESHU_RING_SLOTS 4
+struct damage_region
+{
+    RECT rects[UMESHU_MAX_DIRTY_RECTS];
+    unsigned int count;
+    BOOL collapsed;
+};
+
 struct shared_slot
 {
     DWORD *bits;
     size_t size;
     uint32_t generation;
     int width, height;
-    BOOL dirty_full;
-    RECT dirty;
+    struct damage_region pending;
 };
 
 static struct
@@ -248,6 +254,7 @@ static struct
     int width, height;
     uint32_t slot;
     uint64_t window_id;
+    uintptr_t surface_id;
 } buffer = {.slot = UMESHU_RING_SLOTS - 1};
 static struct shared_slot ring_slots[UMESHU_RING_SLOTS];
 
@@ -968,6 +975,57 @@ static void union_rect( RECT *dst, const RECT *a, const RECT *b )
     dst->bottom = max( a->bottom, b->bottom );
 }
 
+static RECT damage_bounds( const struct damage_region *region )
+{
+    RECT bounds = region->rects[0];
+    unsigned int i;
+
+    for (i = 1; i < region->count; ++i) union_rect( &bounds, &bounds, &region->rects[i] );
+    return bounds;
+}
+
+/* All input runs are in client coordinates. Keep overflow bounded even on
+ * noisy frames with many isolated pixels. */
+static void add_damage( struct damage_region *region, RECT rect )
+{
+    unsigned int i = 0;
+
+    rect.left = max( 0, rect.left );
+    rect.top = max( 0, rect.top );
+    rect.right = min( buffer.width, rect.right );
+    rect.bottom = min( buffer.height, rect.bottom );
+    if (IsRectEmpty( &rect )) return;
+
+    if (region->collapsed)
+    {
+        union_rect( region->rects, region->rects, &rect );
+        return;
+    }
+    while (i < region->count)
+    {
+        RECT *other = &region->rects[i];
+        LONG dx = min( rect.right, other->right ) - max( rect.left, other->left );
+        LONG dy = min( rect.bottom, other->bottom ) - max( rect.top, other->top );
+
+        if (dx < 0 || dy < 0 || (!dx && !dy))
+        {
+            ++i;
+            continue;
+        }
+        union_rect( &rect, &rect, other );
+        *other = region->rects[--region->count];
+        i = 0; /* The union can now touch an earlier rectangle. */
+    }
+    if (region->count == UMESHU_MAX_DIRTY_RECTS)
+    {
+        RECT bounds = damage_bounds( region );
+        union_rect( &rect, &rect, &bounds );
+        region->count = 0;
+        region->collapsed = TRUE;
+    }
+    region->rects[region->count++] = rect;
+}
+
 static void copy_rect_pixels( DWORD *dst, const DWORD *src, int width, const RECT *r )
 {
     int y, row_w = r->right - r->left;
@@ -988,11 +1046,19 @@ static void copy_rect_pixels( DWORD *dst, const DWORD *src, int width, const REC
 /* Reuse a ring of persistent shared-memory slots registered once per
  * (generation, width, height) so steady-state frames avoid per-frame
  * memfd_create, page faults, mmap/munmap, and SCM_RIGHTS fd passing. */
-static BOOL publish_ring_frame( struct bridge_window *w, const RECT *damage, BOOL full )
+static BOOL publish_ring_frame( struct bridge_window *w, const struct damage_region *damage )
 {
     uint32_t next_slot = (buffer.slot + 1) % UMESHU_RING_SLOTS;
     struct shared_slot *slot = &ring_slots[next_slot];
-    unsigned int i;
+    unsigned int i, j;
+
+    /* Each existing slot must catch up on every update since its last use.
+     * Only this frame's changes go into the presentation packet. */
+    for (i = 0; i < UMESHU_RING_SLOTS; ++i)
+    {
+        if (!ring_slots[i].bits) continue;
+        for (j = 0; j < damage->count; ++j) add_damage( &ring_slots[i].pending, damage->rects[j] );
+    }
 
     if (!slot->bits || slot->generation != delivery.surface_generation ||
         slot->width != buffer.width || slot->height != buffer.height)
@@ -1037,28 +1103,13 @@ static BOOL publish_ring_frame( struct bridge_window *w, const RECT *damage, BOO
         slot->generation = delivery.surface_generation;
         slot->width = buffer.width;
         slot->height = buffer.height;
-        slot->dirty_full = FALSE;
-        SetRectEmpty( &slot->dirty );
     }
     else
     {
-        if (full || slot->dirty_full)
-            memcpy( slot->bits, buffer.bits, buffer.size );
-        else
-        {
-            RECT sync;
-            union_rect( &sync, &slot->dirty, damage );
-            copy_rect_pixels( slot->bits, buffer.bits, buffer.width, &sync );
-        }
-        slot->dirty_full = FALSE;
-        SetRectEmpty( &slot->dirty );
-    }
-
-    for (i = 0; i < UMESHU_RING_SLOTS; ++i)
-    {
-        if (i == next_slot || !ring_slots[i].bits) continue;
-        if (full) ring_slots[i].dirty_full = TRUE;
-        else if (!ring_slots[i].dirty_full) union_rect( &ring_slots[i].dirty, &ring_slots[i].dirty, damage );
+        for (i = 0; i < slot->pending.count; ++i)
+            copy_rect_pixels( slot->bits, buffer.bits, buffer.width, &slot->pending.rects[i] );
+        slot->pending.count = 0;
+        slot->pending.collapsed = FALSE;
     }
     __atomic_thread_fence( __ATOMIC_RELEASE );
     buffer.slot = next_slot;
@@ -1090,7 +1141,9 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
                                   const BITMAPINFO *info, const DWORD *bits, const RECT *clips, UINT count )
 {
     struct bridge_window *w;
-    struct umeshu_frame_present_payload frame = {.backend = UMESHU_BACKEND_GDI_SURFACE, .dirty_count = 1};
+    struct umeshu_frame_present_payload frame = {.backend = UMESHU_BACKEND_GDI_SURFACE};
+    struct damage_region changed = {0};
+    unsigned int i;
     RECT crop, damage, area, client;
     const RECT *band = clips;
     int x, y, width, height, src_width = info->bmiHeader.biWidth;
@@ -1114,24 +1167,28 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
     width = client.right - client.left;
     height = client.bottom - client.top;
     if (!(ok = prepare_buffer( frame.window_id, width, height ))) goto done;
+    if (buffer.surface_id != (uintptr_t)surface) full_redraw = TRUE;
+    buffer.surface_id = (uintptr_t)surface;
     SetRect( &crop, client.left - w->rects.visible.left, client.top - w->rects.visible.top,
              client.right - w->rects.visible.left, client.bottom - w->rects.visible.top );
-    damage = full_redraw ? *rect : *dirty;
-    if (!full_redraw) OffsetRect( &damage, rect->left, rect->top );
-    area.left = max( damage.left, max( crop.left, rect->left ) );
-    area.top = max( damage.top, max( crop.top, rect->top ) );
-    area.right = min( damage.right, min( crop.right, rect->right ) );
-    area.bottom = min( damage.bottom, min( crop.bottom, rect->bottom ) );
-    if (IsRectEmpty( &area ))
+    if (full_redraw)
     {
-        if (!full_redraw) goto done;
-        SetRectEmpty( &area );
+        memset( buffer.bits, 0, buffer.size );
+        damage = *rect;
     }
-    if (full_redraw) memset( buffer.bits, 0, buffer.size );
+    else
     {
-        RECT changed = {0, 0, 0, 0};
-        BOOL any_changed = FALSE;
-
+        /* Clip in DIB coordinates before translating the dirty endpoints. */
+        SetRect( &damage, max( 0, dirty->left ), max( 0, dirty->top ),
+                 min( (int64_t)rect->right - rect->left, dirty->right ),
+                 min( (int64_t)rect->bottom - rect->top, dirty->bottom ) );
+        if (IsRectEmpty( &damage )) goto done;
+        OffsetRect( &damage, rect->left, rect->top );
+    }
+    SetRect( &area, max( damage.left, crop.left ), max( damage.top, crop.top ),
+             min( damage.right, crop.right ), min( damage.bottom, crop.bottom ) );
+    if (!IsRectEmpty( &area ))
+    {
         if (!surface->clip_region && !surface->alpha_mask && alpha == 255 && surface->color_key == CLR_INVALID)
         {
             for (y = area.top; y < area.bottom; ++y)
@@ -1149,7 +1206,7 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
                 }
                 else
                 {
-                    int first = -1, last = -1;
+                    int first = -1, left = area.left - crop.left, row = y - crop.top;
                     for (x = 0; x < n; ++x)
                     {
                         DWORD p = src[x];
@@ -1158,26 +1215,14 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
                         {
                             dst[x] = rgba;
                             if (first < 0) first = x;
-                            last = x;
+                        }
+                        else if (first >= 0)
+                        {
+                            add_damage( &changed, (RECT){left + first, row, left + x, row + 1} );
+                            first = -1;
                         }
                     }
-                    if (first >= 0)
-                    {
-                        int row_y = y - crop.top;
-                        int left_x = (area.left - crop.left) + first;
-                        int right_x = (area.left - crop.left) + last + 1;
-                        if (!any_changed)
-                        {
-                            SetRect( &changed, left_x, row_y, right_x, row_y + 1 );
-                            any_changed = TRUE;
-                        }
-                        else
-                        {
-                            if (left_x < changed.left) changed.left = left_x;
-                            if (right_x > changed.right) changed.right = right_x;
-                            changed.bottom = row_y + 1;
-                        }
-                    }
+                    if (first >= 0) add_damage( &changed, (RECT){left + first, row, left + n, row + 1} );
                 }
             }
         }
@@ -1188,6 +1233,7 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
                 const DWORD *src = bits + (size_t)(y - rect->top) * src_width + (area.left - rect->left);
                 size_t index = (size_t)(y - crop.top) * width + (area.left - crop.left);
                 const RECT *span;
+                int first = -1, row = y - crop.top;
                 if (clips) while (band < clips + count && band->bottom <= y) ++band;
                 span = band;
                 for (x = area.left; x < area.right; ++x, ++src, ++index)
@@ -1202,41 +1248,39 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
                     if (buffer.bits[index] != pixel)
                     {
                         buffer.bits[index] = pixel;
-                        if (!full_redraw)
-                        {
-                            int px = x - crop.left, py = y - crop.top;
-                            if (!any_changed)
-                            {
-                                SetRect( &changed, px, py, px + 1, py + 1 );
-                                any_changed = TRUE;
-                            }
-                            else
-                            {
-                                if (px < changed.left) changed.left = px;
-                                if (px + 1 > changed.right) changed.right = px + 1;
-                                if (py < changed.top) changed.top = py;
-                                if (py + 1 > changed.bottom) changed.bottom = py + 1;
-                            }
-                        }
+                        if (!full_redraw && first < 0) first = x - crop.left;
+                    }
+                    else if (first >= 0)
+                    {
+                        add_damage( &changed, (RECT){first, row, x - crop.left, row + 1} );
+                        first = -1;
                     }
                 }
+                if (first >= 0) add_damage( &changed, (RECT){first, row, area.right - crop.left, row + 1} );
             }
         }
-
-        if (!full_redraw && !any_changed) goto done;
-        if (full_redraw) SetRect( &damage, 0, 0, width, height );
-        else damage = changed;
     }
-    if (use_native) ok = umeshu_bridge_present_native_window( &damage );
-    else if ((ok = publish_ring_frame( w, &damage, full_redraw )))
+    if (full_redraw) add_damage( &changed, (RECT){0, 0, width, height} );
+    if (!changed.count) goto done;
+    if (use_native)
+    {
+        /* ANativeWindow_lock accepts a single in/out rectangle. */
+        damage = damage_bounds( &changed );
+        ok = umeshu_bridge_present_native_window( &damage );
+    }
+    else if ((ok = publish_ring_frame( w, &changed )))
     {
         frame.frame_digest = frame_number + 1;
         frame.slot_index = buffer.slot;
         frame.generation = delivery.surface_generation;
         frame.width = width;
         frame.height = height;
-        frame.dirty_rects[0] = (struct umeshu_dirty_rect){damage.left, damage.top, damage.right - damage.left,
-                                                         damage.bottom - damage.top};
+        frame.dirty_count = changed.count;
+        for (i = 0; i < changed.count; ++i)
+        {
+            const RECT *r = &changed.rects[i];
+            frame.dirty_rects[i] = (struct umeshu_dirty_rect){r->left, r->top, r->right - r->left, r->bottom - r->top};
+        }
         ok = send_packet( control_fd, UMESHU_MSG_FRAME_PRESENT, &frame, sizeof(frame), -1 );
     }
     full_redraw = !ok;
