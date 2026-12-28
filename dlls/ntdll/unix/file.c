@@ -318,6 +318,9 @@ static inline unsigned int dir_info_size( FILE_INFORMATION_CLASS class, unsigned
         return offsetof( FILE_FULL_DIRECTORY_INFORMATION, FileName[len] );
     case FileIdBothDirectoryInformation:
         return offsetof( FILE_ID_BOTH_DIRECTORY_INFORMATION, FileName[len] );
+    case FileIdExtdDirectoryInformation:
+        /* The extended record without a short name ends immediately after FileId. */
+        return offsetof( FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION, ShortNameLength ) + len * sizeof(WCHAR);
     case FileIdExtdBothDirectoryInformation:
         return offsetof( FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION, FileName[len] );
     case FileIdFullDirectoryInformation:
@@ -2549,10 +2552,12 @@ static NTSTATUS fill_file_info( const struct stat *st, ULONG attr, void *ptr,
             fill_file_info( st, attr, info, FileDirectoryInformation );
         }
         break;
+    case FileIdExtdDirectoryInformation:
     case FileIdExtdBothDirectoryInformation:
         {
             FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION *info = ptr;
-            *(ULONGLONG *)&info->FileId = st->st_ino;
+            ULONGLONG id[2] = { st->st_ino, 0 };
+            memcpy( &info->FileId, id, sizeof(id) );
             fill_file_info( st, attr, info, FileDirectoryInformation );
         }
         break;
@@ -2890,7 +2895,7 @@ static NTSTATUS get_dir_data_entry( struct dir_data *dir_data, void *info_ptr, I
     const struct dir_data_names *names = &dir_data->names[dir_data->pos];
     union file_directory_info *info;
     struct stat st;
-    ULONG name_len, start, dir_size, attributes, reparse_tag;
+    ULONG name_len, start, dir_size, attributes, reparse_tag = 0;
 
     if (get_file_info( names->unix_name, &st, &attributes, &reparse_tag ) == -1)
     {
@@ -2953,10 +2958,12 @@ static NTSTATUS get_dir_data_entry( struct dir_data *dir_data, void *info_ptr, I
         break;
 
     case FileIdExtdBothDirectoryInformation:
-        info->extd_both.EaSize = 0; /* FIXME */
-        info->extd_both.ReparsePointTag = reparse_tag;
         info->extd_both.ShortNameLength = wcslen( names->short_name ) * sizeof(WCHAR);
         memcpy( info->extd_both.ShortName, names->short_name, info->extd_both.ShortNameLength );
+        /* fall through */
+    case FileIdExtdDirectoryInformation:
+        info->extd_both.EaSize = 0; /* FIXME */
+        info->extd_both.ReparsePointTag = reparse_tag;
         info->extd_both.FileNameLength = name_len;
         break;
 
@@ -3343,6 +3350,7 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
     case FileBothDirectoryInformation:
     case FileFullDirectoryInformation:
     case FileIdBothDirectoryInformation:
+    case FileIdExtdDirectoryInformation:
     case FileIdExtdBothDirectoryInformation:
     case FileIdFullDirectoryInformation:
     case FileIdGlobalTxDirectoryInformation:

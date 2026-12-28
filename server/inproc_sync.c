@@ -161,9 +161,14 @@ int get_inproc_device_fd(void)
     if (inproc_device_fd_cached == -2)
     {
         const char *env = getenv( "UMESHU_SYNC" );
-        int allow_umeshu = !env || strcmp( env, "0" ) != 0;
         int prefer_umeshu = env && !strcmp( env, "1" );
         int fd = -1;
+
+        if (env && !strcmp( env, "0" ))
+        {
+            inproc_device_fd_cached = -1;
+            return -1;
+        }
 
         if (prefer_umeshu && try_init_umeshu_sync( &fd ))
         {
@@ -174,7 +179,7 @@ int get_inproc_device_fd(void)
 #ifdef NTSYNC_IOC_EVENT_READ
         fd = open( "/dev/ntsync", O_CLOEXEC | O_RDONLY );
 #endif
-        if (fd < 0 && allow_umeshu && !prefer_umeshu)
+        if (fd < 0 && !prefer_umeshu)
             try_init_umeshu_sync( &fd );
 
         inproc_device_fd_cached = fd;
