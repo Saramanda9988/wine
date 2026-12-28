@@ -357,16 +357,25 @@ static void inject( HWND hwnd, const RECT *client, const struct umeshu_input_eve
     INPUT in = {0};
     HWND focus = NtUserGetForegroundWindow();
 
-    /* A click can activate a modeless popup (or its owner). Keep broadcasts
-     * and keyboard input restricted to the foreground window. */
+    /* Keep untargeted broadcasts and cross-window keyboard input restricted to
+     * the local foreground window. When foreground is NULL or owned by another
+     * process (e.g. explorer.exe or a closed splash/video window), activate the
+     * host-selected target window so input cannot deadlock on lost focus. */
     if (hwnd != focus)
     {
         BOOL local;
-        if (!e->window_id || e->kind > UMESHU_INPUT_MOUSE_WHEEL) return;
+        if (!e->window_id) return;
         pthread_mutex_lock( &mutex );
-        local = !!find_window( focus );
+        local = focus && !!find_window( focus );
         pthread_mutex_unlock( &mutex );
-        if (!local) return;
+        if (local)
+        {
+            if (e->kind > UMESHU_INPUT_MOUSE_WHEEL) return;
+        }
+        else
+        {
+            NtUserSetForegroundWindowInternal( hwnd );
+        }
     }
     switch (e->kind)
     {
@@ -463,6 +472,15 @@ BOOL umeshu_bridge_process_events(void)
             else if (a->msg == ACTION_FOREGROUND || a->msg == ACTION_BACKGROUND)
             {
                 BOOL active = a->msg == ACTION_FOREGROUND;
+                HWND focus = NtUserGetForegroundWindow();
+                if (active && !minimized && a->hwnd != focus)
+                {
+                    BOOL local;
+                    pthread_mutex_lock( &mutex );
+                    local = focus && !!find_window( focus );
+                    pthread_mutex_unlock( &mutex );
+                    if (!local) NtUserSetForegroundWindowInternal( a->hwnd );
+                }
                 if (a->hwnd == NtUserGetForegroundWindow())
                 {
                     if (active && minimized)
@@ -588,6 +606,20 @@ static void forget_window( struct bridge_window *w )
             next = candidate;
             if (!candidate->minimized) break;
         }
+        if (!next)
+        {
+            LIST_FOR_EACH_ENTRY( candidate, &windows, struct bridge_window, entry )
+            {
+                if (candidate->owner) continue;
+                next = candidate;
+                if (!candidate->minimized) break;
+            }
+            if (next && next->popup)
+            {
+                send_geometry( next, UMESHU_WINDOW_DESTROYED, 0 );
+                next->popup = FALSE;
+            }
+        }
         select_window( next );
         if (!next) send_geometry( w, UMESHU_WINDOW_DESTROYED, 0 );
     }
@@ -622,7 +654,9 @@ void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *rects, 
 {
     struct bridge_window *w, *parent;
     HWND focus, owner;
-    BOOL dialog, borderless, owner_disabled, changed, minimized = !!(style & WS_MINIMIZE);
+    UINT exstyle;
+    BOOL dialog, borderless, app_window, owner_disabled, changed, activate_primary = FALSE;
+    BOOL minimized = !!(style & WS_MINIMIZE);
     BOOL disabled = !!(style & WS_DISABLED);
     if (!(style & WS_VISIBLE) || (style & WS_CHILD) || (!minimized && IsRectEmpty( &rects->client )) ||
         NtUserGetAncestor( hwnd, GA_PARENT ) != NtUserGetDesktopWindow())
@@ -634,19 +668,21 @@ void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *rects, 
     focus = NtUserGetForegroundWindow();
     owner = NtUserGetWindowRelative( hwnd, GW_OWNER );
     owner_disabled = owner && (NtUserGetWindowLongW( owner, GWL_STYLE ) & WS_DISABLED);
-    dialog = (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_DLGMODALFRAME) ||
+    exstyle = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE );
+    dialog = (exstyle & WS_EX_DLGMODALFRAME) ||
              NtUserGetClassLongW( hwnd, GCW_ATOM ) == 32770; /* #32770 */
     borderless = (style & WS_POPUP) && EqualRect( &rects->client, &virtual_screen_rect );
+    app_window = !owner && !dialog && ((exstyle & WS_EX_APPWINDOW) || (style & WS_CAPTION) == WS_CAPTION);
     pthread_mutex_lock( &mutex );
     if (!(w = find_window( hwnd )))
     {
         if (minimized || !(w = calloc( 1, sizeof(*w) ))) goto done;
         w->hwnd = hwnd;
         w->queue = &gui;
-        /* Choose the role on first show. A borderless primary remains a
-         * primary candidate across focus changes and fullscreen toggles. */
+        /* Choose the role on first show. A borderless or captioned unowned
+         * app window remains a primary candidate across focus/fullscreen toggles. */
         w->popup = primary && !primary->minimized &&
-                   (owner || dialog || ((style & WS_POPUP) && (!borderless || primary->disabled)));
+                   (owner || dialog || ((style & WS_POPUP) && ((!borderless && !app_window) || primary->disabled)));
         w->disabled = disabled;
         list_add_head( &windows, &w->entry );
     }
@@ -675,9 +711,14 @@ void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *rects, 
             enqueue_window( w, WM_ANDROID_REFRESH, NULL );
         }
     }
-    else if (!primary || (w != primary && hwnd == focus) || (w == primary && changed)) select_window( w );
+    else if (!primary || (w != primary && hwnd == focus) || (w == primary && changed))
+    {
+        select_window( w );
+        if (!focus && foreground) activate_primary = TRUE;
+    }
 done:
     pthread_mutex_unlock( &mutex );
+    if (activate_primary) NtUserSetForegroundWindowInternal( hwnd );
 }
 
 void umeshu_bridge_thread_detach(void)
