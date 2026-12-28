@@ -448,6 +448,9 @@ static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, 
     is_dialog = win->dlgInfo != NULL;
     release_win_ptr( win );
 
+    if (msg == WM_SETTINGCHANGE || msg == WM_FONTCHANGE || msg == WM_DISPLAYCHANGE)
+        update_sysparams_on_message( msg );
+
     params->hwnd = get_full_window_handle( hwnd );
     params->msg = msg;
     params->wparam = wParam;
