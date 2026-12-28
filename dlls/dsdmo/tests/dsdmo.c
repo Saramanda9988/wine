@@ -299,6 +299,86 @@ static void test_media_types(const GUID *clsid)
     ok(!ref, "Got outstanding refcount %ld.\n", ref);
 }
 
+static void test_inplace(const GUID *clsid)
+{
+    WAVEFORMATEX wfx;
+    DMO_MEDIA_TYPE mt =
+    {
+        .majortype = MEDIATYPE_Audio,
+        .formattype = FORMAT_WaveFormatEx,
+        .cbFormat = sizeof(wfx),
+        .pbFormat = (BYTE *)&wfx,
+    };
+    IMediaObjectInPlace *inplace;
+    IMediaObject *dmo;
+    unsigned int channels, depth, i, size;
+    BYTE data[4096 * 2 * sizeof(float)], original[sizeof(data)];
+    HRESULT hr;
+
+    hr = CoCreateInstance(clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IMediaObject, (void **)&dmo);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    if (FAILED(hr)) return;
+    hr = IMediaObject_QueryInterface(dmo, &IID_IMediaObjectInPlace, (void **)&inplace);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    if (FAILED(hr))
+    {
+        IMediaObject_Release(dmo);
+        return;
+    }
+
+    if (IsEqualGUID(clsid, &GUID_DSFX_STANDARD_PARAMEQ))
+    {
+        DSFXParamEq params = {1000, 12, 6};
+        IDirectSoundFXParamEq *eq;
+
+        hr = IMediaObject_QueryInterface(dmo, &IID_IDirectSoundFXParamEq, (void **)&eq);
+        ok(hr == S_OK, "Got hr %#lx.\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            hr = IDirectSoundFXParamEq_SetAllParameters(eq, &params);
+            ok(hr == S_OK, "Got hr %#lx.\n", hr);
+            IDirectSoundFXParamEq_Release(eq);
+        }
+    }
+
+    for (depth = 16; depth <= 32; depth *= 2)
+    {
+        for (channels = 1; channels <= 2; ++channels)
+        {
+            winetest_push_context("%s, %u-bit, %u channels", debugstr_guid(clsid), depth, channels);
+            build_pcm_format(&wfx, depth == 16 ? WAVE_FORMAT_PCM : WAVE_FORMAT_IEEE_FLOAT, depth, 8000, channels);
+            mt.subtype = depth == 16 ? MEDIASUBTYPE_PCM : MEDIASUBTYPE_IEEE_FLOAT;
+            hr = IMediaObject_SetInputType(dmo, 0, &mt, 0);
+            ok(hr == S_OK, "Got hr %#lx.\n", hr);
+            hr = IMediaObject_SetOutputType(dmo, 0, &mt, 0);
+            ok(hr == S_OK, "Got hr %#lx.\n", hr);
+
+            size = 4096 * wfx.nBlockAlign;
+            memset(data, 0, size);
+            for (i = 0; i < 128; ++i)
+            {
+                float value = i & 4 ? 0.5f : -0.5f;
+                SHORT pcm = value * 32768;
+
+                if (depth == 16) memcpy(data + i * wfx.nBlockAlign, &pcm, sizeof(pcm));
+                else memcpy(data + i * wfx.nBlockAlign, &value, sizeof(value));
+            }
+            memcpy(original, data, size);
+            hr = IMediaObjectInPlace_Process(inplace, size, data, 0, DMO_INPLACE_NORMAL);
+            ok(SUCCEEDED(hr), "Got hr %#lx.\n", hr);
+            ok(memcmp(original, data, size), "Effect left input unchanged.\n");
+            if (IsEqualGUID(clsid, &GUID_DSFX_WAVES_REVERB))
+                ok(memcmp(original + size / 4, data + size / 4, size * 3 / 4), "Missing reverb tail.\n");
+            IMediaObject_SetOutputType(dmo, 0, NULL, DMO_SET_TYPEF_CLEAR);
+            IMediaObject_SetInputType(dmo, 0, NULL, DMO_SET_TYPEF_CLEAR);
+            winetest_pop_context();
+        }
+    }
+
+    IMediaObjectInPlace_Release(inplace);
+    IMediaObject_Release(dmo);
+}
+
 static void test_chorus_parameters(void)
 {
     IDirectSoundFXChorus *chorus;
@@ -313,7 +393,7 @@ static void test_chorus_parameters(void)
         return;
 
     hr = IDirectSoundFXChorus_GetAllParameters(chorus, &params);
-    todo_wine ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     if (hr != S_OK)
         return;
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
@@ -341,7 +421,7 @@ static void test_compressor_parameters(void)
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
 
     hr = IDirectSoundFXCompressor_GetAllParameters(compressor, &params);
-    todo_wine ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     if (hr != S_OK)
         return;
     ok(params.fGain == 0.0f, "Got gain %.8e dB.\n", params.fGain);
@@ -368,7 +448,7 @@ static void test_distortion_parameters(void)
         return;
 
     hr = IDirectSoundFXDistortion_GetAllParameters(distortion, &params);
-    todo_wine ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     if (hr != S_OK)
         return;
     ok(params.fGain == -18.0f, "Got gain %.8e dB.\n", params.fGain);
@@ -395,7 +475,7 @@ static void test_echo_parameters(void)
         return;
 
     hr = IDirectSoundFXEcho_GetAllParameters(echo, &params);
-    todo_wine ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     if (hr != S_OK)
         return;
     ok(params.fWetDryMix == 50.0f, "Got %.8e%% wetness.\n", params.fWetDryMix);
@@ -422,7 +502,7 @@ static void test_flanger_parameters(void)
         return;
 
     hr = IDirectSoundFXFlanger_GetAllParameters(flanger, &params);
-    todo_wine ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     if (hr != S_OK)
         return;
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
@@ -451,7 +531,7 @@ static void test_gargle_parameters(void)
         return;
 
     hr = IDirectSoundFXGargle_GetAllParameters(gargle, &params);
-    todo_wine ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     if (hr != S_OK)
         return;
     ok(params.dwRateHz == 20, "Got rate %lu Hz.\n", params.dwRateHz);
@@ -582,6 +662,8 @@ START_TEST(dsdmo)
         test_aggregation(tests[i].clsid);
         test_interfaces(tests[i].clsid, tests[i].iid);
         test_media_types(tests[i].clsid);
+        if (!IsEqualGUID(tests[i].clsid, &GUID_DSFX_STANDARD_I3DL2REVERB))
+            test_inplace(tests[i].clsid);
     }
 
     test_chorus_parameters();
