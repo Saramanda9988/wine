@@ -1,0 +1,21 @@
+# Share the implementation without importing the application's winmm proxy.
+# msacm32 itself imports winmm, so load it only for format conversion.
+EXTRADEFS = -D_WINMM_
+MODULE    = winmmbase.dll
+IMPORTLIB = winmmbase
+PARENTSRC = ../winmm
+IMPORTS   = uuid user32 advapi32 ole32
+DELAYIMPORTS = dinput8 msacm32
+
+SOURCES = \
+	driver.c \
+	joystick.c \
+	lolvldrv.c \
+	mci.c \
+	mmio.c \
+	playsound.c \
+	time.c \
+	waveform.c \
+	winmm.c \
+	winmm.rc \
+	winmm_res.rc
