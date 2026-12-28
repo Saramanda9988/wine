@@ -86,6 +86,13 @@ static ULONG WINAPI wave_AddRef(IUnknown *iface)
     return ref;
 }
 
+static void wave_clear(struct wave *wave)
+{
+    free(wave->format);
+    if (wave->data) IStream_Release(wave->data);
+    free(wave->sample);
+}
+
 static ULONG WINAPI wave_Release(IUnknown *iface)
 {
     struct wave *This = impl_from_IUnknown(iface);
@@ -95,9 +102,7 @@ static ULONG WINAPI wave_Release(IUnknown *iface)
 
     if (!ref)
     {
-        free(This->format);
-        if (This->data) IStream_Release(This->data);
-        free(This->sample);
+        wave_clear(This);
         free(This);
     }
 
@@ -145,17 +150,41 @@ static HRESULT parse_wave_chunk(struct wave *This, IStream *stream, struct chunk
         switch (MAKE_IDTYPE(chunk.id, chunk.type))
         {
         case mmioFOURCC('f','m','t',' '):
-            if (!(This->format = malloc(chunk.size))) return E_OUTOFMEMORY;
+            if (This->format || chunk.size < sizeof(PCMWAVEFORMAT) ||
+                    chunk.size > sizeof(WAVEFORMATEX) + 0xffff) return DMUS_E_UNSUPPORTED_STREAM;
+            if (!(This->format = calloc(1, max(sizeof(WAVEFORMATEX), chunk.size)))) return E_OUTOFMEMORY;
             hr = stream_chunk_get_data(stream, &chunk, This->format, chunk.size);
+            if (hr != S_OK) return FAILED(hr) ? hr : DMUS_E_UNSUPPORTED_STREAM;
+            if (This->format->cbSize && sizeof(WAVEFORMATEX) + This->format->cbSize > chunk.size)
+                return DMUS_E_UNSUPPORTED_STREAM;
             break;
 
         case mmioFOURCC('d','a','t','a'):
-            if (This->data) IStream_Release(This->data);
-            hr = IStream_Clone(stream, &This->data);
-            if (SUCCEEDED(hr)) This->data_size = chunk.size;
+        {
+            LARGE_INTEGER zero = {0};
+            ULARGE_INTEGER end;
+            ULONGLONG start = chunk.offset.QuadPart + sizeof(FOURCC) + sizeof(DWORD);
+
+            if (This->data || !chunk.size) return DMUS_E_UNSUPPORTED_STREAM;
+            if (FAILED(hr = IStream_Clone(stream, &This->data))) return hr;
+            This->data_size = chunk.size;
+            if (parent->id == FOURCC_RIFF)
+            {
+                /* Keep the clone at the start of the payload. stream_next_chunk()
+                 * seeks to the next header using the absolute chunk offset. */
+                if (FAILED(hr = IStream_Seek(stream, zero, STREAM_SEEK_END, &end))) return hr;
+                if (end.QuadPart <= start) return DMUS_E_UNSUPPORTED_STREAM;
+                if (chunk.size >= end.QuadPart - start)
+                {
+                    This->data_size = end.QuadPart - start;
+                    goto done;
+                }
+            }
             break;
+        }
 
         case FOURCC_WSMP:
+            if (This->sample) return DMUS_E_UNSUPPORTED_STREAM;
             hr = parse_wsmp_chunk(This, stream, &chunk);
             break;
 
@@ -172,8 +201,11 @@ static HRESULT parse_wave_chunk(struct wave *This, IStream *stream, struct chunk
         if (FAILED(hr)) break;
     }
 
-    if (This->format && This->data) return S_OK;
-    return hr;
+done:
+    if (FAILED(hr)) return hr;
+    if (!This->format || !This->data || !This->format->nAvgBytesPerSec || !This->format->nBlockAlign)
+        return DMUS_E_UNSUPPORTED_STREAM;
+    return S_OK;
 }
 
 static inline struct wave *impl_from_IDirectMusicObject(IDirectMusicObject *iface)
@@ -231,7 +263,7 @@ static inline struct wave *impl_from_IPersistStream(IPersistStream *iface)
 
 static HRESULT WINAPI wave_persist_stream_Load(IPersistStream *iface, IStream *stream)
 {
-    struct wave *This = impl_from_IPersistStream(iface);
+    struct wave *This = impl_from_IPersistStream(iface), loaded = {0};
     struct chunk_entry chunk = {0};
     HRESULT hr;
 
@@ -244,7 +276,17 @@ static HRESULT WINAPI wave_persist_stream_Load(IPersistStream *iface, IStream *s
         switch (MAKE_IDTYPE(chunk.id, chunk.type))
         {
         case MAKE_IDTYPE(FOURCC_RIFF, mmioFOURCC('W','A','V','E')):
-            hr = parse_wave_chunk(This, stream, &chunk);
+            hr = parse_wave_chunk(&loaded, stream, &chunk);
+            if (SUCCEEDED(hr))
+            {
+                wave_clear(This);
+                This->format = loaded.format;
+                This->data = loaded.data;
+                This->data_size = loaded.data_size;
+                This->sample = loaded.sample;
+            }
+            else
+                wave_clear(&loaded);
             break;
 
         default:
@@ -255,7 +297,7 @@ static HRESULT WINAPI wave_persist_stream_Load(IPersistStream *iface, IStream *s
     }
 
     stream_skip_chunk(stream, &chunk);
-    return hr;
+    return hr == S_FALSE ? DMUS_E_UNSUPPORTED_STREAM : hr;
 }
 
 static const IPersistStreamVtbl wave_persist_stream_vtbl =
@@ -423,6 +465,7 @@ static HRESULT wave_read_data(struct wave *This, void *data, DWORD *data_size)
     if (SUCCEEDED(hr = IStream_Clone(This->data, &stream)))
     {
         hr = IStream_Read(stream, data, This->data_size, data_size);
+        if (SUCCEEDED(hr) && *data_size != This->data_size) hr = E_FAIL;
         IStream_Release(stream);
     }
 
@@ -440,10 +483,12 @@ HRESULT wave_download_to_port(IDirectMusicObject *iface, IDirectMusicPortDownloa
     } *buffer;
 
     struct wave *This = impl_from_IDirectMusicObject(iface);
-    DWORD size = offsetof(struct download_buffer, data.byData[This->data_size]);
+    DWORD size = offsetof(struct download_buffer, data.byData);
     IDirectMusicDownload *download;
     HRESULT hr;
 
+    if (This->data_size > MAXDWORD - size) return E_OUTOFMEMORY;
+    size += This->data_size;
     if (FAILED(hr = IDirectMusicPortDownload_AllocateBuffer(port, size, &download))) return hr;
 
     if (SUCCEEDED(hr = IDirectMusicDownload_GetBuffer(download, (void **)&buffer, &size))
@@ -497,9 +542,12 @@ HRESULT wave_download_to_dsound(IDirectMusicObject *iface, IDirectSound *dsound,
 
     if (SUCCEEDED(hr = IDirectSoundBuffer_Lock(buffer, 0, This->data_size, &data, &size, NULL, 0, 0)))
     {
-        if (FAILED(hr = wave_read_data(This, data, &size)))
-            WARN("Failed to read wave data from stream, hr %#lx\n", hr);
-        hr = IDirectSoundBuffer_Unlock(buffer, data, size, NULL, 0);
+        DWORD read;
+
+        if (size < This->data_size) hr = E_FAIL;
+        else hr = wave_read_data(This, data, &read);
+        if (FAILED(hr)) IDirectSoundBuffer_Unlock(buffer, data, 0, NULL, 0);
+        else hr = IDirectSoundBuffer_Unlock(buffer, data, read, NULL, 0);
     }
 
     if (FAILED(hr))

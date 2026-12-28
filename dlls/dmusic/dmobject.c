@@ -295,7 +295,7 @@ HRESULT stream_read(IStream *stream, void *data, ULONG size)
     hr = IStream_Read(stream, data, size, &read);
     if (FAILED(hr))
         TRACE_(dmfile)("IStream_Read failed: %#lx\n", hr);
-    else if (!read && read < size) {
+    else if (read < size) {
         /* All or nothing: Handle a partial read due to end of stream as an error */
         TRACE_(dmfile)("Short read: %lu < %lu\n", read, size);
         return E_FAIL;
@@ -315,8 +315,8 @@ HRESULT stream_get_chunk(IStream *stream, struct chunk_entry *chunk)
         return hr;
     assert(!(chunk->offset.QuadPart & 1));
     if (chunk->parent) {
-        p_end = chunk->parent->offset.QuadPart + CHUNK_HDR_SIZE + ((chunk->parent->size + 1) & ~1);
-        if (chunk->offset.QuadPart == p_end)
+        p_end = chunk->parent->offset.QuadPart + CHUNK_HDR_SIZE + ((chunk->parent->size + 1ull) & ~1ull);
+        if (chunk->offset.QuadPart >= p_end)
             return S_FALSE;
         ck_end = chunk->offset.QuadPart + CHUNK_HDR_SIZE;
         if (ck_end > p_end) {
@@ -330,8 +330,15 @@ HRESULT stream_get_chunk(IStream *stream, struct chunk_entry *chunk)
     if (hr != S_OK)
         return hr;
     if (chunk->parent) {
-        ck_end += (chunk->size + 1) & ~1;
-        if (ck_end > p_end) {
+        /* Only WAVE data may extend beyond its parent. Its entire header
+         * must still fit before the RIFF padding byte. */
+        if (chunk->parent->id == FOURCC_RIFF && chunk->parent->type == mmioFOURCC('W','A','V','E')
+                && chunk->id == mmioFOURCC('d','a','t','a'))
+        {
+            if (ck_end > p_end - (chunk->parent->size & 1)) return E_FAIL;
+        }
+        else if ((ck_end += (chunk->size + 1ull) & ~1ull) > p_end)
+        {
             WARN_(dmfile)("No space for sub-chunk data in parent chunk: ends at offset %s > %s\n",
                     wine_dbgstr_longlong(ck_end), wine_dbgstr_longlong(p_end));
             return E_FAIL;

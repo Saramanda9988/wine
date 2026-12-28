@@ -26,6 +26,9 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(dmime);
 
+/* The shortest effect buffer DirectSound creates, in milliseconds. */
+#define DSBSIZE_FX_MIN 150
+
 enum dmus_internal_message_type
 {
     DMUS_PMSGT_INTERNAL_FIRST = 0x10,
@@ -460,16 +463,16 @@ static ULONG WINAPI performance_Release(IDirectMusicPerformance8 *iface)
 
 static HRESULT performance_init_dsound(struct performance *This, HWND hwnd)
 {
-    IDirectSound *dsound;
+    IDirectSound8 *dsound;
     HRESULT hr;
 
-    if (FAILED(hr = DirectSoundCreate(NULL, &dsound, NULL))) return hr;
+    if (FAILED(hr = DirectSoundCreate8(NULL, &dsound, NULL))) return hr;
 
     if (!hwnd) hwnd = GetForegroundWindow();
-    hr = IDirectSound_SetCooperativeLevel(dsound, hwnd, DSSCL_PRIORITY);
+    hr = IDirectSound8_SetCooperativeLevel(dsound, hwnd, DSSCL_PRIORITY);
 
-    if (SUCCEEDED(hr)) This->dsound = dsound;
-    else IDirectSound_Release(dsound);
+    if (SUCCEEDED(hr)) This->dsound = (IDirectSound *)dsound;
+    else IDirectSound8_Release(dsound);
 
     return hr;
 }
@@ -1718,6 +1721,7 @@ static HRESULT WINAPI performance_CreateAudioPath(IDirectMusicPerformance8 *ifac
     if (FAILED(hr))
         return hr;
 
+    desc.dwBufferBytes = ((format.nSamplesPerSec * DSBSIZE_FX_MIN + 999) / 1000) * format.nBlockAlign;
     hr = IDirectSound_CreateSoundBuffer(This->dsound, &desc, &buffer, NULL);
     if (FAILED(hr))
         return DSERR_BUFFERLOST;
@@ -1810,6 +1814,7 @@ static HRESULT WINAPI performance_CreateStandardAudioPath(IDirectMusicPerformanc
         if (FAILED(hr = perf_dmport_create(This, &params)))
                 return hr;
 
+        desc.dwBufferBytes = ((format.nSamplesPerSec * DSBSIZE_FX_MIN + 999) / 1000) * format.nBlockAlign;
         hr = IDirectSound_CreateSoundBuffer(This->dsound, &desc, &buffer, NULL);
 	if (FAILED(hr))
 	        return DSERR_BUFFERLOST;

@@ -73,6 +73,7 @@ struct audio_sample
     STREAM_TIME start_time;
     STREAM_TIME end_time;
     HANDLE update_event;
+    HANDLE external_event;
 
     struct list entry;
     DWORD length;
@@ -98,6 +99,11 @@ static void remove_queued_update(struct audio_sample *sample)
 
     list_remove(&sample->entry);
     SetEvent(sample->update_event);
+    if (sample->external_event)
+    {
+        SetEvent(sample->external_event);
+        sample->external_event = NULL;
+    }
 }
 
 static void flush_receive_queue(struct audio_stream *stream)
@@ -199,6 +205,10 @@ static ULONG WINAPI audio_sample_Release(IAudioStreamSample *iface)
     TRACE("%p decreasing refcount to %lu.\n", sample, refcount);
     if (!refcount)
     {
+        EnterCriticalSection(&sample->parent->cs);
+        if (sample->update_hr == MS_S_PENDING)
+            list_remove(&sample->entry);
+        LeaveCriticalSection(&sample->parent->cs);
         IAMMediaStream_Release(&sample->parent->IAMMediaStream_iface);
         IAudioData_Release(sample->audio_data);
         CloseHandle(sample->update_event);
@@ -273,12 +283,6 @@ static HRESULT WINAPI audio_sample_Update(IAudioStreamSample *iface,
         return E_NOTIMPL;
     }
 
-    if (event)
-    {
-        FIXME("Event parameter support is not implemented!\n");
-        return E_NOTIMPL;
-    }
-
     if (flags & ~SSUPDATE_ASYNC)
     {
         FIXME("Unsupported flags %#lx.\n", flags);
@@ -294,6 +298,7 @@ static HRESULT WINAPI audio_sample_Update(IAudioStreamSample *iface,
     }
     if (!sample->parent->peer)
     {
+        if (event) SetEvent(event);
         LeaveCriticalSection(&sample->parent->cs);
         return MS_S_ENDOFSTREAM;
     }
@@ -307,7 +312,9 @@ static HRESULT WINAPI audio_sample_Update(IAudioStreamSample *iface,
     sample->pointer = pointer;
     sample->position = 0;
     sample->update_hr = MS_S_PENDING;
+    sample->external_event = event;
     ResetEvent(sample->update_event);
+    if (event) ResetEvent(event);
     list_add_tail(&sample->parent->update_queue, &sample->entry);
 
     process_updates(sample->parent);
@@ -315,7 +322,9 @@ static HRESULT WINAPI audio_sample_Update(IAudioStreamSample *iface,
 
     LeaveCriticalSection(&sample->parent->cs);
 
-    if (hr != MS_S_PENDING || (flags & SSUPDATE_ASYNC))
+    /* An event always reports the data, even when it is there already. */
+    if (event && hr == S_OK) return MS_S_PENDING;
+    if (hr != MS_S_PENDING || event || (flags & SSUPDATE_ASYNC))
         return hr;
 
     WaitForSingleObject(sample->update_event, INFINITE);
