@@ -49,7 +49,7 @@
 # include <sys/stat.h>
 #endif
 
-#define UMESHU_NTSYNC_ABI_VERSION 1u
+#define UMESHU_NTSYNC_ABI_VERSION 2u
 #define UMESHU_NTSYNC_MAX_CLIENTS 32u
 
 struct umeshu_sync_arena;
@@ -66,6 +66,22 @@ struct umeshu_ntsync_mutex_args
     uint32_t count;
 };
 
+struct umeshu_ntsync_timer_args
+{
+    uint32_t flags;
+};
+
+struct umeshu_ntsync_timer_info
+{
+    uint64_t remaining_ns;
+    uint32_t signaled;
+    uint32_t armed;
+    uint32_t local_armed;
+    uint32_t server_owned;
+    uint32_t manual;
+    uint32_t high_resolution;
+};
+
 struct umeshu_ntsync_event_args
 {
     uint32_t manual;
@@ -77,6 +93,11 @@ struct umeshu_sync_server_api
     void *library;
     struct umeshu_sync_arena *arena;
     uint32_t client_mask;
+    int32_t (*create_timer)( struct umeshu_sync_arena *arena, const struct umeshu_ntsync_timer_args *args );
+    int32_t (*timer_server_claim)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t armed, uint32_t *out_prev );
+    int32_t (*timer_server_signal)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t still_armed );
+    int32_t (*timer_server_cancel)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t *out_prev );
+    int32_t (*timer_server_query)( struct umeshu_sync_arena *arena, int32_t obj, struct umeshu_ntsync_timer_info *out_info );
     int32_t (*memfd_create)( int *out_fd, struct umeshu_sync_arena **out_arena );
     int32_t (*memfd_unmap)( struct umeshu_sync_arena *arena );
     int32_t (*client_bind)( struct umeshu_sync_arena *arena, uint32_t client_idx, uint32_t pid );
@@ -123,6 +144,11 @@ static int try_init_umeshu_sync( int *out_fd )
     abi_version = dlsym( library, "umeshu_ntsync_abi_version" );
     if (!abi_version || abi_version() != UMESHU_NTSYNC_ABI_VERSION) goto failed;
 
+    umeshu_sync.create_timer       = dlsym( library, "umeshu_ntsync_create_timer" );
+    umeshu_sync.timer_server_claim = dlsym( library, "umeshu_ntsync_timer_server_claim" );
+    umeshu_sync.timer_server_signal = dlsym( library, "umeshu_ntsync_timer_server_signal" );
+    umeshu_sync.timer_server_cancel = dlsym( library, "umeshu_ntsync_timer_server_cancel" );
+    umeshu_sync.timer_server_query = dlsym( library, "umeshu_ntsync_timer_server_query" );
     umeshu_sync.memfd_create       = dlsym( library, "umeshu_ntsync_memfd_create" );
     umeshu_sync.memfd_unmap        = dlsym( library, "umeshu_ntsync_memfd_unmap" );
     umeshu_sync.client_bind        = dlsym( library, "umeshu_ntsync_client_bind" );
@@ -136,7 +162,9 @@ static int try_init_umeshu_sync( int *out_fd )
     umeshu_sync.event_reset        = dlsym( library, "umeshu_ntsync_event_reset" );
     umeshu_sync.mutex_kill         = dlsym( library, "umeshu_ntsync_mutex_kill" );
 
-    if (!umeshu_sync.memfd_create || !umeshu_sync.memfd_unmap || !umeshu_sync.client_bind ||
+    if (!umeshu_sync.create_timer || !umeshu_sync.timer_server_claim || !umeshu_sync.timer_server_signal ||
+        !umeshu_sync.timer_server_cancel || !umeshu_sync.timer_server_query ||
+        !umeshu_sync.memfd_create || !umeshu_sync.memfd_unmap || !umeshu_sync.client_bind ||
         !umeshu_sync.create_sem || !umeshu_sync.create_mutex || !umeshu_sync.create_event ||
         !umeshu_sync.acquire_client_ref || !umeshu_sync.server_destroy || !umeshu_sync.cleanup_client ||
         !umeshu_sync.event_set || !umeshu_sync.event_reset || !umeshu_sync.mutex_kill)
@@ -288,14 +316,16 @@ static int create_backend_event( int manual, int signaled )
 #endif
 }
 
-struct inproc_sync *create_inproc_internal_sync( int manual, int signaled )
+static struct inproc_sync *create_event_sync( enum inproc_sync_type type, int manual, int signaled,
+                                              const struct umeshu_ntsync_timer_args *timer )
 {
     struct inproc_sync *event;
 
     if (get_inproc_device_fd() < 0) return NULL;
     if (!(event = alloc_object( &inproc_sync_ops ))) return NULL;
-    event->type = INPROC_SYNC_INTERNAL;
-    event->fd   = create_backend_event( manual, signaled );
+    event->type = type;
+    event->fd = timer ? umeshu_sync.create_timer( umeshu_sync.arena, timer )
+                      : create_backend_event( manual, signaled );
     list_init( &event->entry );
 
     if (event->fd < 0)
@@ -307,23 +337,76 @@ struct inproc_sync *create_inproc_internal_sync( int manual, int signaled )
     return event;
 }
 
+struct inproc_sync *create_inproc_internal_sync( int manual, int signaled )
+{
+    return create_event_sync( INPROC_SYNC_INTERNAL, manual, signaled, NULL );
+}
+
 struct inproc_sync *create_inproc_event_sync( int manual, int signaled )
 {
-    struct inproc_sync *event;
+    return create_event_sync( INPROC_SYNC_EVENT, manual, signaled, NULL );
+}
 
-    if (get_inproc_device_fd() < 0) return NULL;
-    if (!(event = alloc_object( &inproc_sync_ops ))) return NULL;
-    event->type = INPROC_SYNC_EVENT;
-    event->fd   = create_backend_event( manual, signaled );
-    list_init( &event->entry );
+static struct inproc_sync *create_inproc_timer_sync( int manual, int high_res )
+{
+    struct umeshu_ntsync_timer_args args = {0};
 
-    if (event->fd < 0)
-    {
-        set_error( STATUS_TOO_MANY_OPENED_FILES );
-        release_object( event );
-        return NULL;
-    }
-    return event;
+    if (!is_umeshu_inproc_sync()) return create_inproc_internal_sync( manual, 0 );
+    if (manual) args.flags |= UMESHU_NTSYNC_TIMER_MANUAL_RESET;
+    if (high_res) args.flags |= UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION;
+    return create_event_sync( INPROC_SYNC_INTERNAL, manual, 0, &args );
+}
+
+struct object *create_timer_sync( int manual, int high_res )
+{
+    if (get_inproc_device_fd() >= 0) return (struct object *)create_inproc_timer_sync( manual, high_res );
+    return (struct object *)create_server_internal_sync( manual, 0 );
+}
+
+/* A timer has a dedicated arena slot only on the shared-memory backend. */
+static int timer_slot( struct object *sync )
+{
+    if (!umeshu_sync.arena || sync->ops != &inproc_sync_ops) return -1;
+    return ((struct inproc_sync *)sync)->fd;
+}
+
+int timer_sync_claim( struct object *sync, int armed, int *previous )
+{
+    int obj = timer_slot( sync );
+    uint32_t prev;
+
+    if (obj < 0 || umeshu_sync.timer_server_claim( umeshu_sync.arena, obj, armed, &prev )) return 0;
+    *previous = prev;
+    return 1;
+}
+
+int timer_sync_signal( struct object *sync, int still_armed )
+{
+    int obj = timer_slot( sync );
+
+    return obj >= 0 && !umeshu_sync.timer_server_signal( umeshu_sync.arena, obj, still_armed );
+}
+
+int timer_sync_cancel( struct object *sync, int *previous )
+{
+    int obj = timer_slot( sync );
+    uint32_t prev;
+
+    if (obj < 0 || umeshu_sync.timer_server_cancel( umeshu_sync.arena, obj, &prev )) return 0;
+    *previous = prev;
+    return 1;
+}
+
+int timer_sync_query( struct object *sync, int *signaled, int *server_owned, timeout_t *remaining )
+{
+    int obj = timer_slot( sync );
+    struct umeshu_ntsync_timer_info info;
+
+    if (obj < 0 || umeshu_sync.timer_server_query( umeshu_sync.arena, obj, &info )) return 0;
+    *signaled = info.signaled;
+    *server_owned = info.server_owned;
+    *remaining = info.remaining_ns ? (info.remaining_ns - 1) / 100 + 1 : 0;
+    return 1;
 }
 
 struct inproc_sync *create_inproc_mutex_sync( thread_id_t owner, unsigned int count )

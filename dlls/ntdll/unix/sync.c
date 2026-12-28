@@ -310,11 +310,13 @@ static unsigned int validate_open_object_attributes( const OBJECT_ATTRIBUTES *at
     return STATUS_SUCCESS;
 }
 
-#define UMESHU_NTSYNC_ABI_VERSION    1u
-#define UMESHU_NTSYNC_WAIT_REALTIME  0x1u
+#define UMESHU_NTSYNC_ABI_VERSION           2u
+#define UMESHU_NTSYNC_WAIT_REALTIME         0x1u
 #define UMESHU_NTSYNC_TIMER_MANUAL_RESET    0x1u
 #define UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION 0x2u
 #define UMESHU_SYNC_EPERM            (-1)
+#define UMESHU_SYNC_EAGAIN           (-11)
+#define UMESHU_SYNC_EINVAL           (-22)
 #define UMESHU_SYNC_EOVERFLOW        (-75)
 #define UMESHU_SYNC_ETIMEDOUT        (-110)
 #define UMESHU_SYNC_EOWNERDEAD       (-130)
@@ -331,6 +333,22 @@ struct umeshu_ntsync_mutex_args
 {
     uint32_t owner;
     uint32_t count;
+};
+
+struct umeshu_ntsync_timer_args
+{
+    uint32_t flags;
+};
+
+struct umeshu_ntsync_timer_info
+{
+    uint64_t remaining_ns;
+    uint32_t signaled;
+    uint32_t armed;
+    uint32_t local_armed;
+    uint32_t server_owned;
+    uint32_t manual;
+    uint32_t high_resolution;
 };
 
 struct umeshu_ntsync_event_args
@@ -356,6 +374,9 @@ struct umeshu_sync_client_api
     void *library;
     struct umeshu_sync_arena *arena;
     uint32_t client_idx;
+    int32_t (*timer_set)( struct umeshu_sync_arena *arena, int32_t obj, uint64_t rel_ns, uint32_t *out_prev );
+    int32_t (*timer_cancel)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t *out_prev );
+    int32_t (*timer_query)( struct umeshu_sync_arena *arena, int32_t obj, struct umeshu_ntsync_timer_info *out_info );
     int32_t (*memfd_map)( int fd, struct umeshu_sync_arena **out_arena );
     int32_t (*release_client_ref)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t client_idx );
     int32_t (*sem_release)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t *io_count );
@@ -401,6 +422,9 @@ void init_umeshu_inproc_sync( int fd, unsigned int client_idx )
     abi_version = dlsym( library, "umeshu_ntsync_abi_version" );
     if (!abi_version || abi_version() != UMESHU_NTSYNC_ABI_VERSION) goto failed;
 
+    umeshu_sync.timer_set          = dlsym( library, "umeshu_ntsync_timer_set" );
+    umeshu_sync.timer_cancel       = dlsym( library, "umeshu_ntsync_timer_cancel" );
+    umeshu_sync.timer_query        = dlsym( library, "umeshu_ntsync_timer_query" );
     umeshu_sync.memfd_map          = dlsym( library, "umeshu_ntsync_memfd_map" );
     umeshu_sync.release_client_ref = dlsym( library, "umeshu_ntsync_release_client_ref" );
     umeshu_sync.sem_release        = dlsym( library, "umeshu_ntsync_sem_release" );
@@ -414,7 +438,8 @@ void init_umeshu_inproc_sync( int fd, unsigned int client_idx )
     umeshu_sync.wait_any           = dlsym( library, "umeshu_ntsync_wait_any" );
     umeshu_sync.wait_all           = dlsym( library, "umeshu_ntsync_wait_all" );
 
-    if (!umeshu_sync.memfd_map || !umeshu_sync.release_client_ref ||
+    if (!umeshu_sync.timer_set || !umeshu_sync.timer_cancel || !umeshu_sync.timer_query ||
+        !umeshu_sync.memfd_map || !umeshu_sync.release_client_ref ||
         !umeshu_sync.sem_release || !umeshu_sync.sem_read ||
         !umeshu_sync.event_set || !umeshu_sync.event_reset ||
         !umeshu_sync.event_pulse || !umeshu_sync.event_read ||
@@ -665,6 +690,23 @@ static NTSTATUS linux_query_mutex_obj( int obj, MUTANT_BASIC_INFORMATION *info )
 #endif
 }
 
+/* Convert a nonpositive NT interval without signed negation (including INT64_MIN). */
+static uint64_t relative_timeout_ns( timeout_t interval )
+{
+    uint64_t ticks = 0 - (uint64_t)interval;
+    return ticks > UINT64_MAX / 100 ? UINT64_MAX : ticks * 100;
+}
+
+static uint64_t monotonic_deadline_ns( timeout_t interval )
+{
+    struct timespec now;
+    uint64_t base, delay = relative_timeout_ns( interval );
+
+    clock_gettime( CLOCK_MONOTONIC, &now );
+    base = (uint64_t)now.tv_sec * NSECPERSEC + now.tv_nsec;
+    return delay > UINT64_MAX - base ? UINT64_MAX : base + delay;
+}
+
 static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_TYPE type,
                                  int alert_fd, const LARGE_INTEGER *timeout )
 {
@@ -672,7 +714,6 @@ static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_
     {
         struct umeshu_ntsync_wait_args args = {0};
         int32_t handles[64];
-        struct timespec now;
         int32_t ret;
         DWORD i;
 
@@ -685,11 +726,7 @@ static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_
         }
         else if (timeout->QuadPart <= 0)
         {
-            uint64_t now_ns, rel_ticks = (uint64_t)(-timeout->QuadPart);
-            clock_gettime( CLOCK_MONOTONIC, &now );
-            now_ns = ((uint64_t)now.tv_sec * NSECPERSEC) + (uint64_t)now.tv_nsec;
-            if (rel_ticks >= (~(uint64_t)0 - now_ns) / 100) args.timeout = ~(uint64_t)0;
-            else args.timeout = now_ns + rel_ticks * 100;
+            args.timeout = monotonic_deadline_ns( timeout->QuadPart );
         }
         else
         {
@@ -731,7 +768,6 @@ static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_
     {
         struct ntsync_wait_args args = {0};
         unsigned long request;
-        struct timespec now;
         int ret;
 
         if (!timeout || timeout->QuadPart == TIMEOUT_INFINITE)
@@ -740,8 +776,7 @@ static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_
         }
         else if (timeout->QuadPart <= 0)
         {
-            clock_gettime( CLOCK_MONOTONIC, &now );
-            args.timeout = ((ULONGLONG)now.tv_sec * NSECPERSEC) + now.tv_nsec + (-timeout->QuadPart * 100);
+            args.timeout = monotonic_deadline_ns( timeout->QuadPart );
         }
         else
         {
@@ -2535,21 +2570,70 @@ NTSTATUS WINAPI NtOpenTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_AT
 }
 
 
+enum timer_operation { TIMER_SET, TIMER_CANCEL, TIMER_QUERY };
+
+/* INTERNAL also covers non-timers. Let the server resolve those handles,
+ * uncached objects and timers whose schedule requires server services. */
+static NTSTATUS inproc_timer( HANDLE handle, enum timer_operation op, uint64_t delay,
+                              BOOLEAN *previous, TIMER_BASIC_INFORMATION *basic )
+{
+    ACCESS_MASK access = op == TIMER_QUERY ? TIMER_QUERY_STATE : TIMER_MODIFY_STATE;
+    struct inproc_sync stack, *sync;
+    struct umeshu_ntsync_timer_info info;
+    uint32_t prev;
+    int32_t ret;
+
+    if (!umeshu_sync.arena || get_inproc_sync( handle, INPROC_SYNC_INTERNAL, access, &stack, &sync ))
+        return STATUS_NOT_IMPLEMENTED;
+
+    if (sync == &stack) ret = UMESHU_SYNC_EAGAIN;
+    else if (op == TIMER_SET) ret = umeshu_sync.timer_set( umeshu_sync.arena, sync->fd, delay, &prev );
+    else if (op == TIMER_CANCEL) ret = umeshu_sync.timer_cancel( umeshu_sync.arena, sync->fd, &prev );
+    else ret = umeshu_sync.timer_query( umeshu_sync.arena, sync->fd, &info );
+    release_inproc_sync( sync );
+
+    if (ret == UMESHU_SYNC_EINVAL || ret == UMESHU_SYNC_EAGAIN) return STATUS_NOT_IMPLEMENTED;
+    if (ret) return errno_to_status( -ret );
+    if (op == TIMER_QUERY)
+    {
+        basic->RemainingTime.QuadPart = info.remaining_ns ? (info.remaining_ns - 1) / 100 + 1 : 0;
+        basic->TimerState = info.signaled;
+    }
+    else if (previous) *previous = prev;
+    return STATUS_SUCCESS;
+}
+
+
 /**************************************************************************
  *		NtSetTimer (NTDLL.@)
  */
 NTSTATUS WINAPI NtSetTimer( HANDLE handle, const LARGE_INTEGER *when, PTIMER_APC_ROUTINE callback,
                             void *arg, BOOLEAN resume, ULONG period, BOOLEAN *state )
 {
-    unsigned int ret = STATUS_SUCCESS;
+    unsigned int ret;
+    timeout_t expire;
 
     TRACE( "(%p,%p,%p,%p,%08x,0x%08x,%p)\n", handle, when, callback, arg, resume, period, state );
+
+    if (!when) return STATUS_ACCESS_VIOLATION;
+    expire = when->QuadPart;
+    if (!callback && !period && !resume && expire <= 0 && expire != TIMEOUT_INFINITE)
+    {
+        uint64_t delay = relative_timeout_ns( expire );
+
+        /* Keep intervals outside the arena's nanosecond range in NT ticks. */
+        if (delay != UINT64_MAX)
+        {
+            ret = inproc_timer( handle, TIMER_SET, delay, state, NULL );
+            if (ret != STATUS_NOT_IMPLEMENTED) return ret;
+        }
+    }
 
     SERVER_START_REQ( set_timer )
     {
         req->handle   = wine_server_obj_handle( handle );
         req->period   = period;
-        req->expire   = when->QuadPart;
+        req->expire   = expire;
         req->callback = wine_server_client_ptr( callback );
         req->arg      = wine_server_client_ptr( arg );
         ret = wine_server_call( req );
@@ -2571,6 +2655,9 @@ NTSTATUS WINAPI NtCancelTimer( HANDLE handle, BOOLEAN *state )
     unsigned int ret;
 
     TRACE( "handle %p, state %p\n", handle, state );
+
+    if ((ret = inproc_timer( handle, TIMER_CANCEL, 0, state, NULL )) != STATUS_NOT_IMPLEMENTED)
+        return ret;
 
     SERVER_START_REQ( cancel_timer )
     {
@@ -2600,15 +2687,24 @@ NTSTATUS WINAPI NtQueryTimer( HANDLE handle, TIMER_INFORMATION_CLASS class,
     case TimerBasicInformation:
         if (len < sizeof(TIMER_BASIC_INFORMATION)) return STATUS_INFO_LENGTH_MISMATCH;
 
+        if (!basic_info) return STATUS_ACCESS_VIOLATION;
+        if ((ret = inproc_timer( handle, TIMER_QUERY, 0, NULL, basic_info )) != STATUS_NOT_IMPLEMENTED)
+        {
+            if (!ret && ret_len) *ret_len = sizeof(*basic_info);
+            return ret;
+        }
+
         SERVER_START_REQ( get_timer_info )
         {
             req->handle = wine_server_obj_handle( handle );
-            ret = wine_server_call(req);
-            /* convert server time to absolute NTDLL time */
-            basic_info->RemainingTime.QuadPart = reply->when;
-            basic_info->TimerState = reply->signaled;
+            if (!(ret = wine_server_call( req )))
+            {
+                basic_info->RemainingTime.QuadPart = reply->when;
+                basic_info->TimerState = reply->signaled;
+            }
         }
         SERVER_END_REQ;
+        if (ret) return ret;
 
         /* convert into relative time */
         if (basic_info->RemainingTime.QuadPart > 0) NtQuerySystemTime( &now );

@@ -263,6 +263,12 @@ extern void reset_inproc_sync( struct inproc_sync *sync );
 #define UMESHU_NTSYNC_TIMER_MANUAL_RESET    0x1u
 #define UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION 0x2u
 
+extern struct object *create_timer_sync( int manual, int high_res );
+extern int timer_sync_claim( struct object *sync, int armed, int *previous );
+extern int timer_sync_signal( struct object *sync, int still_armed );
+extern int timer_sync_cancel( struct object *sync, int *previous );
+extern int timer_sync_query( struct object *sync, int *signaled, int *server_owned, timeout_t *remaining );
+
 /* serial functions */
 
 int get_serial_async_timeout(struct object *obj, int type, int count);
