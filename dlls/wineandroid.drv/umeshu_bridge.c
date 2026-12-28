@@ -152,6 +152,7 @@ enum lifecycle_action
 {
     ACTION_BACKGROUND = WM_WINE_FIRST_DRIVER_MSG + 1,
     ACTION_FOREGROUND,
+    ACTION_KEEP_ONSCREEN,
 };
 
 struct action
@@ -178,6 +179,7 @@ struct bridge_window
     HWND owner;
     BOOL minimized, popup, disabled, owner_disabled;
     struct window_rects rects;
+    RECT last_clamped_client;
     struct umeshu_vk_window *vk;
     uint64_t vk_epoch, vk_slots[UMESHU_MAX_SWAPCHAIN_SLOTS];
     uint32_t vk_generation;
@@ -445,6 +447,54 @@ static void inject( HWND hwnd, const RECT *client, const struct umeshu_input_eve
     NtUserSendHardwareInput( hwnd, 0, &in, 0 );
 }
 
+/* Keep visible top-level client rects inside virtual_screen_rect so wineserver's
+ * desktop cursor clip cannot make part of the game window unreachable (e.g. when a
+ * game restores saved window coordinates from a larger PC monitor, or when a 1080p
+ * windowed game's title bar pushes its bottom edge past the phone screen height). */
+static BOOL compute_onscreen_window_pos( const struct window_rects *rects, int *out_x, int *out_y )
+{
+    const RECT *vr = &virtual_screen_rect;
+    const RECT *wr = &rects->window;
+    const RECT *cr = &rects->client;
+    int sw = vr->right - vr->left, sh = vr->bottom - vr->top;
+    int cw = cr->right - cr->left, ch = cr->bottom - cr->top;
+    int ww = wr->right - wr->left, wh = wr->bottom - wr->top;
+    int dx = 0, dy = 0, nx, ny;
+
+    if (sw <= 0 || sh <= 0 || cw <= 0 || ch <= 0) return FALSE;
+    if (cw <= sw)
+    {
+        if (cr->left < vr->left) dx = vr->left - cr->left;
+        else if (cr->right > vr->right) dx = vr->right - cr->right;
+    }
+    else if (cr->left != vr->left) dx = vr->left - cr->left;
+
+    if (ch <= sh)
+    {
+        if (cr->top < vr->top) dy = vr->top - cr->top;
+        else if (cr->bottom > vr->bottom) dy = vr->bottom - cr->bottom;
+    }
+    else if (cr->top != vr->top) dy = vr->top - cr->top;
+
+    if (!dx && !dy) return FALSE;
+    nx = wr->left + dx;
+    ny = wr->top + dy;
+    if (ww <= sw)
+    {
+        if (nx < vr->left) nx = vr->left;
+        else if (nx + ww > vr->right) nx = vr->right - ww;
+    }
+    if (wh <= sh)
+    {
+        if (ny < vr->top) ny = vr->top;
+        else if (ny + wh > vr->bottom) ny = vr->bottom - wh;
+    }
+    if (nx == wr->left && ny == wr->top) return FALSE;
+    *out_x = nx;
+    *out_y = ny;
+    return TRUE;
+}
+
 BOOL umeshu_bridge_process_events(void)
 {
     struct action *a, *next;
@@ -499,6 +549,22 @@ BOOL umeshu_bridge_process_events(void)
                         NtUserPostMessage( a->hwnd, WM_ACTIVATE,
                                            MAKEWPARAM( active ? WA_ACTIVE : WA_INACTIVE, minimized ), 0 );
                     }
+                }
+            }
+            else if (a->msg == ACTION_KEEP_ONSCREEN)
+            {
+                int nx = 0, ny = 0;
+                BOOL move = FALSE;
+                pthread_mutex_lock( &mutex );
+                if ((w = find_window( a->hwnd )) && !w->minimized)
+                    move = compute_onscreen_window_pos( &w->rects, &nx, &ny );
+                pthread_mutex_unlock( &mutex );
+                if (move)
+                {
+                    UINT ctx = NtUserSetThreadDpiAwarenessContext( NTUSER_DPI_PER_MONITOR_AWARE );
+                    NtUserSetWindowPos( a->hwnd, 0, nx, ny, 0, 0,
+                                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE );
+                    NtUserSetThreadDpiAwarenessContext( ctx );
                 }
             }
             else if (a->msg) NtUserPostMessage( a->hwnd, a->msg, 0, 0 );
@@ -722,6 +788,19 @@ void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *rects, 
     {
         select_window( w );
         if (!focus && foreground) activate_primary = TRUE;
+    }
+    if (!minimized && (w == primary || w->popup))
+    {
+        int nx, ny;
+        if (compute_onscreen_window_pos( &w->rects, &nx, &ny ))
+        {
+            if (!EqualRect( &w->last_clamped_client, &w->rects.client ))
+            {
+                w->last_clamped_client = w->rects.client;
+                enqueue_window( w, ACTION_KEEP_ONSCREEN, NULL );
+            }
+        }
+        else SetRectEmpty( &w->last_clamped_client );
     }
 done:
     pthread_mutex_unlock( &mutex );
