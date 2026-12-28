@@ -305,7 +305,7 @@ static GstBuffer *wait_parser_stream_buffer(struct wg_parser *parser, struct wg_
     /* Note that we can both have a buffer and stream->eos, in which case we
      * must return the buffer. */
 
-    while (stream->enabled && !(buffer = stream->buffer) && !stream->eos)
+    while (stream->enabled && !(buffer = stream->buffer) && !stream->eos && !parser->error)
         pthread_cond_wait(&stream->event_cond, &parser->mutex);
 
     return buffer;
@@ -360,8 +360,9 @@ static NTSTATUS wg_parser_stream_get_buffer(void *args)
 
     if (!buffer)
     {
+        NTSTATUS status = parser->error ? STATUS_UNSUCCESSFUL : S_FALSE;
         pthread_mutex_unlock(&parser->mutex);
-        return S_FALSE;
+        return status;
     }
 
     /* FIXME: Should we use gst_segment_to_stream_time_full()? Under what
@@ -480,7 +481,10 @@ static NTSTATUS wg_parser_stream_seek(void *args)
     if (!push_event(stream->my_sink, gst_event_new_seek(params->rate, GST_FORMAT_TIME,
             flags, start_type, params->start_pos * 100, stop_type,
             params->stop_pos == stream->duration ? -1 : params->stop_pos * 100)))
+    {
         GST_ERROR("Failed to seek.");
+        return STATUS_UNSUCCESSFUL;
+    }
 
     return S_OK;
 }
@@ -1313,50 +1317,57 @@ static gboolean src_query_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED, GstQu
     }
 }
 
+static void parser_error(struct wg_parser *parser)
+{
+    unsigned int i;
+
+    pthread_mutex_lock(&parser->mutex);
+    parser->error = true;
+    for (i = 0; i < parser->stream_count; ++i)
+        pthread_cond_broadcast(&parser->streams[i]->event_cond);
+    pthread_cond_signal(&parser->init_cond);
+    pthread_mutex_unlock(&parser->mutex);
+}
+
 static void *push_data(void *arg)
 {
     struct wg_parser *parser = arg;
-    GstBuffer *buffer;
-    guint max_size;
+    guint64 max_size = parser->stop_offset ? parser->stop_offset : parser->file_size;
+    GstFlowReturn ret = GST_FLOW_OK;
 
     GST_DEBUG("Starting push thread.");
 
-    if (!(buffer = gst_buffer_new_allocate(NULL, 16384, NULL)))
+    while (parser->next_offset < max_size)
     {
-        GST_ERROR("Failed to allocate memory.");
-        return NULL;
-    }
+        ULONG size = min(16384, max_size - parser->next_offset);
+        GstBuffer *buffer;
 
-    max_size = parser->stop_offset ? parser->stop_offset : parser->file_size;
-
-    for (;;)
-    {
-        ULONG size;
-        int ret;
-
-        if (parser->next_offset >= max_size)
+        if (!(buffer = gst_buffer_new_allocate(NULL, size, NULL)))
+        {
+            ret = GST_FLOW_ERROR;
             break;
-        size = min(16384, max_size - parser->next_offset);
-
+        }
         if ((ret = src_getrange_cb(parser->my_src, NULL, parser->next_offset, size, &buffer)) < 0)
         {
-            GST_ERROR("Failed to read data, ret %s.", gst_flow_get_name(ret));
+            if (buffer) gst_buffer_unref(buffer);
             break;
         }
 
         parser->next_offset += size;
 
+        /* gst_pad_push() consumes the buffer, even on failure. */
         buffer->duration = buffer->pts = -1;
         if ((ret = gst_pad_push(parser->my_src, buffer)) < 0)
-        {
-            GST_ERROR("Failed to push data, ret %s.", gst_flow_get_name(ret));
             break;
-        }
     }
 
-    gst_buffer_unref(buffer);
-
-    push_event(parser->my_src, gst_event_new_eos());
+    if (ret == GST_FLOW_EOS || ret >= GST_FLOW_OK)
+        push_event(parser->my_src, gst_event_new_eos());
+    else if (ret != GST_FLOW_FLUSHING)
+    {
+        GST_ERROR("Failed to stream data, ret %s.", gst_flow_get_name(ret));
+        parser_error(parser);
+    }
 
     GST_DEBUG("Stopping push thread.");
 
@@ -1427,10 +1438,7 @@ static GstBusSyncReply bus_handler_cb(GstBus *bus G_GNUC_UNUSED, GstMessage *msg
         }
         g_error_free(err);
         g_free(dbg_info);
-        pthread_mutex_lock(&parser->mutex);
-        parser->error = true;
-        pthread_mutex_unlock(&parser->mutex);
-        pthread_cond_signal(&parser->init_cond);
+        parser_error(parser);
         break;
 
     case GST_MESSAGE_WARNING:

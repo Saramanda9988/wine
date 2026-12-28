@@ -2101,7 +2101,8 @@ struct media_stream
     struct wg_parser_buffer buffer;
     uint8_t *mpeg_seq_hdr;
     size_t mpeg_seq_hdr_len;
-    bool enabled, discontinuity, draining, eos, need_mpeg_seq_hdr;
+    bool enabled, discontinuity, draining, need_mpeg_seq_hdr;
+    int terminal_status, decode_error;
     /* A synchronous reader may request only one track for an entire movie.
      * Resume a lagging track from a private cursor if its queue fills. */
     bool detached;
@@ -2298,6 +2299,11 @@ static bool init_stream_formats(struct media_stream *s)
         case AV_CODEC_ID_PCM_S32LE: codec->u.audio.format = WG_AUDIO_FORMAT_S32LE; break;
         case AV_CODEC_ID_PCM_F32LE: codec->u.audio.format = WG_AUDIO_FORMAT_F32LE; break;
         case AV_CODEC_ID_PCM_F64LE: codec->u.audio.format = WG_AUDIO_FORMAT_F64LE; break;
+        case AV_CODEC_ID_VORBIS:
+            /* The parser has no Xiph header representation. Advertise the
+             * decoded PCM format, even on an otherwise compressed splitter. */
+            *codec = *raw;
+            break;
         case AV_CODEC_ID_MP1: case AV_CODEC_ID_MP2: case AV_CODEC_ID_MP3:
             codec->major_type = WG_MAJOR_TYPE_AUDIO_MPEG1;
             codec->u.audio.layer = id == AV_CODEC_ID_MP1 ? 1 : id == AV_CODEC_ID_MP2 ? 2 : 3;
@@ -2400,7 +2406,8 @@ static void clear_packets(struct media_stream *s)
     av_packet_free(&s->active);
     if (s->frame) av_frame_unref(s->frame);
     s->delay.valid = false;
-    s->draining = s->eos = false;
+    s->draining = false;
+    s->terminal_status = s->decode_error = 0;
     s->discontinuity = s->need_mpeg_seq_hdr = true;
 }
 
@@ -2575,7 +2582,7 @@ static NTSTATUS wg_parser_stream_enable(void *args)
     pthread_mutex_lock(&p->mutex);
     disable_stream(s);
     if (!p->input.format) goto done;
-    if (!p->output_compressed ||
+    if (!p->output_compressed || s->av->codecpar->codec_id == AV_CODEC_ID_VORBIS ||
         ((params->format->major_type == WG_MAJOR_TYPE_AUDIO || params->format->major_type == WG_MAJOR_TYPE_VIDEO) &&
          params->format->major_type != s->codec_format.major_type))
     {
@@ -2645,6 +2652,7 @@ static int next_packet(struct media_stream *s, AVPacket *packet)
             }
             av_packet_unref(packet);
         }
+        if (ret == AVERROR_EOF && s->cursor.io->error < 0) return s->cursor.io->error;
         return ret;
     }
     if (p->eof) return AVERROR_EOF;
@@ -2661,7 +2669,7 @@ static int next_packet(struct media_stream *s, AVPacket *packet)
         {
             ++other->ordinal;
             if (other == s) return 0;
-            if (other->enabled && !other->eos)
+            if (other->enabled && !other->terminal_status)
             {
                 if (other->queued == 64 || (size_t)packet->size + other->queued_bytes > 8 * 1024 * 1024)
                 {
@@ -2682,6 +2690,7 @@ static int next_packet(struct media_stream *s, AVPacket *packet)
         }
         av_packet_unref(packet);
     }
+    if (ret == AVERROR_EOF && p->input.io->error < 0) ret = p->input.io->error;
     p->eof = ret == AVERROR_EOF;
     return ret;
 }
@@ -2810,7 +2819,8 @@ static int fill_buffer(struct media_stream *s)
     int ret;
 
     if (s->active) return 0;
-    if (!s->enabled || s->eos) return AVERROR_EOF;
+    if (!s->enabled) return AVERROR_EOF;
+    if (s->terminal_status) return s->terminal_status;
     if (!(packet = av_packet_alloc())) return AVERROR(ENOMEM);
     for (;;)
     {
@@ -2822,7 +2832,11 @@ static int fill_buffer(struct media_stream *s)
                 av_frame_unref(s->frame);
                 break;
             }
-            if (ret < 0 && is_recoverable_decode_error(s->decoder, ret)) ret = AVERROR(EAGAIN);
+            if (is_recoverable_decode_error(s->decoder, ret))
+            {
+                s->decode_error = ret;
+                ret = AVERROR(EAGAIN);
+            }
             if (ret != AVERROR(EAGAIN)) break;
         }
         else if (s->bsf)
@@ -2843,7 +2857,11 @@ static int fill_buffer(struct media_stream *s)
         else if (s->bsf) ret = av_bsf_send_packet(s->bsf, s->draining ? NULL : packet);
         else break;
         av_packet_unref(packet);
-        if (ret < 0 && !is_recoverable_decode_error(s->decoder, ret)) break;
+        if (ret < 0)
+        {
+            if (!s->decoder || !is_recoverable_decode_error(s->decoder, ret)) break;
+            s->decode_error = ret;
+        }
     }
     if (ret >= 0 && !s->active)
     {
@@ -2852,13 +2870,17 @@ static int fill_buffer(struct media_stream *s)
                         packet->pts, packet->duration, !!(packet->flags & AV_PKT_FLAG_KEY));
     }
     if (packet != s->active) av_packet_free(&packet);
+    /* MPEG may need to skip damaged packets after seeking. A decoded frame
+     * confirms recovery. Draining without recovery is a decode failure. */
+    if (!ret) s->decode_error = 0;
+    if (ret == AVERROR_EOF && s->decode_error) ret = s->decode_error;
     if (s->active && s->parser->stop != AV_NOPTS_VALUE && s->buffer.has_pts &&
         s->buffer.pts >= (uint64_t)s->parser->stop)
     {
         av_packet_free(&s->active);
         ret = AVERROR_EOF;
     }
-    if (ret < 0) s->eos = true;
+    if (ret < 0) s->terminal_status = ret;
     return ret;
 }
 
@@ -2870,7 +2892,7 @@ static NTSTATUS wg_parser_stream_get_buffer(void *args)
     unsigned int i;
     int ret = AVERROR_EOF;
     pthread_mutex_lock(&p->mutex);
-    if (!p->input.format) ret = AVERROR_EOF;
+    if (!p->input.format) ret = AVERROR(EIO);
     else if (s) ret = fill_buffer(s);
     else for (i = 0; i < p->count; ++i)
     {

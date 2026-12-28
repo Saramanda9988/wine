@@ -293,8 +293,9 @@ void wg_parser_stream_get_codec_format(wg_parser_stream_t stream, struct wg_form
     WINE_UNIX_CALL(unix_wg_parser_stream_get_codec_format, &params);
 }
 
-void wg_parser_stream_enable(wg_parser_stream_t stream, const struct wg_format *format)
+HRESULT wg_parser_stream_enable(wg_parser_stream_t stream, const struct wg_format *format)
 {
+    NTSTATUS status;
     struct wg_parser_stream_enable_params params =
     {
         .stream = stream,
@@ -303,7 +304,8 @@ void wg_parser_stream_enable(wg_parser_stream_t stream, const struct wg_format *
 
     TRACE("stream %#I64x, format %p.\n", stream, format);
 
-    WINE_UNIX_CALL(unix_wg_parser_stream_enable, &params);
+    status = WINE_UNIX_CALL(unix_wg_parser_stream_enable, &params);
+    return status ? HRESULT_FROM_NT(status) : S_OK;
 }
 
 void wg_parser_stream_disable(wg_parser_stream_t stream)
@@ -313,9 +315,10 @@ void wg_parser_stream_disable(wg_parser_stream_t stream)
     WINE_UNIX_CALL(unix_wg_parser_stream_disable, &stream);
 }
 
-bool wg_parser_stream_get_buffer(wg_parser_t parser, wg_parser_stream_t stream,
+HRESULT wg_parser_stream_get_buffer(wg_parser_t parser, wg_parser_stream_t stream,
         struct wg_parser_buffer *buffer)
 {
+    NTSTATUS status;
     struct wg_parser_stream_get_buffer_params params =
     {
         .parser = parser,
@@ -325,7 +328,9 @@ bool wg_parser_stream_get_buffer(wg_parser_t parser, wg_parser_stream_t stream,
 
     TRACE("parser %#I64x, stream %#I64x, buffer %p.\n", parser, stream, buffer);
 
-    return !WINE_UNIX_CALL(unix_wg_parser_stream_get_buffer, &params);
+    status = WINE_UNIX_CALL(unix_wg_parser_stream_get_buffer, &params);
+    if (status == S_FALSE) return S_FALSE;
+    return status ? HRESULT_FROM_NT(status) : S_OK;
 }
 
 bool wg_parser_stream_copy_buffer(wg_parser_stream_t stream,
@@ -412,9 +417,10 @@ char *wg_parser_stream_get_tag(wg_parser_stream_t stream, enum wg_parser_tag tag
     return buffer;
 }
 
-void wg_parser_stream_seek(wg_parser_stream_t stream, double rate,
+HRESULT wg_parser_stream_seek(wg_parser_stream_t stream, double rate,
         uint64_t start_pos, uint64_t stop_pos, DWORD start_flags, DWORD stop_flags)
 {
+    NTSTATUS status;
     struct wg_parser_stream_seek_params params =
     {
         .stream = stream,
@@ -428,7 +434,8 @@ void wg_parser_stream_seek(wg_parser_stream_t stream, double rate,
     TRACE("stream %#I64x, rate %.16e, start_pos %I64u, stop_pos %I64u, start_flags %#lx, stop_flags %#lx.\n",
             stream, rate, start_pos, stop_pos, start_flags, stop_flags);
 
-    WINE_UNIX_CALL(unix_wg_parser_stream_seek, &params);
+    status = WINE_UNIX_CALL(unix_wg_parser_stream_seek, &params);
+    return status ? HRESULT_FROM_NT(status) : S_OK;
 }
 
 HRESULT wg_transform_create_mf(IMFMediaType *input_type, IMFMediaType *output_type,

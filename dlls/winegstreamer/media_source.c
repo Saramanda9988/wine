@@ -574,9 +574,8 @@ static HRESULT media_stream_start(struct media_stream *stream, BOOL active, BOOL
 
     TRACE("source %p, stream %p\n", source, stream);
 
-    if (FAILED(hr = wg_format_from_stream_descriptor(stream->descriptor, &format)))
-        WARN("Failed to get wg_format from stream descriptor, hr %#lx\n", hr);
-    wg_parser_stream_enable(stream->wg_stream, &format);
+    if (FAILED(hr = wg_format_from_stream_descriptor(stream->descriptor, &format))) return hr;
+    if (FAILED(hr = wg_parser_stream_enable(stream->wg_stream, &format))) return hr;
 
     if (FAILED(hr = IMFMediaEventQueue_QueueEventParamUnk(source->event_queue, active ? MEUpdatedStream : MENewStream,
             &GUID_NULL, S_OK, (IUnknown *)&stream->IMFMediaStream_iface)))
@@ -606,11 +605,10 @@ static HRESULT media_source_start(struct media_source *source, IMFPresentationDe
         position->hVal.QuadPart = 0;
     }
 
+    if (!source->stream_count) return MF_E_INVALIDREQUEST;
+    if (FAILED(hr = IMFPresentationDescriptor_GetStreamDescriptorCount(descriptor, &count))) return hr;
     if (!(descriptors = calloc(source->stream_count, sizeof(*descriptors))))
         return E_OUTOFMEMORY;
-
-    if (FAILED(hr = IMFPresentationDescriptor_GetStreamDescriptorCount(descriptor, &count)))
-        WARN("Failed to get presentation descriptor stream count, hr %#lx\n", hr);
 
     for (i = 0; i < count; i++)
     {
@@ -646,19 +644,25 @@ static HRESULT media_source_start(struct media_source *source, IMFPresentationDe
             wg_parser_stream_disable(stream->wg_stream);
         else
         {
-            if (FAILED(hr = media_stream_start(stream, was_active, seek_message, position)))
-                WARN("Failed to start media stream, hr %#lx\n", hr);
+            hr = media_stream_start(stream, was_active, seek_message, position);
             IMFStreamDescriptor_Release(descriptors[i]);
+            if (FAILED(hr))
+            {
+                while (++i < source->stream_count)
+                    if (descriptors[i]) IMFStreamDescriptor_Release(descriptors[i]);
+                free(descriptors);
+                return hr;
+            }
         }
     }
 
     free(descriptors);
 
-    source->state = SOURCE_RUNNING;
+    if (position->vt == VT_I8 && FAILED(hr = wg_parser_stream_seek(source->streams[0]->wg_stream,
+            1.0, position->hVal.QuadPart, 0, AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning)))
+        return hr;
 
-    if (position->vt == VT_I8)
-        wg_parser_stream_seek(source->streams[0]->wg_stream, 1.0, position->hVal.QuadPart, 0,
-                AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning);
+    source->state = SOURCE_RUNNING;
 
     for (i = 0; i < source->stream_count; i++)
         flush_token_queue(source->streams[i], position->vt == VT_EMPTY);
@@ -786,12 +790,12 @@ static HRESULT media_stream_send_eos(struct media_source *source, struct media_s
     return S_OK;
 }
 
-static bool stream_get_buffer(struct media_stream *stream, struct wg_parser_buffer *buffer)
+static HRESULT stream_get_buffer(struct media_stream *stream, struct wg_parser_buffer *buffer)
 {
     struct media_source *source = impl_from_IMFMediaSource(stream->media_source);
     wg_parser_stream_t wg_stream = stream->wg_stream;
     wg_parser_t wg_parser = source->wg_parser;
-    bool ret;
+    HRESULT ret;
 
     LeaveCriticalSection(&source->cs);
     ret = wg_parser_stream_get_buffer(wg_parser, wg_stream, buffer);
@@ -804,12 +808,13 @@ static HRESULT wait_on_sample(struct media_stream *stream, IUnknown *token)
 {
     struct media_source *source = impl_from_IMFMediaSource(stream->media_source);
     struct wg_parser_buffer buffer;
+    HRESULT hr;
 
     TRACE("%p, %p\n", stream, token);
 
-    while (stream_get_buffer(stream, &buffer))
+    while ((hr = stream_get_buffer(stream, &buffer)) == S_OK)
     {
-        HRESULT hr = media_stream_send_sample(stream, &buffer, token);
+        hr = media_stream_send_sample(stream, &buffer, token);
         if (hr != S_FALSE)
             return hr;
     }
@@ -817,6 +822,7 @@ static HRESULT wait_on_sample(struct media_stream *stream, IUnknown *token)
     if (source->state == SOURCE_SHUTDOWN)
         return S_OK;
 
+    if (FAILED(hr)) return hr;
     return media_stream_send_eos(source, stream);
 }
 
@@ -864,6 +870,8 @@ static HRESULT WINAPI source_async_commands_Invoke(IMFAsyncCallback *iface, IMFA
             break;
     }
 
+    if (FAILED(hr) && source->state != SOURCE_SHUTDOWN)
+        IMFMediaEventQueue_QueueEventParamVar(source->event_queue, MEError, &GUID_NULL, hr, NULL);
     LeaveCriticalSection(&source->cs);
 
     IUnknown_Release(state);
