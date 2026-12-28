@@ -856,6 +856,7 @@ uint32_t FAudio_StartEngine(FAudio *audio)
 {
 	LOG_API_ENTER(audio)
 	audio->active = 1;
+	FAudio_PlatformActivate(audio);
 	LOG_API_EXIT(audio)
 	return 0;
 }
@@ -866,6 +867,7 @@ void FAudio_StopEngine(FAudio *audio)
 	audio->active = 0;
 	FAudio_OPERATIONSET_CommitAll(audio);
 	FAudio_OPERATIONSET_Execute(audio);
+	FAudio_PlatformActivate(audio);
 	LOG_API_EXIT(audio)
 }
 
@@ -2414,8 +2416,7 @@ static void destroy_voice(FAudioVoice *voice)
 	{
 		if (voice->audio->platform != NULL)
 		{
-			FAudio_PlatformQuit(voice->audio->platform);
-			voice->audio->platform = NULL;
+			FAudio_PlatformQuit(voice->audio);
 		}
 		if (voice->master.effectCache != NULL)
 		{

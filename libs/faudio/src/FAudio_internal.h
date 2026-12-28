@@ -417,7 +417,7 @@ void FAudio_OPERATIONSET_QueueSetFrequencyRatio(
 struct FAudio
 {
 	uint8_t version;
-	uint8_t active;
+	volatile uint8_t active;
 	uint32_t refcount;
 	uint32_t initFlags;
 	uint32_t updateSize;
@@ -462,6 +462,7 @@ struct FAudio
 
 	/* Platform opaque pointer */
 	void *platform;
+	uint32_t pendingRefill;
 };
 
 struct FAudioVoice
@@ -800,7 +801,8 @@ void FAudio_PlatformInit(
 	uint32_t *updateSize,
 	void** platformDevice
 );
-void FAudio_PlatformQuit(void* platformDevice);
+void FAudio_PlatformQuit(FAudio *audio);
+void FAudio_PlatformActivate(FAudio *audio);
 
 uint32_t FAudio_PlatformGetDeviceCount(void);
 uint32_t FAudio_PlatformGetDeviceDetails(

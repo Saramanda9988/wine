@@ -442,7 +442,9 @@ static void FAudio_INTERNAL_DecodeBuffers(
 		voice->src.totalSamples += endRead;
 
 		/* End-of-buffer behavior */
-		if (endRead < decoding)
+		if (endRead < decoding ||
+			(endRead == decoding && !buffer->LoopCount &&
+			voice->src.resampleStep == FIXED_ONE && voice->src.curBufferOffset == end))
 		{
 			if (buffer->LoopCount > 0)
 			{
@@ -525,6 +527,14 @@ static void FAudio_INTERNAL_DecodeBuffers(
 					);
 				}
 
+				/* At unit step no interpolation needs the successor. Leave it
+				 * pending for callbacks and skip the padding decode below. */
+				if (decoded == *toDecode)
+				{
+					voice->src.newBuffer = voice->src.bufferList != NULL;
+					buffer = NULL;
+				}
+
 				/* Callbacks */
 				if (voice->src.callback != NULL)
 				{
@@ -561,8 +571,14 @@ static void FAudio_INTERNAL_DecodeBuffers(
 					FAudio_PlatformLockMutex(voice->src.bufferLock);
 					LOG_MUTEX_LOCK(voice->audio, voice->src.bufferLock)
 
-					/* One last chance at redemption */
-					if (buffer == NULL && voice->src.bufferList != NULL)
+					/* A worker may submit after the end callback returns. */
+					if (!voice->src.bufferList && decoded == *toDecode &&
+						voice->src.callback->OnBufferEnd)
+					{
+						voice->audio->pendingRefill = 1;
+					}
+
+					if (decoded < *toDecode && buffer == NULL && voice->src.bufferList != NULL)
 					{
 						buffer = &voice->src.bufferList->buffer;
 						voice->src.curBufferOffset = buffer->PlayBegin;
