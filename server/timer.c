@@ -197,7 +197,19 @@ static timeout_t timer_delay( const struct timer *timer, timeout_t expire )
     /* timeout_to_abstime subtracts monotonic_time, and timeout processing
      * negates the result. Neither operation may produce INT64_MIN. */
     if (expire == TIMEOUT_INFINITE || expire < monotonic_time - INT64_MAX) return TIMEOUT_INFINITE;
-    if (!timer->high_res && expire < 0 && expire > -10000) return -10000;
+    if (!timer->high_res && expire < 0)
+    {
+        timeout_t target, rem;
+
+        /* Align standard relative waitable timers to the first whole monotonic
+         * millisecond at or after (monotonic_time - expire), matching Windows'
+         * 1 ms system clock tick grid and umeshu-sync's fast path. */
+        target = monotonic_time - expire;
+        rem = target % 10000;
+        if (rem && target <= INT64_MAX - (10000 - rem))
+            target += 10000 - rem;
+        return monotonic_time - target;
+    }
     return expire;
 }
 

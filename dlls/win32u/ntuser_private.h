@@ -128,6 +128,10 @@ struct user_thread_info
     DWORD                         clipping_reset;         /* time when clipping was last reset */
     struct session_thread_data   *session_data;           /* shared session thread data */
     struct mouse_tracking_info   *mouse_tracking_info;    /* NtUserTrackMouseEvent handling */
+    ULONGLONG                     peek_idle_wake_us;      /* monotonic time after last empty PeekMessage */
+    ULONGLONG                     peek_idle_active_us;    /* monotonic time of last non-timer activity */
+    UINT                          peek_idle_iter_us;      /* EMA of guest loop work between empty peeks */
+    UINT                          peek_idle_streak;       /* consecutive rapid empty PeekMessage calls */
 };
 
 C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );
