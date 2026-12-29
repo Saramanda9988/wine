@@ -506,32 +506,46 @@ static VkResult init_physical_device( struct vulkan_physical_device *physical_de
     }
     physical_device->extensions = extensions;
 
-    if (zero_bits && physical_device->extensions.has_VK_EXT_map_memory_placed && physical_device->extensions.has_VK_KHR_map_memory2)
+    if (zero_bits)
     {
-        VkPhysicalDeviceMapMemoryPlacedFeaturesEXT map_placed_feature = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
-        VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &map_placed_feature};
+        PFN_vkGetPhysicalDeviceFeatures2 get_features2 =
+            instance->p_vkGetPhysicalDeviceFeatures2KHR ? instance->p_vkGetPhysicalDeviceFeatures2KHR
+                                                        : instance->p_vkGetPhysicalDeviceFeatures2;
+        PFN_vkGetPhysicalDeviceProperties2 get_props2 =
+            instance->p_vkGetPhysicalDeviceProperties2KHR ? instance->p_vkGetPhysicalDeviceProperties2KHR
+                                                          : instance->p_vkGetPhysicalDeviceProperties2;
 
-        instance->p_vkGetPhysicalDeviceFeatures2KHR( host_physical_device, &features );
-        if (map_placed_feature.memoryMapPlaced && map_placed_feature.memoryUnmapReserve)
+        if (physical_device->extensions.has_VK_EXT_map_memory_placed &&
+            physical_device->extensions.has_VK_KHR_map_memory2 &&
+            get_features2 && get_props2)
         {
-            VkPhysicalDeviceMapMemoryPlacedPropertiesEXT map_placed_props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_PROPERTIES_EXT};
-            VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext = &map_placed_props};
+            VkPhysicalDeviceMapMemoryPlacedFeaturesEXT map_placed_feature = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
+            VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &map_placed_feature};
 
-            instance->p_vkGetPhysicalDeviceProperties2( host_physical_device, &props );
-            physical_device->map_placed_align = map_placed_props.minPlacedMemoryMapAlignment;
-            TRACE( "Using placed map with alignment %u\n", physical_device->map_placed_align );
+            get_features2( host_physical_device, &features );
+            if (map_placed_feature.memoryMapPlaced && map_placed_feature.memoryUnmapReserve)
+            {
+                VkPhysicalDeviceMapMemoryPlacedPropertiesEXT map_placed_props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_PROPERTIES_EXT};
+                VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &map_placed_props};
+
+                get_props2( host_physical_device, &props );
+                physical_device->map_placed_align = map_placed_props.minPlacedMemoryMapAlignment;
+                TRACE( "Using placed map with alignment %u\n", physical_device->map_placed_align );
+            }
         }
-    }
 
-    if (zero_bits && physical_device->extensions.has_VK_EXT_external_memory_host && !physical_device->map_placed_align)
-    {
-        VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_mem_props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
-        VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &host_mem_props};
+        if (physical_device->extensions.has_VK_EXT_external_memory_host &&
+            !physical_device->map_placed_align &&
+            get_props2)
+        {
+            VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_mem_props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+            VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &host_mem_props};
 
-        instance->p_vkGetPhysicalDeviceProperties2KHR( host_physical_device, &props );
-        physical_device->external_memory_align = host_mem_props.minImportedHostPointerAlignment;
-        if (physical_device->external_memory_align) WARN( "Not using VK_EXT_external_memory_host for memory mapping\n" );
-        else TRACE( "Using VK_EXT_external_memory_host for memory mapping with alignment: %u\n", physical_device->external_memory_align );
+            get_props2( host_physical_device, &props );
+            physical_device->external_memory_align = host_mem_props.minImportedHostPointerAlignment;
+            if (physical_device->external_memory_align) WARN( "Not using VK_EXT_external_memory_host for memory mapping\n" );
+            else TRACE( "Using VK_EXT_external_memory_host for memory mapping with alignment: %u\n", physical_device->external_memory_align );
+        }
     }
 
     driver_funcs->p_map_device_extensions( &extensions );
