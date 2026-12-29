@@ -75,6 +75,10 @@ extern void fill_rect( HDC dc, const RECT *rect, HBRUSH hbrush );
 extern void get_sys_popup_pos( HWND hwnd, RECT *rect );
 extern LRESULT handle_nc_hit_test( HWND hwnd, POINT pt );
 
+/* font.c */
+extern UINT64 get_font_generation(void);
+extern void bump_font_generation(void);
+
 /* hook.c */
 extern LRESULT call_current_hook( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam );
 extern LRESULT call_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam,
@@ -201,6 +205,7 @@ extern MONITORINFO monitor_info_from_rect( RECT rect, UINT dpi );
 extern MONITORINFO monitor_info_from_window( HWND hwnd, UINT flags );
 extern UINT monitor_dpi_from_rect( RECT rect, UINT dpi, struct ratio *scale );
 extern BOOL update_display_cache( BOOL force );
+extern void update_sysparams_on_message( UINT msg );
 extern void reset_monitor_update_serial(void);
 extern void user_lock(void);
 extern void user_unlock(void);

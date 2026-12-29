@@ -98,6 +98,8 @@ static const struct font_backend_funcs *font_funcs;
 
 static const MAT2 identity = { {0,1}, {0,0}, {0,0}, {0,1} };
 
+static const WCHAR ms_shell_dlgW[] = {'M','S',' ','S','h','e','l','l',' ','D','l','g',0};
+static const WCHAR ms_shell_dlg_2W[] = {'M','S',' ','S','h','e','l','l',' ','D','l','g',' ','2',0};
 static const WCHAR nt_prefixW[] = {'\\','?','?','\\'};
 
 static const WCHAR true_type_suffixW[] = {' ','(','T','r','u','e','T','y','p','e',')',0};
@@ -461,6 +463,17 @@ static const struct nls_update_font_list
 };
 
 static pthread_mutex_t font_lock = PTHREAD_MUTEX_INITIALIZER;
+static LONG64 font_generation = 1;
+
+UINT64 get_font_generation(void)
+{
+    return ReadAcquire64( &font_generation );
+}
+
+void bump_font_generation(void)
+{
+    InterlockedIncrement64( &font_generation );
+}
 
 #ifdef WORDS_BIGENDIAN
 #define GET_BE_WORD(x) (x)
@@ -728,6 +741,7 @@ static BOOL add_gdi_font_subst( const WCHAR *from_name, int from_charset, const 
     subst->from_charset = from_charset;
     subst->to_charset = to_charset;
     list_add_tail( &font_subst_list, &subst->entry );
+    bump_font_generation();
     return TRUE;
 }
 
@@ -833,6 +847,7 @@ static struct gdi_font_family *create_family( const WCHAR *name, const WCHAR *se
     family->replacement = NULL;
     wine_rb_put( &family_name_tree, family->family_name, &family->name_entry );
     if (family->second_name[0]) wine_rb_put( &family_second_name_tree, family->second_name, &family->second_name_entry );
+    bump_font_generation();
     return family;
 }
 
@@ -842,6 +857,7 @@ static void release_family( struct gdi_font_family *family )
     assert( list_empty( &family->faces ));
     wine_rb_remove( &family_name_tree, &family->name_entry );
     if (family->second_name[0]) wine_rb_remove( &family_second_name_tree, &family->second_name_entry );
+    bump_font_generation();
     if (family->replacement) release_family( family->replacement );
     free( family );
 }
@@ -1042,6 +1058,7 @@ static void set_default_family( DWORD pitch_and_family, WCHAR *default_name )
         wine_rb_remove( &family_name_tree, entry );
         lstrcpynW( default_name, name, LF_FACESIZE - 1 );
         wine_rb_put( &family_name_tree, name, entry );
+        bump_font_generation();
         return;
     }
 }
@@ -1060,6 +1077,7 @@ static void release_face( struct gdi_font_face *face )
     {
         if (face->flags & ADDFONT_ADD_TO_CACHE) remove_face_from_cache( face );
         list_remove( &face->entry );
+        bump_font_generation();
         release_family( face->family );
     }
     if (face_is_in_full_name_tree( face )) wine_rb_remove( &face_full_name_tree, &face->full_name_entry );
@@ -1201,7 +1219,11 @@ static struct gdi_font_face *create_face( struct gdi_font_family *family, const 
     if (file) face->file = get_nt_path( file );
     if (size) face->size = *size;
     else face->scalable = TRUE;
-    if (insert_face_in_family_list( face, family )) return face;
+    if (insert_face_in_family_list( face, family ))
+    {
+        bump_font_generation();
+        return face;
+    }
     release_face( face );
     return NULL;
 }
@@ -1513,6 +1535,7 @@ static void add_gdi_font_link_entry( struct gdi_font_link *link, const WCHAR *fa
     link->fs.fsCsb[0] |= fs.fsCsb[0];
     link->fs.fsCsb[1] |= fs.fsCsb[1];
     list_add_tail( &link->links, &entry->entry );
+    bump_font_generation();
 }
 
 static const WCHAR lucida_sans_unicodeW[] =
@@ -2025,7 +2048,6 @@ static void load_system_links(void)
     struct gdi_font_link *font_link, *system_font_link;
     struct gdi_font_face *face;
 
-    static const WCHAR ms_shell_dlgW[] = {'M','S',' ','S','h','e','l','l',' ','D','l','g',0};
     static const WCHAR systemW[] = {'S','y','s','t','e','m',0};
     static const WCHAR tahoma_ttfW[] = {'t','a','h','o','m','a','.','t','t','f',0};
 
@@ -2809,6 +2831,7 @@ static void create_child_font_list( struct gdi_font *font )
 
 static struct list gdi_font_list = LIST_INIT( gdi_font_list );
 static struct list unused_gdi_font_list = LIST_INIT( unused_gdi_font_list );
+static UINT64 gdi_font_generation = 1;
 static unsigned int unused_font_count;
 #define UNUSED_CACHE_SIZE 10
 
@@ -2847,10 +2870,27 @@ static DWORD hash_font( const LOGFONTW *lf, const FMAT2 *matrix, BOOL can_use_bi
     return hash;
 }
 
+/* Called with font_lock held. Detach old realizations from lookup only.
+ * Selected fonts and the unused list retain their usual lifetime. */
+static void refresh_gdi_font_cache(void)
+{
+    UINT64 generation = get_font_generation();
+    struct list *entry;
+
+    if (generation == gdi_font_generation) return;
+    while ((entry = list_head( &gdi_font_list )))
+    {
+        list_remove( entry );
+        list_init( entry );
+    }
+    gdi_font_generation = generation;
+}
+
 static void cache_gdi_font( struct gdi_font *font )
 {
     static DWORD cache_num = 1;
 
+    refresh_gdi_font_cache();
     font->cache_num = cache_num++;
     font->hash = hash_font( &font->lf, &font->matrix, font->can_use_bitmap );
     list_add_head( &gdi_font_list, &font->entry );
@@ -2862,6 +2902,7 @@ static struct gdi_font *find_cached_gdi_font( const LOGFONTW *lf, const FMAT2 *m
     struct gdi_font *font;
     DWORD hash = hash_font( lf, matrix, can_use_bitmap );
 
+    refresh_gdi_font_cache();
     /* try the in-use list */
     LIST_FOR_EACH_ENTRY( font, &gdi_font_list, struct gdi_font, entry )
     {
@@ -4178,36 +4219,45 @@ static void scale_outline_font_metrics( const struct gdi_font *font, OUTLINETEXT
 static UINT font_GetOutlineTextMetrics( PHYSDEV dev, UINT size, OUTLINETEXTMETRICW *metrics )
 {
     struct font_physdev *physdev = get_font_dev( dev );
+    struct gdi_font *font = physdev->font;
     UINT ret = 0;
 
-    if (!physdev->font)
+    if (!font)
     {
         dev = GET_NEXT_PHYSDEV( dev, pGetOutlineTextMetrics );
         return dev->funcs->pGetOutlineTextMetrics( dev, size, metrics );
     }
 
-    if (!physdev->font->scalable) return 0;
+    if (!font->scalable) return 0;
 
     pthread_mutex_lock( &font_lock );
-    if (font_funcs->set_outline_text_metrics( physdev->font ))
+    if (font_funcs->set_outline_text_metrics( font ))
     {
-	ret = physdev->font->otm.otmSize;
-        if (metrics && size >= physdev->font->otm.otmSize)
+        const WCHAR *family = (const WCHAR *)font->otm.otmpFamilyName;
+        ret = font->otm.otmSize;
+        if (font->use_logfont_name && facename_compare( font->lf.lfFaceName, ms_shell_dlgW, -1 ) &&
+            facename_compare( font->lf.lfFaceName, ms_shell_dlg_2W, -1 ))
+        {
+            ret += (lstrlenW( font->lf.lfFaceName ) - lstrlenW( family )) * sizeof(WCHAR);
+            family = font->lf.lfFaceName;
+        }
+        if (metrics && size >= ret)
         {
             WCHAR *ptr = (WCHAR *)(metrics + 1);
-            *metrics = physdev->font->otm;
+            *metrics = font->otm;
+            metrics->otmSize = ret;
             metrics->otmpFamilyName = (char *)ptr - (ULONG_PTR)metrics;
-            lstrcpyW( ptr, (WCHAR *)physdev->font->otm.otmpFamilyName );
+            lstrcpyW( ptr, family );
             ptr += lstrlenW(ptr) + 1;
             metrics->otmpStyleName = (char *)ptr - (ULONG_PTR)metrics;
-            lstrcpyW( ptr, (WCHAR *)physdev->font->otm.otmpStyleName );
+            lstrcpyW( ptr, (WCHAR *)font->otm.otmpStyleName );
             ptr += lstrlenW(ptr) + 1;
             metrics->otmpFaceName = (char *)ptr - (ULONG_PTR)metrics;
-            lstrcpyW( ptr, (WCHAR *)physdev->font->otm.otmpFaceName );
+            lstrcpyW( ptr, (WCHAR *)font->otm.otmpFaceName );
             ptr += lstrlenW(ptr) + 1;
             metrics->otmpFullName = (char *)ptr - (ULONG_PTR)metrics;
-            lstrcpyW( ptr, (WCHAR *)physdev->font->otm.otmpFullName );
-            scale_outline_font_metrics( physdev->font, metrics );
+            lstrcpyW( ptr, (WCHAR *)font->otm.otmpFullName );
+            scale_outline_font_metrics( font, metrics );
         }
     }
     pthread_mutex_unlock( &font_lock );

@@ -1751,3 +1751,131 @@ DWORD    WINAPI mmGetCurrentTask(VOID)
 {
     return GetCurrentThreadId();
 }
+
+/******************************************************************
+ *		NotifyCallbackData (WINMM.@)
+ */
+DWORD WINAPI NotifyCallbackData(UINT dev_id, UINT msg, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix): stub\n", dev_id, msg, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		WOW32DriverCallback (WINMM.@)
+ */
+BOOL WINAPI WOW32DriverCallback(DWORD_PTR callback, DWORD flags, HDRVR dev, DWORD msg,
+                                DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%#Ix, %#lx, %p, %#lx, %#Ix, %#Ix, %#Ix): stub\n",
+          callback, flags, dev, msg, user, param1, param2);
+    return FALSE;
+}
+
+/******************************************************************
+ *		WOW32ResolveMultiMediaHandle (WINMM.@)
+ */
+BOOL WINAPI WOW32ResolveMultiMediaHandle(UINT type, UINT id, HANDLE *handle,
+                                         LPDWORD param1, DWORD param2)
+{
+    FIXME("(%u, %u, %p, %p, %#lx): stub\n", type, id, handle, param1, param2);
+    return FALSE;
+}
+
+/******************************************************************
+ *		WOWAppExit (WINMM.@)
+ */
+void WINAPI WOWAppExit(HANDLE task)
+{
+    FIXME("(%p): stub\n", task);
+}
+
+/******************************************************************
+ *		aux32Message (WINMM.@)
+ */
+DWORD WINAPI aux32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		joy32Message (WINMM.@)
+ */
+DWORD WINAPI joy32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		mci32Message (WINMM.@)
+ */
+DWORD WINAPI mci32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		mid32Message (WINMM.@)
+ */
+DWORD WINAPI mid32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		mmDrvInstall (WINMM.@)
+ */
+UINT WINAPI mmDrvInstall(HDRVR driver, LPCWSTR entry, void *drv_msg, UINT flags)
+{
+    FIXME("(%p, %s, %p, %#x): stub\n", driver, debugstr_w(entry), drv_msg, flags);
+    return 0;
+}
+
+/******************************************************************
+ *		mod32Message (WINMM.@)
+ */
+DWORD WINAPI mod32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		mxd32Message (WINMM.@)
+ */
+DWORD WINAPI mxd32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		tid32Message (WINMM.@)
+ */
+DWORD WINAPI tid32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		wid32Message (WINMM.@)
+ */
+DWORD WINAPI wid32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}
+
+/******************************************************************
+ *		wod32Message (WINMM.@)
+ */
+DWORD WINAPI wod32Message(UINT dev, UINT msg, DWORD_PTR user, DWORD_PTR param1, DWORD_PTR param2)
+{
+    FIXME("(%u, %u, %#Ix, %#Ix, %#Ix): stub\n", dev, msg, user, param1, param2);
+    return 0;
+}

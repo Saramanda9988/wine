@@ -949,8 +949,8 @@ NTSTATUS WINAPI wow64_NtSetInformationProcess( UINT *args )
 
     case ProcessExecuteFlags:   /* ULONG */
         status = NtSetInformationProcess( handle, class, ptr, len );
-        if (!status && pBTCpuNotifyProcessExecuteFlagsChange)
-            pBTCpuNotifyProcessExecuteFlagsChange(*(ULONG *)ptr);
+        if (!status && RtlIsCurrentProcess( handle ) && pBTCpuNotifyProcessExecuteFlagsChange)
+            pBTCpuNotifyProcessExecuteFlagsChange( *(ULONG *)ptr );
         return status;
 
     case ProcessAccessToken: /* PROCESS_ACCESS_TOKEN */

@@ -73,8 +73,9 @@ struct parser
      * separate lock. */
     bool streaming, sink_connected;
 
-    bool flushing;
+    bool flushing, error_reported;
 
+    LONGLONG file_size;
     HANDLE read_thread;
 
     BOOL (*init_gst)(struct parser *filter);
@@ -1288,7 +1289,7 @@ static HRESULT send_sample(struct parser_source *pin, IMediaSample *sample,
         return hr;
     }
 
-    IMediaSample_GetPointer(sample, &ptr);
+    if (FAILED(hr = IMediaSample_GetPointer(sample, &ptr))) return hr;
 
     if (!wg_parser_stream_copy_buffer(pin->wg_stream, ptr, offset, size))
     {
@@ -1347,9 +1348,9 @@ static HRESULT send_sample(struct parser_source *pin, IMediaSample *sample,
 
 /* Send a single GStreamer buffer (splitting it into multiple IMediaSamples if
  * necessary). */
-static void send_buffer(struct parser_source *pin, struct parser *filter, const struct wg_parser_buffer *buffer)
+static HRESULT send_buffer(struct parser_source *pin, struct parser *filter, const struct wg_parser_buffer *buffer)
 {
-    HRESULT hr;
+    HRESULT hr = S_OK;
     IMediaSample *sample;
     AM_MEDIA_TYPE *mt;
 
@@ -1390,7 +1391,7 @@ static void send_buffer(struct parser_source *pin, struct parser *filter, const 
 
             advance = min(IMediaSample_GetSize(sample), buffer->size - offset);
 
-            hr = send_sample(pin, sample, buffer, offset, advance, format->nAvgBytesPerSec);
+            hr = advance ? send_sample(pin, sample, buffer, offset, advance, format->nAvgBytesPerSec) : E_FAIL;
 
             IMediaSample_Release(sample);
 
@@ -1416,13 +1417,13 @@ static void send_buffer(struct parser_source *pin, struct parser *filter, const 
                 if (filter->output_compressed)
                 {
                     ERR("Ignoring dynamic format change attempt for compressed output.\n");
-                    send_sample(pin, sample, buffer, 0, buffer->size, 0);
+                    hr = send_sample(pin, sample, buffer, 0, buffer->size, 0);
                 }
                 else if (amt_to_wg_format(mt, &format))
                 {
                     if (!memcmp(&format, &pin->current_format, sizeof(format)))
                     {
-                        send_sample(pin, sample, buffer, 0, buffer->size, 0);
+                        hr = send_sample(pin, sample, buffer, 0, buffer->size, 0);
                     }
                     else
                     {
@@ -1434,7 +1435,7 @@ static void send_buffer(struct parser_source *pin, struct parser *filter, const 
                         FreeMediaType(&pin->pin.pin.mt);
                         CopyMediaType(&pin->pin.pin.mt, mt);
                         pin->current_format = format;
-                        wg_parser_stream_enable(pin->wg_stream, &format);
+                        hr = wg_parser_stream_enable(pin->wg_stream, &format);
 
                         /* We can't send the wg_parser_buffer we were about to
                          * send; it's in the old format.
@@ -1445,8 +1446,9 @@ static void send_buffer(struct parser_source *pin, struct parser *filter, const 
                          * In practice it's unlikely to matter, since dynamic
                          * reconnection is usually done only at the beginning
                          * of a stream. */
-                        wg_parser_stream_seek(pin->wg_stream, pin->seek.dRate, pin->seek.llCurrent, 0,
-                                AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning);
+                        if (SUCCEEDED(hr))
+                            hr = wg_parser_stream_seek(pin->wg_stream, pin->seek.dRate, pin->seek.llCurrent, 0,
+                                    AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning);
                     }
                 }
                 else
@@ -1454,13 +1456,14 @@ static void send_buffer(struct parser_source *pin, struct parser *filter, const 
                     /* This isn't supposed to happen; the downstream filter
                      * should call QueryAccept() first. */
                     ERR("Attempt to dynamically set an unsupported format.\n");
+                    hr = VFW_E_TYPE_NOT_ACCEPTED;
                 }
 
                 DeleteMediaType(mt);
             }
             else if (hr == S_FALSE)
             {
-                send_sample(pin, sample, buffer, 0, buffer->size, 0);
+                hr = send_sample(pin, sample, buffer, 0, buffer->size, 0);
             }
             else
             {
@@ -1472,6 +1475,7 @@ static void send_buffer(struct parser_source *pin, struct parser *filter, const 
     }
 
     wg_parser_stream_release_buffer(pin->wg_stream);
+    return hr;
 }
 
 static DWORD CALLBACK stream_thread(void *arg)
@@ -1484,10 +1488,11 @@ static DWORD CALLBACK stream_thread(void *arg)
     for (;;)
     {
         struct wg_parser_buffer buffer;
+        HRESULT hr;
 
         EnterCriticalSection(&filter->streaming_cs);
 
-        while (filter->flushing)
+        while (filter->streaming && (filter->flushing || filter->error_reported))
             SleepConditionVariableCS(&filter->flushing_cv, &filter->streaming_cs, INFINITE);
 
         if (!filter->streaming)
@@ -1507,15 +1512,36 @@ static DWORD CALLBACK stream_thread(void *arg)
             continue;
         }
 
-        if (wg_parser_stream_get_buffer(filter->wg_parser, pin->wg_stream, &buffer))
-        {
-            send_buffer(pin, filter, &buffer);
-        }
-        else
+        hr = wg_parser_stream_get_buffer(filter->wg_parser, pin->wg_stream, &buffer);
+        if (hr == S_OK)
+            hr = send_buffer(pin, filter, &buffer);
+        else if (hr == S_FALSE)
         {
             TRACE("Got EOS.\n");
             IPin_EndOfStream(pin->pin.pin.peer);
             pin->eos = true;
+        }
+
+        if (FAILED(hr))
+        {
+            IMediaEventSink *sink;
+            bool report;
+
+            /* Decommitting an allocator or flushing a pin can interrupt delivery. */
+            EnterCriticalSection(&filter->streaming_cs);
+            report = filter->streaming && !filter->flushing && !filter->error_reported;
+            if (report) filter->error_reported = true;
+            LeaveCriticalSection(&filter->streaming_cs);
+            if (report)
+            {
+                ERR("Streaming failed, hr %#lx.\n", hr);
+                if (filter->filter.graph &&
+                        SUCCEEDED(IFilterGraph_QueryInterface(filter->filter.graph, &IID_IMediaEventSink, (void **)&sink)))
+                {
+                    IMediaEventSink_Notify(sink, EC_ERRORABORT, hr, 0);
+                    IMediaEventSink_Release(sink);
+                }
+            }
         }
 
         LeaveCriticalSection(&pin->flushing_cs);
@@ -1528,14 +1554,9 @@ static DWORD CALLBACK stream_thread(void *arg)
 static DWORD CALLBACK read_thread(void *arg)
 {
     struct parser *filter = arg;
-    LONGLONG file_size, unused;
-    size_t buffer_size = 4096;
+    LONGLONG file_size = filter->file_size;
+    size_t buffer_size = 0;
     void *data = NULL;
-
-    if (!(data = malloc(buffer_size)))
-        return 0;
-
-    IAsyncReader_Length(filter->reader, &file_size, &unused);
 
     TRACE("Starting read thread for filter %p.\n", filter);
 
@@ -1555,21 +1576,21 @@ static DWORD CALLBACK read_thread(void *arg)
 
         if (!size)
         {
-            wg_parser_push_data(filter->wg_parser, data, 0);
+            wg_parser_push_data(filter->wg_parser, &size, 0);
             continue;
         }
 
         if (!array_reserve(&data, &buffer_size, size, 1))
         {
-            free(data);
-            return 0;
+            wg_parser_push_data(filter->wg_parser, NULL, size);
+            continue;
         }
 
         hr = IAsyncReader_SyncRead(filter->reader, offset, size, data);
         if (FAILED(hr))
             ERR("Failed to read %u bytes at offset %I64u, hr %#lx.\n", size, offset, hr);
 
-        wg_parser_push_data(filter->wg_parser, SUCCEEDED(hr) ? data : NULL, size);
+        wg_parser_push_data(filter->wg_parser, hr == S_OK ? data : NULL, size);
     }
 
     free(data);
@@ -1637,22 +1658,22 @@ static HRESULT parser_init_stream(struct strmbase_filter *iface)
     DWORD stop_flags = AM_SEEKING_NoPositioning;
     const SourceSeeking *seeking;
     unsigned int i;
+    HRESULT hr;
 
     if (!filter->sink_connected)
         return S_OK;
-
-    filter->streaming = true;
+    if (!filter->source_count) return VFW_E_NOT_CONNECTED;
 
     for (i = 0; i < filter->source_count; ++i)
     {
         struct parser_source *source = filter->sources[i];
-        bool ret;
 
         if (source->pin.pin.peer)
         {
-            ret = amt_to_wg_format(&source->pin.pin.mt, &source->current_format);
-            assert(ret);
-            wg_parser_stream_enable(source->wg_stream, &source->current_format);
+            if (!amt_to_wg_format(&source->pin.pin.mt, &source->current_format))
+                return VFW_E_TYPE_NOT_ACCEPTED;
+            if (FAILED(hr = wg_parser_stream_enable(source->wg_stream, &source->current_format)))
+                return hr;
         }
         else
         {
@@ -1666,13 +1687,16 @@ static HRESULT parser_init_stream(struct strmbase_filter *iface)
     seeking = &filter->sources[0]->seek;
     if (seeking->llStop)
         stop_flags = AM_SEEKING_AbsolutePositioning;
-    wg_parser_stream_seek(filter->sources[0]->wg_stream, seeking->dRate,
-            seeking->llCurrent, seeking->llStop, AM_SEEKING_AbsolutePositioning, stop_flags);
+    if (FAILED(hr = wg_parser_stream_seek(filter->sources[0]->wg_stream, seeking->dRate,
+            seeking->llCurrent, seeking->llStop, AM_SEEKING_AbsolutePositioning, stop_flags)))
+        return hr;
+
+    filter->error_reported = false;
+    filter->streaming = true;
 
     for (i = 0; i < filter->source_count; ++i)
     {
         struct parser_source *pin = filter->sources[i];
-        HRESULT hr;
 
         if (!pin->pin.pin.peer)
             continue;
@@ -1700,6 +1724,7 @@ static HRESULT parser_cleanup_stream(struct strmbase_filter *iface)
     EnterCriticalSection(&filter->streaming_cs);
     filter->streaming = false;
     LeaveCriticalSection(&filter->streaming_cs);
+    WakeAllConditionVariable(&filter->flushing_cv);
 
     for (i = 0; i < filter->source_count; ++i)
     {
@@ -1710,7 +1735,10 @@ static HRESULT parser_cleanup_stream(struct strmbase_filter *iface)
 
         IMemAllocator_Decommit(pin->pin.pAllocator);
 
+        EnterCriticalSection(&pin->flushing_cs);
+        pin->eos = false;
         WakeConditionVariable(&pin->eos_cv);
+        LeaveCriticalSection(&pin->flushing_cs);
         WaitForSingleObject(pin->thread, INFINITE);
         CloseHandle(pin->thread);
         pin->thread = NULL;
@@ -1750,10 +1778,16 @@ static HRESULT parser_sink_connect(struct strmbase_sink *iface, IPin *peer, cons
     if (FAILED(hr = IPin_QueryInterface(peer, &IID_IAsyncReader, (void **)&filter->reader)))
         return hr;
 
-    IAsyncReader_Length(filter->reader, &file_size, &unused);
+    if (FAILED(hr = IAsyncReader_Length(filter->reader, &file_size, &unused))) goto err;
 
+    filter->file_size = file_size;
     filter->sink_connected = true;
-    filter->read_thread = CreateThread(NULL, 0, read_thread, filter, 0, NULL);
+    if (!(filter->read_thread = CreateThread(NULL, 0, read_thread, filter, 0, NULL)))
+    {
+        filter->sink_connected = false;
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        goto err;
+    }
 
     if (FAILED(hr = wg_parser_connect(filter->wg_parser, file_size, NULL)))
         goto err;
@@ -2033,9 +2067,8 @@ static HRESULT WINAPI GST_ChangeRate(IMediaSeeking *iface)
 {
     struct parser_source *pin = impl_from_IMediaSeeking(iface);
 
-    wg_parser_stream_seek(pin->wg_stream, pin->seek.dRate, 0, 0,
+    return wg_parser_stream_seek(pin->wg_stream, pin->seek.dRate, 0, 0,
             AM_SEEKING_NoPositioning, AM_SEEKING_NoPositioning);
-    return S_OK;
 }
 
 static HRESULT WINAPI GST_Seeking_QueryInterface(IMediaSeeking *iface, REFIID riid, void **ppv)
@@ -2061,6 +2094,8 @@ static HRESULT WINAPI GST_Seeking_SetPositions(IMediaSeeking *iface,
 {
     struct parser_source *pin = impl_from_IMediaSeeking(iface);
     struct parser *filter = impl_from_strmbase_filter(pin->pin.pin.filter);
+    LONGLONG old_current, old_stop;
+    HRESULT hr;
     int i;
 
     TRACE("pin %p, current %s, current_flags %#lx, stop %s, stop_flags %#lx.\n",
@@ -2069,9 +2104,13 @@ static HRESULT WINAPI GST_Seeking_SetPositions(IMediaSeeking *iface,
 
     if (pin->pin.pin.filter->state == State_Stopped)
     {
-        SourceSeekingImpl_SetPositions(iface, current, current_flags, stop, stop_flags);
-        return S_OK;
+        return SourceSeekingImpl_SetPositions(iface, current, current_flags, stop, stop_flags);
     }
+
+    /* Signal the streaming threads to "pause". */
+    EnterCriticalSection(&filter->streaming_cs);
+    filter->flushing = true;
+    LeaveCriticalSection(&filter->streaming_cs);
 
     if (!(current_flags & AM_SEEKING_NoFlush))
     {
@@ -2085,11 +2124,6 @@ static HRESULT WINAPI GST_Seeking_SetPositions(IMediaSeeking *iface,
             IAsyncReader_BeginFlush(filter->reader);
     }
 
-    /* Signal the streaming threads to "pause". */
-    EnterCriticalSection(&filter->streaming_cs);
-    filter->flushing = true;
-    LeaveCriticalSection(&filter->streaming_cs);
-
     /* Acquire the flushing locks, to make sure the streaming threads really
      * are paused. This ensures the seek is serialized between flushes. */
     for (i = 0; i < filter->source_count; ++i)
@@ -2100,10 +2134,23 @@ static HRESULT WINAPI GST_Seeking_SetPositions(IMediaSeeking *iface,
             EnterCriticalSection(&flush_pin->flushing_cs);
     }
 
-    SourceSeekingImpl_SetPositions(iface, current, current_flags, stop, stop_flags);
+    /* The demuxer may need synchronous reads to locate the target. */
+    if (!(current_flags & AM_SEEKING_NoFlush) && filter->reader)
+        IAsyncReader_EndFlush(filter->reader);
 
-    wg_parser_stream_seek(pin->wg_stream, pin->seek.dRate,
-            pin->seek.llCurrent, pin->seek.llStop, current_flags, stop_flags);
+    EnterCriticalSection(&pin->seek.cs);
+    old_current = pin->seek.llCurrent;
+    old_stop = pin->seek.llStop;
+    hr = SourceSeekingImpl_SetPositions(iface, current, current_flags, stop, stop_flags);
+    if (SUCCEEDED(hr))
+        hr = wg_parser_stream_seek(pin->wg_stream, pin->seek.dRate,
+                pin->seek.llCurrent, pin->seek.llStop, current_flags, stop_flags);
+    if (FAILED(hr))
+    {
+        pin->seek.llCurrent = old_current;
+        pin->seek.llStop = old_stop;
+    }
+    LeaveCriticalSection(&pin->seek.cs);
 
     if (!(current_flags & AM_SEEKING_NoFlush))
     {
@@ -2114,9 +2161,6 @@ static HRESULT WINAPI GST_Seeking_SetPositions(IMediaSeeking *iface,
             if (flush_pin->pin.pin.peer)
                 IPin_EndFlush(flush_pin->pin.pin.peer);
         }
-
-        if (filter->reader)
-            IAsyncReader_EndFlush(filter->reader);
     }
 
     /* Release the flushing locks. */
@@ -2124,8 +2168,11 @@ static HRESULT WINAPI GST_Seeking_SetPositions(IMediaSeeking *iface,
     {
         struct parser_source *flush_pin = filter->sources[i];
 
-        flush_pin->need_segment = true;
-        flush_pin->eos = false;
+        if (SUCCEEDED(hr))
+        {
+            flush_pin->need_segment = true;
+            flush_pin->eos = false;
+        }
 
         if (flush_pin->pin.pin.peer)
         {
@@ -2137,10 +2184,11 @@ static HRESULT WINAPI GST_Seeking_SetPositions(IMediaSeeking *iface,
     /* Signal the streaming threads to resume. */
     EnterCriticalSection(&filter->streaming_cs);
     filter->flushing = false;
+    if (SUCCEEDED(hr)) filter->error_reported = false;
     LeaveCriticalSection(&filter->streaming_cs);
     WakeAllConditionVariable(&filter->flushing_cv);
 
-    return S_OK;
+    return hr;
 }
 
 static const IMediaSeekingVtbl GST_Seeking_Vtbl =

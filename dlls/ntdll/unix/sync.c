@@ -28,6 +28,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -309,10 +310,182 @@ static unsigned int validate_open_object_attributes( const OBJECT_ATTRIBUTES *at
     return STATUS_SUCCESS;
 }
 
-#ifdef NTSYNC_IOC_EVENT_READ
+#define UMESHU_NTSYNC_ABI_VERSION           2u
+#define UMESHU_NTSYNC_WAIT_REALTIME         0x1u
+#define UMESHU_NTSYNC_TIMER_MANUAL_RESET    0x1u
+#define UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION 0x2u
+#define UMESHU_SYNC_EPERM            (-1)
+#define UMESHU_SYNC_EAGAIN           (-11)
+#define UMESHU_SYNC_EINVAL           (-22)
+#define UMESHU_SYNC_EOVERFLOW        (-75)
+#define UMESHU_SYNC_ETIMEDOUT        (-110)
+#define UMESHU_SYNC_EOWNERDEAD       (-130)
+
+struct umeshu_sync_arena;
+
+struct umeshu_ntsync_sem_args
+{
+    uint32_t count;
+    uint32_t max;
+};
+
+struct umeshu_ntsync_mutex_args
+{
+    uint32_t owner;
+    uint32_t count;
+};
+
+struct umeshu_ntsync_timer_args
+{
+    uint32_t flags;
+};
+
+struct umeshu_ntsync_timer_info
+{
+    uint64_t remaining_ns;
+    uint32_t signaled;
+    uint32_t armed;
+    uint32_t local_armed;
+    uint32_t server_owned;
+    uint32_t manual;
+    uint32_t high_resolution;
+};
+
+struct umeshu_ntsync_event_args
+{
+    uint32_t manual;
+    uint32_t signaled;
+};
+
+struct umeshu_ntsync_wait_args
+{
+    uint64_t timeout;
+    uint64_t objs;
+    uint32_t count;
+    uint32_t index;
+    uint32_t flags;
+    uint32_t owner;
+    uint32_t alert;
+    uint32_t pad;
+};
+
+struct umeshu_sync_client_api
+{
+    void *library;
+    struct umeshu_sync_arena *arena;
+    uint32_t client_idx;
+    int32_t (*timer_set)( struct umeshu_sync_arena *arena, int32_t obj, uint64_t rel_ns, uint32_t *out_prev );
+    int32_t (*timer_cancel)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t *out_prev );
+    int32_t (*timer_query)( struct umeshu_sync_arena *arena, int32_t obj, struct umeshu_ntsync_timer_info *out_info );
+    int32_t (*memfd_map)( int fd, struct umeshu_sync_arena **out_arena );
+    int32_t (*release_client_ref)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t client_idx );
+    int32_t (*sem_release)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t *io_count );
+    int32_t (*sem_read)( struct umeshu_sync_arena *arena, int32_t obj, struct umeshu_ntsync_sem_args *out_args );
+    int32_t (*event_set)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t *out_prev );
+    int32_t (*event_reset)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t *out_prev );
+    int32_t (*event_pulse)( struct umeshu_sync_arena *arena, int32_t obj, uint32_t *out_prev );
+    int32_t (*event_read)( struct umeshu_sync_arena *arena, int32_t obj, struct umeshu_ntsync_event_args *out_args );
+    int32_t (*mutex_unlock)( struct umeshu_sync_arena *arena, int32_t obj, struct umeshu_ntsync_mutex_args *io_args );
+    int32_t (*mutex_read)( struct umeshu_sync_arena *arena, int32_t obj, struct umeshu_ntsync_mutex_args *out_args );
+    int32_t (*wait_any)( struct umeshu_sync_arena *arena, uint32_t client_idx, struct umeshu_ntsync_wait_args *args );
+    int32_t (*wait_all)( struct umeshu_sync_arena *arena, uint32_t client_idx, struct umeshu_ntsync_wait_args *args );
+};
+
+static struct umeshu_sync_client_api umeshu_sync;
+
+static void *open_umeshu_sync_library(void)
+{
+    const char *dir = getenv( "WINEUNIXLIBDIR" );
+    void *library = NULL;
+
+    if (dir && *dir)
+    {
+        char path[4096];
+        int n = snprintf( path, sizeof(path), "%s/libumeshu_sync.so", dir );
+        if (n > 0 && (size_t)n < sizeof(path)) library = dlopen( path, RTLD_LOCAL | RTLD_NOW );
+    }
+    if (!library) library = dlopen( "libumeshu_sync.so", RTLD_LOCAL | RTLD_NOW );
+#ifdef __APPLE__
+    if (!library) library = dlopen( "libumeshu_sync.dylib", RTLD_LOCAL | RTLD_NOW );
+#endif
+    return library;
+}
+
+void init_umeshu_inproc_sync( int fd, unsigned int client_idx )
+{
+    uint32_t (*abi_version)(void);
+    void *library;
+
+    if (fd < 0) return;
+    if (!(library = open_umeshu_sync_library())) goto failed;
+
+    abi_version = dlsym( library, "umeshu_ntsync_abi_version" );
+    if (!abi_version || abi_version() != UMESHU_NTSYNC_ABI_VERSION) goto failed;
+
+    umeshu_sync.timer_set          = dlsym( library, "umeshu_ntsync_timer_set" );
+    umeshu_sync.timer_cancel       = dlsym( library, "umeshu_ntsync_timer_cancel" );
+    umeshu_sync.timer_query        = dlsym( library, "umeshu_ntsync_timer_query" );
+    umeshu_sync.memfd_map          = dlsym( library, "umeshu_ntsync_memfd_map" );
+    umeshu_sync.release_client_ref = dlsym( library, "umeshu_ntsync_release_client_ref" );
+    umeshu_sync.sem_release        = dlsym( library, "umeshu_ntsync_sem_release" );
+    umeshu_sync.sem_read           = dlsym( library, "umeshu_ntsync_sem_read" );
+    umeshu_sync.event_set          = dlsym( library, "umeshu_ntsync_event_set" );
+    umeshu_sync.event_reset        = dlsym( library, "umeshu_ntsync_event_reset" );
+    umeshu_sync.event_pulse        = dlsym( library, "umeshu_ntsync_event_pulse" );
+    umeshu_sync.event_read         = dlsym( library, "umeshu_ntsync_event_read" );
+    umeshu_sync.mutex_unlock       = dlsym( library, "umeshu_ntsync_mutex_unlock" );
+    umeshu_sync.mutex_read         = dlsym( library, "umeshu_ntsync_mutex_read" );
+    umeshu_sync.wait_any           = dlsym( library, "umeshu_ntsync_wait_any" );
+    umeshu_sync.wait_all           = dlsym( library, "umeshu_ntsync_wait_all" );
+
+    if (!umeshu_sync.timer_set || !umeshu_sync.timer_cancel || !umeshu_sync.timer_query ||
+        !umeshu_sync.memfd_map || !umeshu_sync.release_client_ref ||
+        !umeshu_sync.sem_release || !umeshu_sync.sem_read ||
+        !umeshu_sync.event_set || !umeshu_sync.event_reset ||
+        !umeshu_sync.event_pulse || !umeshu_sync.event_read ||
+        !umeshu_sync.mutex_unlock || !umeshu_sync.mutex_read ||
+        !umeshu_sync.wait_any || !umeshu_sync.wait_all)
+        goto failed;
+
+    if (umeshu_sync.memfd_map( fd, &umeshu_sync.arena ) != 0 || !umeshu_sync.arena)
+        goto failed;
+
+    umeshu_sync.library = library;
+    umeshu_sync.client_idx = client_idx;
+    return;
+
+failed:
+    ERR( "failed to map umeshu-sync arena (fd=%d, client=%u)\n", fd, client_idx );
+    memset( &umeshu_sync, 0, sizeof(umeshu_sync) );
+    if (library) dlclose( library );
+    close( inproc_device_fd );
+    inproc_device_fd = -1;
+}
+
+void close_inproc_alert_fd( int fd )
+{
+    if (fd < 0) return;
+    if (umeshu_sync.arena)
+        umeshu_sync.release_client_ref( umeshu_sync.arena, fd, umeshu_sync.client_idx );
+    else
+        close( fd );
+}
 
 static NTSTATUS linux_release_semaphore_obj( int obj, ULONG count, ULONG *prev_count )
 {
+    if (umeshu_sync.arena)
+    {
+        uint32_t io_count = count;
+        int32_t ret = umeshu_sync.sem_release( umeshu_sync.arena, obj, &io_count );
+        if (ret < 0)
+        {
+            if (ret == UMESHU_SYNC_EOVERFLOW) return STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+            return errno_to_status( -ret );
+        }
+        if (prev_count) *prev_count = io_count;
+        return STATUS_SUCCESS;
+    }
+#ifdef NTSYNC_IOC_EVENT_READ
     if (ioctl( obj, NTSYNC_IOC_SEM_RELEASE, &count ) < 0)
     {
         if (errno == EOVERFLOW) return STATUS_SEMAPHORE_LIMIT_EXCEEDED;
@@ -320,185 +493,330 @@ static NTSTATUS linux_release_semaphore_obj( int obj, ULONG count, ULONG *prev_c
     }
     if (prev_count) *prev_count = count;
     return STATUS_SUCCESS;
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 static NTSTATUS linux_query_semaphore_obj( int obj, SEMAPHORE_BASIC_INFORMATION *info )
 {
-    struct ntsync_sem_args args = {0};
-    if (ioctl( obj, NTSYNC_IOC_SEM_READ, &args ) < 0) return errno_to_status( errno );
-    info->CurrentCount = args.count;
-    info->MaximumCount = args.max;
-    return STATUS_SUCCESS;
+    if (umeshu_sync.arena)
+    {
+        struct umeshu_ntsync_sem_args args = {0};
+        int32_t ret = umeshu_sync.sem_read( umeshu_sync.arena, obj, &args );
+        if (ret < 0) return errno_to_status( -ret );
+        info->CurrentCount = args.count;
+        info->MaximumCount = args.max;
+        return STATUS_SUCCESS;
+    }
+#ifdef NTSYNC_IOC_EVENT_READ
+    {
+        struct ntsync_sem_args args = {0};
+        if (ioctl( obj, NTSYNC_IOC_SEM_READ, &args ) < 0) return errno_to_status( errno );
+        info->CurrentCount = args.count;
+        info->MaximumCount = args.max;
+        return STATUS_SUCCESS;
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 static NTSTATUS linux_set_event_obj( int obj, LONG *prev_state )
 {
-    __u32 prev;
-    if (ioctl( obj, NTSYNC_IOC_EVENT_SET, &prev ) < 0) return errno_to_status( errno );
-    if (prev_state) *prev_state = prev;
-    return STATUS_SUCCESS;
+    if (umeshu_sync.arena)
+    {
+        uint32_t prev = 0;
+        int32_t ret = umeshu_sync.event_set( umeshu_sync.arena, obj, &prev );
+        if (ret < 0) return errno_to_status( -ret );
+        if (prev_state) *prev_state = prev;
+        return STATUS_SUCCESS;
+    }
+#ifdef NTSYNC_IOC_EVENT_READ
+    {
+        __u32 prev;
+        if (ioctl( obj, NTSYNC_IOC_EVENT_SET, &prev ) < 0) return errno_to_status( errno );
+        if (prev_state) *prev_state = prev;
+        return STATUS_SUCCESS;
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 static NTSTATUS linux_reset_event_obj( int obj, LONG *prev_state )
 {
-    __u32 prev;
-    if (ioctl( obj, NTSYNC_IOC_EVENT_RESET, &prev ) < 0) return errno_to_status( errno );
-    if (prev_state) *prev_state = prev;
-    return STATUS_SUCCESS;
+    if (umeshu_sync.arena)
+    {
+        uint32_t prev = 0;
+        int32_t ret = umeshu_sync.event_reset( umeshu_sync.arena, obj, &prev );
+        if (ret < 0) return errno_to_status( -ret );
+        if (prev_state) *prev_state = prev;
+        return STATUS_SUCCESS;
+    }
+#ifdef NTSYNC_IOC_EVENT_READ
+    {
+        __u32 prev;
+        if (ioctl( obj, NTSYNC_IOC_EVENT_RESET, &prev ) < 0) return errno_to_status( errno );
+        if (prev_state) *prev_state = prev;
+        return STATUS_SUCCESS;
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 static NTSTATUS linux_pulse_event_obj( int obj, LONG *prev_state )
 {
-    __u32 prev;
-    if (ioctl( obj, NTSYNC_IOC_EVENT_PULSE, &prev ) < 0) return errno_to_status( errno );
-    if (prev_state) *prev_state = prev;
-    return STATUS_SUCCESS;
+    if (umeshu_sync.arena)
+    {
+        uint32_t prev = 0;
+        int32_t ret = umeshu_sync.event_pulse( umeshu_sync.arena, obj, &prev );
+        if (ret < 0) return errno_to_status( -ret );
+        if (prev_state) *prev_state = prev;
+        return STATUS_SUCCESS;
+    }
+#ifdef NTSYNC_IOC_EVENT_READ
+    {
+        __u32 prev;
+        if (ioctl( obj, NTSYNC_IOC_EVENT_PULSE, &prev ) < 0) return errno_to_status( errno );
+        if (prev_state) *prev_state = prev;
+        return STATUS_SUCCESS;
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 static NTSTATUS linux_query_event_obj( int obj, EVENT_BASIC_INFORMATION *info )
 {
-    struct ntsync_event_args args = {0};
-    if (ioctl( obj, NTSYNC_IOC_EVENT_READ, &args ) < 0) return errno_to_status( errno );
-    info->EventType = args.manual ? NotificationEvent : SynchronizationEvent;
-    info->EventState = args.signaled;
-    return STATUS_SUCCESS;
+    if (umeshu_sync.arena)
+    {
+        struct umeshu_ntsync_event_args args = {0};
+        int32_t ret = umeshu_sync.event_read( umeshu_sync.arena, obj, &args );
+        if (ret < 0) return errno_to_status( -ret );
+        info->EventType = args.manual ? NotificationEvent : SynchronizationEvent;
+        info->EventState = args.signaled;
+        return STATUS_SUCCESS;
+    }
+#ifdef NTSYNC_IOC_EVENT_READ
+    {
+        struct ntsync_event_args args = {0};
+        if (ioctl( obj, NTSYNC_IOC_EVENT_READ, &args ) < 0) return errno_to_status( errno );
+        info->EventType = args.manual ? NotificationEvent : SynchronizationEvent;
+        info->EventState = args.signaled;
+        return STATUS_SUCCESS;
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 static NTSTATUS linux_release_mutex_obj( int obj, LONG *prev_count )
 {
-    struct ntsync_mutex_args args = {.owner = GetCurrentThreadId()};
-    if (ioctl( obj, NTSYNC_IOC_MUTEX_UNLOCK, &args ) < 0)
+    if (umeshu_sync.arena)
     {
-        if (errno == EOVERFLOW) return STATUS_MUTANT_LIMIT_EXCEEDED;
-        if (errno == EPERM) return STATUS_MUTANT_NOT_OWNED;
-        return errno_to_status( errno );
+        struct umeshu_ntsync_mutex_args args = {.owner = GetCurrentThreadId()};
+        int32_t ret = umeshu_sync.mutex_unlock( umeshu_sync.arena, obj, &args );
+        if (ret < 0)
+        {
+            if (ret == UMESHU_SYNC_EOVERFLOW) return STATUS_MUTANT_LIMIT_EXCEEDED;
+            if (ret == UMESHU_SYNC_EPERM) return STATUS_MUTANT_NOT_OWNED;
+            return errno_to_status( -ret );
+        }
+        if (prev_count) *prev_count = 1 - args.count;
+        return STATUS_SUCCESS;
     }
-    if (prev_count) *prev_count = 1 - args.count;
-    return STATUS_SUCCESS;
+#ifdef NTSYNC_IOC_EVENT_READ
+    {
+        struct ntsync_mutex_args args = {.owner = GetCurrentThreadId()};
+        if (ioctl( obj, NTSYNC_IOC_MUTEX_UNLOCK, &args ) < 0)
+        {
+            if (errno == EOVERFLOW) return STATUS_MUTANT_LIMIT_EXCEEDED;
+            if (errno == EPERM) return STATUS_MUTANT_NOT_OWNED;
+            return errno_to_status( errno );
+        }
+        if (prev_count) *prev_count = 1 - args.count;
+        return STATUS_SUCCESS;
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 static NTSTATUS linux_query_mutex_obj( int obj, MUTANT_BASIC_INFORMATION *info )
 {
-    struct ntsync_mutex_args args = {0};
-    if (ioctl( obj, NTSYNC_IOC_MUTEX_READ, &args ) < 0)
+    if (umeshu_sync.arena)
     {
-        if (errno == EOWNERDEAD)
+        struct umeshu_ntsync_mutex_args args = {0};
+        int32_t ret = umeshu_sync.mutex_read( umeshu_sync.arena, obj, &args );
+        if (ret < 0)
         {
-            info->AbandonedState = TRUE;
-            info->OwnedByCaller = FALSE;
-            info->CurrentCount = 1;
-            return STATUS_SUCCESS;
+            if (ret == UMESHU_SYNC_EOWNERDEAD)
+            {
+                info->AbandonedState = TRUE;
+                info->OwnedByCaller = FALSE;
+                info->CurrentCount = 1;
+                return STATUS_SUCCESS;
+            }
+            return errno_to_status( -ret );
         }
-        return errno_to_status( errno );
+        info->AbandonedState = FALSE;
+        info->OwnedByCaller = (args.owner == GetCurrentThreadId());
+        info->CurrentCount = 1 - args.count;
+        return STATUS_SUCCESS;
     }
-    info->AbandonedState = FALSE;
-    info->OwnedByCaller = (args.owner == GetCurrentThreadId());
-    info->CurrentCount = 1 - args.count;
-    return STATUS_SUCCESS;
+#ifdef NTSYNC_IOC_EVENT_READ
+    {
+        struct ntsync_mutex_args args = {0};
+        if (ioctl( obj, NTSYNC_IOC_MUTEX_READ, &args ) < 0)
+        {
+            if (errno == EOWNERDEAD)
+            {
+                info->AbandonedState = TRUE;
+                info->OwnedByCaller = FALSE;
+                info->CurrentCount = 1;
+                return STATUS_SUCCESS;
+            }
+            return errno_to_status( errno );
+        }
+        info->AbandonedState = FALSE;
+        info->OwnedByCaller = (args.owner == GetCurrentThreadId());
+        info->CurrentCount = 1 - args.count;
+        return STATUS_SUCCESS;
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
-static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_TYPE type,
-                                 int alert_fd, const LARGE_INTEGER *timeout )
+/* Convert a nonpositive NT interval without signed negation (including INT64_MIN). */
+static uint64_t relative_timeout_ns( timeout_t interval )
 {
-    struct ntsync_wait_args args = {0};
-    unsigned long request;
+    uint64_t ticks = 0 - (uint64_t)interval;
+    return ticks > UINT64_MAX / 100 ? UINT64_MAX : ticks * 100;
+}
+
+static uint64_t monotonic_deadline_ns( timeout_t interval )
+{
     struct timespec now;
-    int ret;
+    uint64_t base, delay = relative_timeout_ns( interval );
 
-    if (!timeout || timeout->QuadPart == TIMEOUT_INFINITE)
-    {
-        args.timeout = ~(__u64)0;
-    }
-    else if (timeout->QuadPart <= 0)
-    {
-        clock_gettime( CLOCK_MONOTONIC, &now );
-        args.timeout = ((ULONGLONG)now.tv_sec * NSECPERSEC) + now.tv_nsec + (-timeout->QuadPart * 100);
-    }
-    else
-    {
-        args.timeout = (timeout->QuadPart * 100) - (SECS_1601_TO_1970 * NSECPERSEC);
-        args.flags |= NTSYNC_WAIT_REALTIME;
-    }
-
-    args.objs = (uintptr_t)objs;
-    args.count = count;
-    args.owner = GetCurrentThreadId();
-    args.index = ~0u;
-    args.alert = alert_fd;
-
-    if (type != WaitAll || count == 1) request = NTSYNC_IOC_WAIT_ANY;
-    else request = NTSYNC_IOC_WAIT_ALL;
-
-    do { ret = ioctl( device, request, &args ); }
-    while (ret < 0 && errno == EINTR);
-
-    if (!ret)
-    {
-        if (args.index == count)
-        {
-            static const LARGE_INTEGER timeout;
-
-            ret = server_wait( NULL, 0, SELECT_INTERRUPTIBLE | SELECT_ALERTABLE, &timeout );
-            assert( ret == STATUS_USER_APC );
-            return ret;
-        }
-
-        return type != WaitAll ? args.index : 0;
-    }
-    if (errno == EOWNERDEAD) return STATUS_ABANDONED + (type != WaitAll ? args.index : 0);
-    if (errno == ETIMEDOUT) return STATUS_TIMEOUT;
-    return errno_to_status( errno );
-}
-
-#else /* NTSYNC_IOC_EVENT_READ */
-
-static NTSTATUS linux_release_semaphore_obj( int obj, ULONG count, ULONG *prev_count )
-{
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-static NTSTATUS linux_query_semaphore_obj( int obj, SEMAPHORE_BASIC_INFORMATION *info )
-{
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-static NTSTATUS linux_set_event_obj( int obj, LONG *prev_state )
-{
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-static NTSTATUS linux_reset_event_obj( int obj, LONG *prev_state )
-{
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-static NTSTATUS linux_pulse_event_obj( int obj, LONG *prev_state )
-{
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-static NTSTATUS linux_query_event_obj( int obj, EVENT_BASIC_INFORMATION *info )
-{
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-static NTSTATUS linux_release_mutex_obj( int obj, LONG *prev_count )
-{
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-static NTSTATUS linux_query_mutex_obj( int obj, MUTANT_BASIC_INFORMATION *info )
-{
-    return STATUS_NOT_IMPLEMENTED;
+    clock_gettime( CLOCK_MONOTONIC, &now );
+    base = (uint64_t)now.tv_sec * NSECPERSEC + now.tv_nsec;
+    return delay > UINT64_MAX - base ? UINT64_MAX : base + delay;
 }
 
 static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_TYPE type,
                                  int alert_fd, const LARGE_INTEGER *timeout )
 {
-    return STATUS_NOT_IMPLEMENTED;
-}
+    if (umeshu_sync.arena)
+    {
+        struct umeshu_ntsync_wait_args args = {0};
+        int32_t handles[64];
+        int32_t ret;
+        DWORD i;
 
-#endif /* NTSYNC_IOC_EVENT_READ */
+        if (count > ARRAY_SIZE(handles)) return STATUS_INVALID_PARAMETER;
+        for (i = 0; i < count; ++i) handles[i] = objs[i];
+
+        if (!timeout || timeout->QuadPart == TIMEOUT_INFINITE)
+        {
+            args.timeout = ~(uint64_t)0;
+        }
+        else if (timeout->QuadPart <= 0)
+        {
+            args.timeout = monotonic_deadline_ns( timeout->QuadPart );
+        }
+        else
+        {
+            uint64_t epoch = (uint64_t)SECS_1601_TO_1970 * NSECPERSEC;
+            uint64_t abs_ticks = (uint64_t)timeout->QuadPart;
+            uint64_t ns = abs_ticks >= ~(uint64_t)0 / 100 ? ~(uint64_t)0 : abs_ticks * 100;
+            args.timeout = ns > epoch ? ns - epoch : 0;
+            args.flags |= UMESHU_NTSYNC_WAIT_REALTIME;
+        }
+
+        args.objs  = (uint64_t)(uintptr_t)handles;
+        args.count = count;
+        args.owner = GetCurrentThreadId();
+        args.index = ~0u;
+        args.alert = alert_fd > 0 ? (uint32_t)alert_fd : 0u;
+
+        if (type != WaitAll || count == 1)
+            ret = umeshu_sync.wait_any( umeshu_sync.arena, umeshu_sync.client_idx, &args );
+        else
+            ret = umeshu_sync.wait_all( umeshu_sync.arena, umeshu_sync.client_idx, &args );
+
+        if (!ret)
+        {
+            if (args.index == count)
+            {
+                static const LARGE_INTEGER zero_timeout;
+
+                ret = server_wait( NULL, 0, SELECT_INTERRUPTIBLE | SELECT_ALERTABLE, &zero_timeout );
+                assert( ret == STATUS_USER_APC );
+                return ret;
+            }
+            return type != WaitAll ? args.index : 0;
+        }
+        if (ret == UMESHU_SYNC_EOWNERDEAD) return STATUS_ABANDONED + (type != WaitAll ? args.index : 0);
+        if (ret == UMESHU_SYNC_ETIMEDOUT) return STATUS_TIMEOUT;
+        return errno_to_status( -ret );
+    }
+#ifdef NTSYNC_IOC_EVENT_READ
+    {
+        struct ntsync_wait_args args = {0};
+        unsigned long request;
+        int ret;
+
+        if (!timeout || timeout->QuadPart == TIMEOUT_INFINITE)
+        {
+            args.timeout = ~(__u64)0;
+        }
+        else if (timeout->QuadPart <= 0)
+        {
+            args.timeout = monotonic_deadline_ns( timeout->QuadPart );
+        }
+        else
+        {
+            args.timeout = (timeout->QuadPart * 100) - (SECS_1601_TO_1970 * NSECPERSEC);
+            args.flags |= NTSYNC_WAIT_REALTIME;
+        }
+
+        args.objs = (uintptr_t)objs;
+        args.count = count;
+        args.owner = GetCurrentThreadId();
+        args.index = ~0u;
+        args.alert = alert_fd;
+
+        if (type != WaitAll || count == 1) request = NTSYNC_IOC_WAIT_ANY;
+        else request = NTSYNC_IOC_WAIT_ALL;
+
+        do { ret = ioctl( device, request, &args ); }
+        while (ret < 0 && errno == EINTR);
+
+        if (!ret)
+        {
+            if (args.index == count)
+            {
+                static const LARGE_INTEGER timeout;
+
+                ret = server_wait( NULL, 0, SELECT_INTERRUPTIBLE | SELECT_ALERTABLE, &timeout );
+                assert( ret == STATUS_USER_APC );
+                return ret;
+            }
+
+            return type != WaitAll ? args.index : 0;
+        }
+        if (errno == EOWNERDEAD) return STATUS_ABANDONED + (type != WaitAll ? args.index : 0);
+        if (errno == ETIMEDOUT) return STATUS_TIMEOUT;
+        return errno_to_status( errno );
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
+}
 
 /* It's possible for synchronization primitives to remain alive even after being
  * closed, because a thread is still waiting on them. It's rare in practice, and
@@ -635,7 +953,13 @@ static void release_inproc_sync( struct inproc_sync *sync )
     LONG ref = InterlockedDecrement( &sync->refcount );
 
     assert( ref >= 0 );
-    if (!ref) close( fd );
+    if (!ref)
+    {
+        if (umeshu_sync.arena)
+            umeshu_sync.release_client_ref( umeshu_sync.arena, fd, umeshu_sync.client_idx );
+        else
+            close( fd );
+    }
 }
 
 static struct inproc_sync *get_cached_inproc_sync( HANDLE handle )
@@ -674,12 +998,20 @@ static NTSTATUS get_server_inproc_sync( HANDLE handle, struct inproc_sync *sync 
         req->handle = wine_server_obj_handle( handle );
         if (!(ret = wine_server_call( req )))
         {
-            obj_handle_t fd_handle;
             sync->refcount = 1;
-            sync->fd = wine_server_receive_fd( &fd_handle );
-            assert( wine_server_ptr_handle(fd_handle) == handle );
+            if (umeshu_sync.arena)
+            {
+                sync->fd = (int)((unsigned int)reply->type >> 3);
+                sync->type = (unsigned int)reply->type & 7u;
+            }
+            else
+            {
+                obj_handle_t fd_handle;
+                sync->fd = wine_server_receive_fd( &fd_handle );
+                assert( wine_server_ptr_handle(fd_handle) == handle );
+                sync->type = reply->type;
+            }
             sync->access = reply->access;
-            sync->type = reply->type;
             sync->closed = 0;
         }
     }
@@ -885,8 +1217,13 @@ static int get_inproc_alert_fd(void)
         {
             if (!server_call_unlocked( req ))
             {
-                data->alert_fd = fd = wine_server_receive_fd( &token );
-                assert( token == reply->handle );
+                if (umeshu_sync.arena)
+                    data->alert_fd = fd = (int)reply->handle;
+                else
+                {
+                    data->alert_fd = fd = wine_server_receive_fd( &token );
+                    assert( token == reply->handle );
+                }
             }
         }
         SERVER_END_REQ;
@@ -2144,27 +2481,22 @@ NTSTATUS WINAPI NtMakeTemporaryObject( HANDLE handle )
 }
 
 
-/**************************************************************************
- *		NtCreateTimer (NTDLL.@)
- */
-NTSTATUS WINAPI NtCreateTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr,
-                               TIMER_TYPE type )
+static NTSTATUS create_timer_common( HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr,
+                                     ULONG flags )
 {
     unsigned int ret;
     data_size_t len;
     struct object_attributes *objattr;
 
-    TRACE( "access %#x, name %s, type %u\n", access,
-           attr ? debugstr_us(attr->ObjectName) : "(null)", type );
+    TRACE( "access %#x, name %s, flags %#x\n", access,
+           attr ? debugstr_us(attr->ObjectName) : "(null)", flags );
 
-    *handle = 0;
-    if (type != NotificationTimer && type != SynchronizationTimer) return STATUS_INVALID_PARAMETER;
     if ((ret = wine_server_alloc_object_attributes( attr, &objattr, &len ))) return ret;
 
     SERVER_START_REQ( create_timer )
     {
         req->access  = access;
-        req->manual  = (type == NotificationTimer);
+        req->manual  = flags;
         wine_server_add_data( req, objattr, len );
         ret = wine_server_call( req );
         *handle = wine_server_ptr_handle( reply->handle );
@@ -2173,7 +2505,43 @@ NTSTATUS WINAPI NtCreateTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_
 
     free( objattr );
     return ret;
+}
 
+
+/**************************************************************************
+ *              NtCreateTimer (NTDLL.@)
+ */
+NTSTATUS WINAPI NtCreateTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr,
+                               TIMER_TYPE type )
+{
+    if (!handle) return STATUS_ACCESS_VIOLATION;
+    *handle = 0;
+    if (type != NotificationTimer && type != SynchronizationTimer) return STATUS_INVALID_PARAMETER;
+    return create_timer_common( handle, access, attr, type == NotificationTimer ? UMESHU_NTSYNC_TIMER_MANUAL_RESET : 0 );
+}
+
+
+/**************************************************************************
+ *              NtCreateTimer2 (NTDLL.@)
+ */
+NTSTATUS WINAPI NtCreateTimer2( HANDLE *handle, void *reserved, const OBJECT_ATTRIBUTES *attr,
+                                ULONG attributes, ACCESS_MASK access )
+{
+    ULONG flags = 0;
+
+    if (!handle) return STATUS_ACCESS_VIOLATION;
+    *handle = 0;
+    if (reserved || (attributes & ~(TIMER2_ATTRIBUTE_HIGH_RESOLUTION | TIMER2_ATTRIBUTE_NO_WAKE |
+                                    TIMER2_ATTRIBUTE_NOTIFICATION)))
+        return STATUS_INVALID_PARAMETER;
+    /* Wine timers never request a system wake. */
+    if (attributes & TIMER2_ATTRIBUTE_NOTIFICATION) flags |= UMESHU_NTSYNC_TIMER_MANUAL_RESET;
+    if (attributes & TIMER2_ATTRIBUTE_HIGH_RESOLUTION)
+    {
+        if (attr && attr->ObjectName) return STATUS_INVALID_PARAMETER;
+        flags |= UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION;
+    }
+    return create_timer_common( handle, access, attr, flags );
 }
 
 
@@ -2204,21 +2572,70 @@ NTSTATUS WINAPI NtOpenTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_AT
 }
 
 
+enum timer_operation { TIMER_SET, TIMER_CANCEL, TIMER_QUERY };
+
+/* INTERNAL also covers non-timers. Let the server resolve those handles,
+ * uncached objects and timers whose schedule requires server services. */
+static NTSTATUS inproc_timer( HANDLE handle, enum timer_operation op, uint64_t delay,
+                              BOOLEAN *previous, TIMER_BASIC_INFORMATION *basic )
+{
+    ACCESS_MASK access = op == TIMER_QUERY ? TIMER_QUERY_STATE : TIMER_MODIFY_STATE;
+    struct inproc_sync stack, *sync;
+    struct umeshu_ntsync_timer_info info;
+    uint32_t prev;
+    int32_t ret;
+
+    if (!umeshu_sync.arena || get_inproc_sync( handle, INPROC_SYNC_INTERNAL, access, &stack, &sync ))
+        return STATUS_NOT_IMPLEMENTED;
+
+    if (sync == &stack) ret = UMESHU_SYNC_EAGAIN;
+    else if (op == TIMER_SET) ret = umeshu_sync.timer_set( umeshu_sync.arena, sync->fd, delay, &prev );
+    else if (op == TIMER_CANCEL) ret = umeshu_sync.timer_cancel( umeshu_sync.arena, sync->fd, &prev );
+    else ret = umeshu_sync.timer_query( umeshu_sync.arena, sync->fd, &info );
+    release_inproc_sync( sync );
+
+    if (ret == UMESHU_SYNC_EINVAL || ret == UMESHU_SYNC_EAGAIN) return STATUS_NOT_IMPLEMENTED;
+    if (ret) return errno_to_status( -ret );
+    if (op == TIMER_QUERY)
+    {
+        basic->RemainingTime.QuadPart = info.remaining_ns ? (info.remaining_ns - 1) / 100 + 1 : 0;
+        basic->TimerState = info.signaled;
+    }
+    else if (previous) *previous = prev;
+    return STATUS_SUCCESS;
+}
+
+
 /**************************************************************************
  *		NtSetTimer (NTDLL.@)
  */
 NTSTATUS WINAPI NtSetTimer( HANDLE handle, const LARGE_INTEGER *when, PTIMER_APC_ROUTINE callback,
                             void *arg, BOOLEAN resume, ULONG period, BOOLEAN *state )
 {
-    unsigned int ret = STATUS_SUCCESS;
+    unsigned int ret;
+    timeout_t expire;
 
     TRACE( "(%p,%p,%p,%p,%08x,0x%08x,%p)\n", handle, when, callback, arg, resume, period, state );
+
+    if (!when) return STATUS_ACCESS_VIOLATION;
+    expire = when->QuadPart;
+    if (!callback && !period && !resume && expire <= 0 && expire != TIMEOUT_INFINITE)
+    {
+        uint64_t delay = relative_timeout_ns( expire );
+
+        /* Keep intervals outside the arena's nanosecond range in NT ticks. */
+        if (delay != UINT64_MAX)
+        {
+            ret = inproc_timer( handle, TIMER_SET, delay, state, NULL );
+            if (ret != STATUS_NOT_IMPLEMENTED) return ret;
+        }
+    }
 
     SERVER_START_REQ( set_timer )
     {
         req->handle   = wine_server_obj_handle( handle );
         req->period   = period;
-        req->expire   = when->QuadPart;
+        req->expire   = expire;
         req->callback = wine_server_client_ptr( callback );
         req->arg      = wine_server_client_ptr( arg );
         ret = wine_server_call( req );
@@ -2240,6 +2657,9 @@ NTSTATUS WINAPI NtCancelTimer( HANDLE handle, BOOLEAN *state )
     unsigned int ret;
 
     TRACE( "handle %p, state %p\n", handle, state );
+
+    if ((ret = inproc_timer( handle, TIMER_CANCEL, 0, state, NULL )) != STATUS_NOT_IMPLEMENTED)
+        return ret;
 
     SERVER_START_REQ( cancel_timer )
     {
@@ -2269,15 +2689,24 @@ NTSTATUS WINAPI NtQueryTimer( HANDLE handle, TIMER_INFORMATION_CLASS class,
     case TimerBasicInformation:
         if (len < sizeof(TIMER_BASIC_INFORMATION)) return STATUS_INFO_LENGTH_MISMATCH;
 
+        if (!basic_info) return STATUS_ACCESS_VIOLATION;
+        if ((ret = inproc_timer( handle, TIMER_QUERY, 0, NULL, basic_info )) != STATUS_NOT_IMPLEMENTED)
+        {
+            if (!ret && ret_len) *ret_len = sizeof(*basic_info);
+            return ret;
+        }
+
         SERVER_START_REQ( get_timer_info )
         {
             req->handle = wine_server_obj_handle( handle );
-            ret = wine_server_call(req);
-            /* convert server time to absolute NTDLL time */
-            basic_info->RemainingTime.QuadPart = reply->when;
-            basic_info->TimerState = reply->signaled;
+            if (!(ret = wine_server_call( req )))
+            {
+                basic_info->RemainingTime.QuadPart = reply->when;
+                basic_info->TimerState = reply->signaled;
+            }
         }
         SERVER_END_REQ;
+        if (ret) return ret;
 
         /* convert into relative time */
         if (basic_info->RemainingTime.QuadPart > 0) NtQuerySystemTime( &now );
@@ -2442,7 +2871,14 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
     }
     else if (!timeout->QuadPart)
     {
-        return NtYieldExecution();
+        /* Sleep(0): yield directly without the two getrusage() syscalls
+         * that NtYieldExecution() needs only to report STATUS_NO_YIELD_PERFORMED. */
+#if defined(__APPLE__)
+        swtch();
+#elif defined(HAVE_SCHED_YIELD)
+        sched_yield();
+#endif
+        return STATUS_SUCCESS;
     }
     else if (timeout->QuadPart < 0)
     {
@@ -2540,14 +2976,21 @@ NTSTATUS WINAPI NtSetSystemTime( const LARGE_INTEGER *new, LARGE_INTEGER *old )
 }
 
 
+/* The effective system resolution stays at Wine's 1 ms floor even when
+ * this process requests a coarser interval or releases its request. */
+static const ULONG timer_min_res = 156250, timer_max_res = 10000;
+static pthread_mutex_t timer_resolution_mutex = PTHREAD_MUTEX_INITIALIZER;
+static BOOL has_request;
+static ULONG requested_res;
+
 /***********************************************************************
  *              NtQueryTimerResolution (NTDLL.@)
  */
 NTSTATUS WINAPI NtQueryTimerResolution( ULONG *min_res, ULONG *max_res, ULONG *current_res )
 {
-    TRACE( "(%p,%p,%p)\n", min_res, max_res, current_res );
-    *max_res = *current_res = 10000; /* See NtSetTimerResolution() */
-    *min_res = 156250;
+    if (!min_res || !max_res || !current_res) return STATUS_ACCESS_VIOLATION;
+    *min_res = timer_min_res;
+    *max_res = *current_res = timer_max_res;
     return STATUS_SUCCESS;
 }
 
@@ -2557,26 +3000,22 @@ NTSTATUS WINAPI NtQueryTimerResolution( ULONG *min_res, ULONG *max_res, ULONG *c
  */
 NTSTATUS WINAPI NtSetTimerResolution( ULONG res, BOOLEAN set, ULONG *current_res )
 {
-    static BOOL has_request = FALSE;
+    NTSTATUS status = STATUS_SUCCESS;
+    ULONG active;
 
-    TRACE( "(%u,%u,%p), semi-stub!\n", res, set, current_res );
-
-    /* Wine has no support for anything other that 1 ms and does not keep of
-     * track resolution requests anyway.
-     * Fortunately NtSetTimerResolution() should ignore requests to lower the
-     * timer resolution. So by claiming that 'some other process' requested the
-     * max resolution already, there no need to actually change it.
-     */
-    *current_res = 10000;
-
-    /* Just keep track of whether this process requested a specific timer
-     * resolution.
-     */
-    if (!has_request && !set)
-        return STATUS_TIMER_RESOLUTION_NOT_SET;
-    has_request = set;
-
-    return STATUS_SUCCESS;
+    if (!current_res) return STATUS_ACCESS_VIOLATION;
+    pthread_mutex_lock( &timer_resolution_mutex );
+    if (!set && !has_request) status = STATUS_TIMER_RESOLUTION_NOT_SET;
+    else
+    {
+        has_request = !!set;
+        requested_res = set ? min( max( res, timer_max_res ), timer_min_res ) : 0;
+    }
+    active = requested_res;
+    pthread_mutex_unlock( &timer_resolution_mutex );
+    TRACE( "request %u, set %u, active %u\n", res, set, active );
+    *current_res = timer_max_res;
+    return status;
 }
 
 

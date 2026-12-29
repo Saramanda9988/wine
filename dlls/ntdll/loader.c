@@ -131,7 +131,11 @@ struct file_id
 };
 
 #define HASH_MAP_SIZE 32
+#ifdef __i386__
+static LIST_ENTRY hash_table[HASH_MAP_SIZE] __attribute__((section(".data")));
+#else
 static LIST_ENTRY hash_table[HASH_MAP_SIZE];
+#endif
 
 /* internal representation of loaded modules */
 typedef struct _wine_modref
@@ -192,7 +196,11 @@ static PEB_LDR_DATA ldr =
     { &ldr.InInitializationOrderModuleList, &ldr.InInitializationOrderModuleList }
 };
 
+#ifdef __i386__
+static RTL_RB_TREE base_address_index_tree __attribute__((section(".data")));
+#else
 static RTL_RB_TREE base_address_index_tree;
+#endif
 
 static RTL_BITMAP tls_bitmap;
 static RTL_BITMAP tls_expansion_bitmap;
@@ -202,7 +210,7 @@ static WINE_MODREF *last_failed_modref;
 
 static LDR_DDAG_NODE *node_ntdll, *node_kernel32;
 
-static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD flags, WINE_MODREF** pwm, BOOL system );
+static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD flags, WINE_MODREF** pwm, BOOL system, BOOL *missing );
 static NTSTATUS process_attach( LDR_DDAG_NODE *node, LPVOID lpReserved );
 static NTSTATUS find_ordinal_export( const struct import_context *context, DWORD ordinal, FARPROC *proc );
 static NTSTATUS find_named_export( const struct import_context *context, const char *name, int hint, FARPROC *proc );
@@ -759,10 +767,13 @@ static NTSTATUS get_apiset_target( const API_SET_NAMESPACE *map, const API_SET_N
 }
 
 
+enum import_name_encoding { IMPORT_NAME_ASCII, IMPORT_NAME_UTF8, IMPORT_NAME_ACP };
+
 /**********************************************************************
  *	    build_import_name
  */
-static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], const char *import, int len )
+static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], const char *import, unsigned int len,
+                                   enum import_name_encoding encoding )
 {
     const API_SET_NAMESPACE *map = NtCurrentTeb()->Peb->ApiSetMap;
     const API_SET_NAMESPACE_ENTRY *entry;
@@ -770,8 +781,28 @@ static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], con
     UNICODE_STRING str;
 
     while (len && import[len-1] == ' ') len--;  /* remove trailing spaces */
-    if (len + sizeof(".dll") > 256) return STATUS_DLL_NOT_FOUND;
-    ascii_to_unicode( buffer, import, len );
+    if (encoding == IMPORT_NAME_UTF8)
+    {
+        DWORD size;
+
+        if (RtlUTF8ToUnicodeN( buffer, (256 - sizeof(".dll")) * sizeof(WCHAR), &size, import, len ))
+            return STATUS_DLL_NOT_FOUND;
+        len = size / sizeof(WCHAR);
+    }
+    else if (encoding == IMPORT_NAME_ACP)
+    {
+        DWORD size;
+
+        RtlMultiByteToUnicodeSize( &size, import, len );
+        if (size > (256 - sizeof(".dll")) * sizeof(WCHAR)) return STATUS_DLL_NOT_FOUND;
+        RtlMultiByteToUnicodeN( buffer, size, NULL, import, len );
+        len = size / sizeof(WCHAR);
+    }
+    else
+    {
+        if (len > 256 - sizeof(".dll")) return STATUS_DLL_NOT_FOUND;
+        ascii_to_unicode( buffer, import, len );
+    }
     buffer[len] = 0;
     if (!wcschr( buffer, '.' )) wcscpy( buffer + len, L".dll" );
 
@@ -788,22 +819,41 @@ static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], con
 
 
 /**********************************************************************
- *	    append_dll_ext
+ *	    get_dll_name
  */
-static WCHAR *append_dll_ext( const WCHAR *name )
+static NTSTATUS get_dll_name( const UNICODE_STRING *name, WCHAR **ret )
 {
-    const WCHAR *ext = wcsrchr( name, '.' );
+    const WCHAR *p, *ext = NULL;
+    size_t len;
+    WCHAR *str;
 
-    if (!ext || wcschr( ext, '/' ) || wcschr( ext, '\\'))
+    if (name->Length & 1) return STATUS_INVALID_PARAMETER;
+    if (!(len = name->Length / sizeof(WCHAR))) return STATUS_DLL_NOT_FOUND;
+    if (!name->Buffer) return STATUS_DLL_NOT_FOUND;
+
+    for (p = name->Buffer; p < name->Buffer + len; p++)
     {
-        WCHAR *ret = RtlAllocateHeap( GetProcessHeap(), 0,
-                                      wcslen(name) * sizeof(WCHAR) + sizeof(L".dll") );
-        if (!ret) return NULL;
-        wcscpy( ret, name );
-        wcscat( ret, L".dll" );
-        return ret;
+        if (!*p) return STATUS_DLL_NOT_FOUND;
+        if (*p == '.') ext = p;
+        else if (*p == '/' || *p == '\\') ext = NULL;
     }
-    return NULL;
+
+    if (!ext)
+    {
+        if (!(str = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) + sizeof(L".dll") )))
+            return STATUS_NO_MEMORY;
+        memcpy( str, name->Buffer, len * sizeof(WCHAR) );
+        memcpy( str + len, L".dll", sizeof(L".dll") );
+    }
+    else
+    {
+        if (!(str = RtlAllocateHeap( GetProcessHeap(), 0, (len + 1) * sizeof(WCHAR) )))
+            return STATUS_NO_MEMORY;
+        memcpy( str, name->Buffer, len * sizeof(WCHAR) );
+        str[len] = 0;
+    }
+    *ret = str;
+    return STATUS_SUCCESS;
 }
 
 
@@ -966,14 +1016,14 @@ static NTSTATUS find_forwarded_export( const struct import_context *imp_context,
     struct import_context context = *imp_context;
 
     if (!end) return status;
-    if (build_import_name( context.importer, mod_name, forward, end - forward )) return status;
+    if (build_import_name( context.importer, mod_name, forward, end - forward, IMPORT_NAME_ASCII )) return status;
     if (context.fwd_depth++ >= 32) return STATUS_INVALID_IMAGE_FORMAT;
 
     if (!(wm = find_basename_module( mod_name )))
     {
         WINE_MODREF *imp = get_modref( imp_context->module );
         TRACE( "delay loading %s for '%s'\n", debugstr_w(mod_name), forward );
-        if (load_dll( context.load_path, mod_name, 0, &wm, imp->system ) != STATUS_SUCCESS)
+        if (load_dll( context.load_path, mod_name, 0, &wm, imp->system, NULL ) != STATUS_SUCCESS)
         {
             ERR( "module not found for forward '%s' used by %s\n",
                  forward, debugstr_w(imp->ldr.FullDllName.Buffer) );
@@ -1149,6 +1199,7 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
     WCHAR buffer[256];
     const char *name = get_rva( module, descr->Name );
     DWORD len = strlen(name);
+    BOOL missing = TRUE;
     PVOID protect_base;
     SIZE_T protect_size = 0;
     DWORD protect_old;
@@ -1167,8 +1218,19 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
         return TRUE;
     }
 
-    status = build_import_name( wm, buffer, name, len );
-    if (!status) status = load_dll( load_path, buffer, 0, &wmImp, system );
+    status = build_import_name( wm, buffer, name, len, IMPORT_NAME_ASCII );
+    if (!status) status = load_dll( load_path, buffer, 0, &wmImp, system, &missing );
+
+    if (missing && status == STATUS_DLL_NOT_FOUND)
+    {
+        const unsigned char *p = (const unsigned char *)name;
+        while (*p && *p < 0x80) ++p;
+        if (*p && !build_import_name( wm, buffer, name, len, IMPORT_NAME_UTF8 ))
+            status = load_dll( load_path, buffer, 0, &wmImp, system, &missing );
+        if (*p && missing && status == STATUS_DLL_NOT_FOUND &&
+            !build_import_name( wm, buffer, name, len, IMPORT_NAME_ACP ))
+            status = load_dll( load_path, buffer, 0, &wmImp, system, &missing );
+    }
 
     if (status)
     {
@@ -1314,6 +1376,29 @@ static BOOL is_dll_native_subsystem( LDR_DATA_TABLE_ENTRY *mod, const IMAGE_NT_H
     return TRUE;
 }
 
+/* ThreadLocalStoragePointer points past the x86 vector header. */
+struct tls_vector
+{
+#ifdef __i386__
+    ULONG count;
+    void *reserved;
+#endif
+    void *slots[1];
+};
+
+static void **alloc_tls_vector(void)
+{
+    SIZE_T size = offsetof( struct tls_vector, slots ) + tls_module_count * sizeof(void *);
+    struct tls_vector *vector = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, size );
+
+    if (!vector) return NULL;
+#ifdef __i386__
+    vector->count = tls_module_count;
+#endif
+    return vector->slots;
+}
+
+
 /*************************************************************************
  *		alloc_tls_slot
  *
@@ -1380,16 +1465,16 @@ static BOOL alloc_tls_slot( LDR_DATA_TABLE_ENTRY *mod )
         if (old_module_count < tls_module_count)
         {
             void **old = teb->ThreadLocalStoragePointer;
-            void **new = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, tls_module_count * sizeof(*new));
+            void **new = alloc_tls_vector();
 
-            if (!new) return FALSE;
-            if (old) memcpy( new, old, old_module_count * sizeof(*new) );
+            if (!new) goto failed;
+            memcpy( new, old, old_module_count * sizeof(*new) );
             teb->ThreadLocalStoragePointer = new;
             TRACE( "thread %04lx tls block %p -> %p\n", HandleToULong(teb->ClientId.UniqueThread), old, new );
             /* FIXME: can't free old block here, should be freed at thread exit */
         }
 
-        if (!(new_ptr = RtlAllocateHeap( GetProcessHeap(), 0, size + dir->SizeOfZeroFill ))) return -1;
+        if (!(new_ptr = RtlAllocateHeap( GetProcessHeap(), 0, size + dir->SizeOfZeroFill ))) goto failed;
         memcpy( new_ptr, (void *)dir->StartAddressOfRawData, size );
         memset( (char *)new_ptr + size, 0, dir->SizeOfZeroFill );
 
@@ -1404,6 +1489,12 @@ static BOOL alloc_tls_slot( LDR_DATA_TABLE_ENTRY *mod )
     *(DWORD *)dir->AddressOfIndex = i;
     tls_dirs[i] = *dir;
     return TRUE;
+
+failed:
+    /* Threads not yet visited may still have the smaller vector. */
+    tls_module_count = old_module_count;
+    NtClose( thread );
+    return FALSE;
 }
 
 
@@ -1446,7 +1537,7 @@ static NTSTATUS fixup_imports_ilonly( WINE_MODREF *wm, LPCWSTR load_path, void *
     wm->ldr.Flags &= ~LDR_DONT_RESOLVE_REFS;
 
     assert( !wm->ldr.DdagNode->Dependencies.Tail );
-    if (!(status = load_dll( load_path, L"mscoree.dll", 0, &imp, FALSE ))
+    if (!(status = load_dll( load_path, L"mscoree.dll", 0, &imp, FALSE, NULL ))
           && !add_module_dependency_after( wm->ldr.DdagNode, imp->ldr.DdagNode, NULL ))
         status = STATUS_NO_MEMORY;
     if (status)
@@ -1484,7 +1575,7 @@ static NTSTATUS fixup_imports( WINE_MODREF *wm, LPCWSTR load_path )
     if (!(wm->ldr.Flags & LDR_DONT_RESOLVE_REFS)) return STATUS_SUCCESS;  /* already done */
     wm->ldr.Flags &= ~LDR_DONT_RESOLVE_REFS;
 
-    if (alloc_tls_slot( &wm->ldr )) wm->ldr.TlsIndex = -1;
+    if (!wm->ldr.TlsIndex && alloc_tls_slot( &wm->ldr )) wm->ldr.TlsIndex = -1;
 
     if (!(imports = RtlImageDirectoryEntryToData( wm->ldr.DllBase, TRUE,
                                                   IMAGE_DIRECTORY_ENTRY_IMPORT, &size )))
@@ -1514,6 +1605,103 @@ static NTSTATUS fixup_imports( WINE_MODREF *wm, LPCWSTR load_path )
     return status;
 }
 
+
+#ifdef __i386__
+/* Windows keeps the x86 inverted function table in its own read-only section.
+ * The loader lock serializes updates. The epoch is odd during a change. */
+struct seh_entry
+{
+    void *handlers;
+    void *base;
+    ULONG size;
+    ULONG count;
+};
+
+static struct
+{
+    ULONG count, capacity;
+    volatile ULONG epoch;
+    ULONG overflow;
+    struct seh_entry entries[512];
+} seh_table __attribute__((section(".mrdata"))) = { 0, 512 };
+
+static struct seh_entry get_seh_entry( void *base, const IMAGE_NT_HEADERS *nt )
+{
+    struct seh_entry entry = { NULL, base, nt->OptionalHeader.SizeOfImage, 0 };
+    const IMAGE_LOAD_CONFIG_DIRECTORY *cfg;
+    const IMAGE_COR20_HEADER *clr;
+    ULONG size;
+
+    if (!(nt->OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NO_SEH))
+    {
+        cfg = RtlImageDirectoryEntryToData( base, TRUE, IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG, &size );
+        if (cfg && size >= RTL_SIZEOF_THROUGH_FIELD( IMAGE_LOAD_CONFIG_DIRECTORY, SEHandlerCount )
+            && cfg->Size >= RTL_SIZEOF_THROUGH_FIELD( IMAGE_LOAD_CONFIG_DIRECTORY, SEHandlerCount )
+            && cfg->SEHandlerTable && cfg->SEHandlerCount)
+        {
+            entry.handlers = (void *)cfg->SEHandlerTable;
+            entry.count = cfg->SEHandlerCount;
+            return entry;
+        }
+        clr = RtlImageDirectoryEntryToData( base, TRUE, IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR, &size );
+        if (!clr || size < sizeof(*clr) || !(clr->Flags & COMIMAGE_FLAGS_ILONLY)) return entry;
+    }
+    entry.handlers = (void *)~0u;
+    entry.count = ~0u;
+    return entry;
+}
+
+static void update_seh_table( void *base, const IMAGE_NT_HEADERS *nt )
+{
+    extern IMAGE_DOS_HEADER __ImageBase;
+    struct seh_entry *entries = seh_table.entries;
+    void *addr = &seh_table;
+    SIZE_T len = sizeof(seh_table);
+    ULONG i = 0, old;
+
+    /* ntdll has the first entry and the only unencoded handler pointer. */
+    if (base != &__ImageBase)
+    {
+        if (seh_table.count && entries[0].base == &__ImageBase) i++;
+        while (i < seh_table.count && entries[i].base < base) i++;
+    }
+    if (!nt && (i == seh_table.count || entries[i].base != base)) return;
+    if (NtProtectVirtualMemory( NtCurrentProcess(), &addr, &len, PAGE_READWRITE, &old )) return;
+    seh_table.epoch++;
+    if (!nt)
+    {
+        seh_table.count--;
+        memmove( entries + i, entries + i + 1, (seh_table.count - i) * sizeof(*entries) );
+    }
+    else if (seh_table.count == seh_table.capacity) seh_table.overflow = TRUE;
+    else
+    {
+        struct seh_entry entry = get_seh_entry( base, nt );
+
+        /* Wine implements RtlEncodeSystemPointer with RtlEncodePointer. */
+        if (base != &__ImageBase) entry.handlers = RtlEncodePointer( entry.handlers );
+        memmove( entries + i + 1, entries + i, (seh_table.count - i) * sizeof(*entries) );
+        entries[i] = entry;
+        seh_table.count++;
+    }
+    seh_table.epoch++;
+    NtProtectVirtualMemory( NtCurrentProcess(), &addr, &len, PAGE_READONLY, &old );
+}
+#else
+#define update_seh_table(base, nt) ((void)0)
+#endif
+
+/* Undo the indexes populated by alloc_module, including on failed imports. */
+static void unlink_module( WINE_MODREF *wm )
+{
+    if (cached_modref == wm) cached_modref = NULL;
+    RemoveEntryList(&wm->ldr.InLoadOrderLinks);
+    RemoveEntryList(&wm->ldr.InMemoryOrderLinks);
+    RemoveEntryList(&wm->ldr.HashLinks);
+    RtlRbRemoveNode( &base_address_index_tree, &wm->ldr.BaseAddressIndexNode );
+    update_seh_table( wm->ldr.DllBase, NULL );
+    free_tls_slot( &wm->ldr );
+}
 
 /*************************************************************************
  *		alloc_module
@@ -1584,6 +1772,7 @@ static WINE_MODREF *alloc_module( HMODULE hModule, const UNICODE_STRING *nt_name
     InsertTailList(&hash_table[hash_basename( &wm->ldr.BaseDllName )], &wm->ldr.HashLinks);
     if (rtl_rb_tree_put( &base_address_index_tree, wm->ldr.DllBase, &wm->ldr.BaseAddressIndexNode, base_address_compare ))
         ERR( "rtl_rb_tree_put failed.\n" );
+    update_seh_table( hModule, nt );
     /* wait until init is called for inserting into InInitializationOrderModuleList */
 
     if (!(nt->OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NX_COMPAT))
@@ -1606,9 +1795,7 @@ static NTSTATUS alloc_thread_tls(void)
     void **pointers;
     UINT i, size;
 
-    if (!(pointers = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY,
-                                      tls_module_count * sizeof(*pointers) )))
-        return STATUS_NO_MEMORY;
+    if (!(pointers = alloc_tls_vector())) return STATUS_NO_MEMORY;
 
     for (i = 0; i < tls_module_count; i++)
     {
@@ -1621,7 +1808,7 @@ static NTSTATUS alloc_thread_tls(void)
         if (!(pointers[i] = RtlAllocateHeap( GetProcessHeap(), 0, size + dir->SizeOfZeroFill )))
         {
             while (i) RtlFreeHeap( GetProcessHeap(), 0, pointers[--i] );
-            RtlFreeHeap( GetProcessHeap(), 0, pointers );
+            RtlFreeHeap( GetProcessHeap(), 0, CONTAINING_RECORD( pointers, struct tls_vector, slots ) );
             return STATUS_NO_MEMORY;
         }
         memcpy( pointers[i], (void *)dir->StartAddressOfRawData, size );
@@ -2068,13 +2255,36 @@ NTSTATUS WINAPI LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
     else if ((context.exports = RtlImageDirectoryEntryToData( module, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT,
                                                               &context.exp_size )))
     {
-        if (name)
-            ret = find_named_export( &context, name->Buffer, -1, (FARPROC *)address );
-        else
-            ret = find_ordinal_export( &context, ord - context.exports->Base, (FARPROC *)address );
+        const char *proc_name = NULL;
+        char *copied_name = NULL;
 
-        if (ret) WARN( "%s (ordinal %lu) not found in %s\n", debugstr_a(name ? name->Buffer : NULL),
-                       ord, debugstr_us(&context.importer->ldr.FullDllName) );
+        if (name)
+        {
+            if (!name->Buffer && name->Length)
+                ret = STATUS_INVALID_PARAMETER;
+            else if (name->Buffer && name->MaximumLength > name->Length && !name->Buffer[name->Length])
+                proc_name = name->Buffer;
+            else if ((copied_name = RtlAllocateHeap( GetProcessHeap(), 0, name->Length + 1 )))
+            {
+                if (name->Length) memcpy( copied_name, name->Buffer, name->Length );
+                copied_name[name->Length] = 0;
+                proc_name = copied_name;
+            }
+            else
+                ret = STATUS_NO_MEMORY;
+        }
+
+        if (proc_name || !name)
+        {
+            if (proc_name)
+                ret = find_named_export( &context, proc_name, -1, (FARPROC *)address );
+            else
+                ret = find_ordinal_export( &context, ord - context.exports->Base, (FARPROC *)address );
+
+            if (ret) WARN( "%s (ordinal %lu) not found in %s\n", debugstr_a(proc_name),
+                           ord, debugstr_us(&context.importer->ldr.FullDllName) );
+        }
+        RtlFreeHeap( GetProcessHeap(), 0, copied_name );
     }
 
     RtlLeaveCriticalSection( &loader_section );
@@ -2293,11 +2503,7 @@ static NTSTATUS build_module( LPCWSTR load_path, const UNICODE_STRING *nt_name, 
             status = fixup_imports( wm, load_path );
         if (status != STATUS_SUCCESS)
         {
-            /* the module has only be inserted in the load & memory order lists */
-            RemoveEntryList(&wm->ldr.InLoadOrderLinks);
-            RemoveEntryList(&wm->ldr.InMemoryOrderLinks);
-            RemoveEntryList(&wm->ldr.HashLinks);
-            RtlRbRemoveNode( &base_address_index_tree, &wm->ldr.BaseAddressIndexNode );
+            unlink_module( wm );
 
             /* FIXME: there are several more dangling references
              * left. Including dlls loaded by this dll before the
@@ -3330,7 +3536,7 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
  * Load a PE style module according to the load order.
  * The loader_section must be locked while calling this function.
  */
-static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD flags, WINE_MODREF** pwm, BOOL system )
+static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD flags, WINE_MODREF** pwm, BOOL system, BOOL *missing )
 {
     UNICODE_STRING nt_name;
     struct file_id id;
@@ -3351,6 +3557,8 @@ static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD fl
                              &redirected, FALSE );
         system = FALSE;
     }
+
+    if (missing) *missing = nts == STATUS_DLL_NOT_FOUND && !*pwm;
 
     if (*pwm)  /* found already loaded module */
     {
@@ -3459,20 +3667,29 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrLoadDll(LPCWSTR search_path, DWORD *load_fl
     WINE_MODREF *wm;
     NTSTATUS nts;
     ULONG flags = 0;
-    WCHAR *dllname = append_dll_ext( libname->Buffer );
+    WCHAR *dllname;
     WCHAR *path_name = NULL, *dummy;
+
+    if ((nts = get_dll_name( libname, &dllname )))
+    {
+        *hModule = NULL;
+        return nts == STATUS_DLL_NOT_FOUND ? STATUS_UNTRUSTED_MOUNT_POINT : nts;
+    }
 
     if (load_flags) flags = *load_flags;
     if (!search_path || ((ULONG_PTR)search_path & 1))
     {
-        if ((nts = LdrGetDllPath( libname->Buffer, (ULONG_PTR)search_path & load_library_search_flags, &path_name, &dummy )))
+        if ((nts = LdrGetDllPath( dllname, (ULONG_PTR)search_path & load_library_search_flags, &path_name, &dummy )))
+        {
+            RtlFreeHeap( GetProcessHeap(), 0, dllname );
             return nts;
+        }
     }
     else path_name = (WCHAR *)search_path;
 
     RtlEnterCriticalSection( &loader_section );
 
-    nts = load_dll( path_name, dllname ? dllname : libname->Buffer, flags, &wm, FALSE );
+    nts = load_dll( path_name, dllname, flags, &wm, FALSE, NULL );
 
     if (nts == STATUS_SUCCESS)
     {
@@ -3549,11 +3766,12 @@ NTSTATUS WINAPI LdrGetDllHandleEx( ULONG flags, LPCWSTR load_path, ULONG *dll_ch
     if (flags & ~supported_flags) FIXME( "Unsupported flags %#lx.\n", flags );
     if (dll_characteristics) FIXME( "dll_characteristics unsupported.\n" );
 
-    dllname = append_dll_ext( name->Buffer );
+    if ((status = get_dll_name( name, &dllname )))
+        return status;
 
     RtlEnterCriticalSection( &loader_section );
 
-    status = find_dll_file( load_path, dllname ? dllname : name->Buffer,
+    status = find_dll_file( load_path, dllname,
                             &nt_name, &wm, &mapping, &image_info, &id, &redirected, TRUE );
 
     if (wm) *base = wm->ldr.DllBase;
@@ -3983,7 +4201,7 @@ void WINAPI LdrShutdownThread(void)
     {
         NtCurrentTeb()->ThreadLocalStoragePointer = NULL;
         for (i = 0; i < tls_module_count; i++) RtlFreeHeap( GetProcessHeap(), 0, pointers[i] );
-        RtlFreeHeap( GetProcessHeap(), 0, pointers );
+        RtlFreeHeap( GetProcessHeap(), 0, CONTAINING_RECORD( pointers, struct tls_vector, slots ) );
     }
     RtlProcessFlsData( NtCurrentTeb()->FlsSlots, 2 );
     NtCurrentTeb()->FlsSlots = NULL;
@@ -4009,10 +4227,7 @@ static void free_modref( WINE_MODREF *wm )
     SINGLE_LIST_ENTRY *entry;
     LDR_DEPENDENCY *dep;
 
-    RemoveEntryList(&wm->ldr.InLoadOrderLinks);
-    RemoveEntryList(&wm->ldr.InMemoryOrderLinks);
-    RemoveEntryList(&wm->ldr.HashLinks);
-    RtlRbRemoveNode( &base_address_index_tree, &wm->ldr.BaseAddressIndexNode );
+    unlink_module( wm );
     if (wm->ldr.InInitializationOrderLinks.Flink)
         RemoveEntryList(&wm->ldr.InInitializationOrderLinks);
 
@@ -4040,10 +4255,8 @@ static void free_modref( WINE_MODREF *wm )
                         debugstr_w(wm->ldr.FullDllName.Buffer),
                         (wm->ldr.Flags & LDR_WINE_INTERNAL) ? "builtin" : "native" );
 
-    free_tls_slot( &wm->ldr );
     RtlReleaseActivationContext( wm->ldr.ActivationContext );
     NtUnmapViewOfSection( NtCurrentProcess(), wm->ldr.DllBase );
-    if (cached_modref == wm) cached_modref = NULL;
     RtlFreeUnicodeString( &wm->ldr.FullDllName );
     RtlFreeHeap( GetProcessHeap(), 0, wm );
 }
@@ -4292,7 +4505,7 @@ static void load_arm64ec_module(void)
         NtClose( key );
     }
 
-    if ((status = load_dll( NULL, module, 0, &wm, FALSE )) ||
+    if ((status = load_dll( NULL, module, 0, &wm, FALSE, NULL )) ||
         (status = arm64ec_process_init( wm->ldr.DllBase )))
     {
         ERR( "could not load %s, status %lx\n", debugstr_w(module), status );
@@ -4335,7 +4548,7 @@ static void init_wow64( CONTEXT *context )
         ntdll_module = build_ntdll_module();
         if (TRACE_ON(relay)) RELAY_SetupDLL( ntdll_module );
 
-        if ((status = load_dll( NULL, wow64_path, 0, &wm, FALSE )))
+        if ((status = load_dll( NULL, wow64_path, 0, &wm, FALSE, NULL )))
         {
             ERR( "could not load %s, status %lx\n", debugstr_w(wow64_path), status );
             NtTerminateProcess( GetCurrentProcess(), status );
@@ -4491,8 +4704,11 @@ void loader_init( CONTEXT *context, void **entry )
         update_load_config( wm->ldr.DllBase );
 #endif
         if (TRACE_ON(relay)) RELAY_SetupDLL( ntdll_module );
+#ifdef __i386__
+        if (!(wm->ldr.Flags & LDR_COR_ILONLY) && alloc_tls_slot( &wm->ldr )) wm->ldr.TlsIndex = -1;
+#endif
 
-        if ((status = load_dll( NULL, L"kernel32.dll", 0, &kernel32, FALSE )) != STATUS_SUCCESS)
+        if ((status = load_dll( NULL, L"kernel32.dll", 0, &kernel32, FALSE, NULL )) != STATUS_SUCCESS)
         {
             MESSAGE( "wine: could not load kernel32.dll, status %lx\n", status );
             NtTerminateProcess( GetCurrentProcess(), status );
@@ -4737,16 +4953,37 @@ NTSTATUS WINAPI LdrAddDllDirectory( const UNICODE_STRING *dir, void **cookie )
     OBJECT_ATTRIBUTES attr;
     DWORD len;
     struct dll_dir_entry *ptr;
-    RTL_PATH_TYPE type = RtlDetermineDosPathNameType_U( dir->Buffer );
+    WCHAR *path;
+    RTL_PATH_TYPE type;
+    size_t path_len, i;
 
+    if (dir->Length & 1) return STATUS_INVALID_PARAMETER;
+    path_len = dir->Length / sizeof(WCHAR);
+    if (path_len && !dir->Buffer) return STATUS_INVALID_PARAMETER;
+    for (i = 0; i < path_len; i++)
+        if (!dir->Buffer[i]) return STATUS_OBJECT_NAME_INVALID;
+
+    if (!(path = RtlAllocateHeap( GetProcessHeap(), 0, (path_len + 1) * sizeof(WCHAR) )))
+        return STATUS_NO_MEMORY;
+    if (path_len) memcpy( path, dir->Buffer, path_len * sizeof(WCHAR) );
+    path[path_len] = 0;
+
+    type = RtlDetermineDosPathNameType_U( path );
     if (type != RtlPathTypeRooted && type != RtlPathTypeDriveAbsolute && type != RtlPathTypeUncAbsolute && type != RtlPathTypeLocalDevice)
+    {
+        RtlFreeHeap( GetProcessHeap(), 0, path );
         return STATUS_INVALID_PARAMETER;
+    }
 
-    status = RtlDosPathNameToNtPathName_U_WithStatus( dir->Buffer, &nt_name, NULL, NULL );
+    status = RtlDosPathNameToNtPathName_U_WithStatus( path, &nt_name, NULL, NULL );
+    RtlFreeHeap( GetProcessHeap(), 0, path );
     if (status) return status;
     len = nt_name.Length / sizeof(WCHAR);
     if (!(ptr = RtlAllocateHeap( GetProcessHeap(), 0, offsetof(struct dll_dir_entry, dir[++len] ))))
+    {
+        RtlFreeUnicodeString( &nt_name );
         return STATUS_NO_MEMORY;
+    }
     memcpy( ptr->dir, nt_name.Buffer, len * sizeof(WCHAR) );
 
     InitializeObjectAttributes( &attr, &nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );

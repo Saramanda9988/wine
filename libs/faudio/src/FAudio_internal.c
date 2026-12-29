@@ -693,8 +693,19 @@ static void FAudio_INTERNAL_DecodeBuffers(
 		voice->src.totalSamples += decode_count;
 
 		/* End-of-buffer behavior */
-		if (decoded < *toDecode)
+		if (decoded < *toDecode ||
+			(voice->src.resampleStep == FIXED_ONE &&
+			!buffer->buffer.LoopCount &&
+			voice->src.curBufferOffset == buffer_get_end(voice, buffer)))
+		{
 			end_buffer(voice);
+			/* A worker may submit after the end callback returns. */
+			if (!voice->src.queued_buffer_count && decoded == *toDecode &&
+				voice->src.callback != NULL && voice->src.callback->OnBufferEnd != NULL)
+			{
+				voice->audio->pendingRefill = 1;
+			}
+		}
 	}
 
 	/* ... FIXME: I keep going past the buffer so fuck it */
@@ -713,7 +724,7 @@ static void FAudio_INTERNAL_DecodeBuffers(
 		);
 	}
 
-	if (voice->src.queued_buffer_count)
+	if (voice->src.queued_buffer_count && voice->src.resampleStep != FIXED_ONE)
 	{
 		float *dst = voice->audio->decoded_audio + (decoded * voice->src.format->nChannels);
 		struct queued_buffer *buffer = &voice->src.queued_buffers[0];

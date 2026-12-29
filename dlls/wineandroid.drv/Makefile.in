@@ -10,7 +10,7 @@ SOURCES = \
 	init.c \
 	keyboard.c \
 	opengl.c \
+	umeshu_bridge.c \
+	vulkan.c \
 	window.c \
 	wine.svg
-
-EXTRA_TARGETS = wine-debug.apk

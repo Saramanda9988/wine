@@ -26,6 +26,8 @@
 
 #include "config.h"
 
+#ifndef HAVE_UMESHU_MEDIA
+
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -305,7 +307,7 @@ static GstBuffer *wait_parser_stream_buffer(struct wg_parser *parser, struct wg_
     /* Note that we can both have a buffer and stream->eos, in which case we
      * must return the buffer. */
 
-    while (stream->enabled && !(buffer = stream->buffer) && !stream->eos)
+    while (stream->enabled && !(buffer = stream->buffer) && !stream->eos && !parser->error)
         pthread_cond_wait(&stream->event_cond, &parser->mutex);
 
     return buffer;
@@ -360,8 +362,9 @@ static NTSTATUS wg_parser_stream_get_buffer(void *args)
 
     if (!buffer)
     {
+        NTSTATUS status = parser->error ? STATUS_UNSUCCESSFUL : S_FALSE;
         pthread_mutex_unlock(&parser->mutex);
-        return S_FALSE;
+        return status;
     }
 
     /* FIXME: Should we use gst_segment_to_stream_time_full()? Under what
@@ -493,7 +496,10 @@ static NTSTATUS wg_parser_stream_seek(void *args)
     if (!push_event(stream->my_sink, gst_event_new_seek(params->rate, GST_FORMAT_TIME,
             flags, start_type, params->start_pos * 100, stop_type,
             params->stop_pos == stream->duration ? -1 : params->stop_pos * 100)))
+    {
         GST_ERROR("Failed to seek.");
+        return STATUS_UNSUCCESSFUL;
+    }
 
     return S_OK;
 }
@@ -512,7 +518,7 @@ static NTSTATUS wg_parser_stream_notify_qos(void *args)
     stream_time = gst_segment_to_running_time(&stream->segment, GST_FORMAT_TIME, params->timestamp * 100);
     if (diff < (GstClockTimeDiff)-stream_time)
         diff = -stream_time;
-    if (stream_time == -1)
+    if (stream_time == GST_CLOCK_TIME_NONE)
     {
         /* This can happen legitimately if the sample falls outside of the
          * segment bounds. GStreamer elements shouldn't present the sample in
@@ -539,12 +545,12 @@ static bool parser_no_more_pads(struct wg_parser *parser)
     return parser->no_more_pads;
 }
 
-static gboolean autoplug_continue_cb(GstElement * decodebin, GstPad *pad, GstCaps * caps, gpointer user)
+static gboolean autoplug_continue_cb(GstElement * decodebin G_GNUC_UNUSED, GstPad *pad G_GNUC_UNUSED, GstCaps * caps, gpointer user G_GNUC_UNUSED)
 {
     return !caps_is_compressed(caps);
 }
 
-static GstAutoplugSelectResult autoplug_select_cb(GstElement *bin, GstPad *pad,
+static GstAutoplugSelectResult autoplug_select_cb(GstElement *bin G_GNUC_UNUSED, GstPad *pad G_GNUC_UNUSED,
         GstCaps *caps, GstElementFactory *fact, gpointer user)
 {
     struct wg_parser *parser = user;
@@ -570,8 +576,8 @@ static GstAutoplugSelectResult autoplug_select_cb(GstElement *bin, GstPad *pad,
     return GST_AUTOPLUG_SELECT_TRY;
 }
 
-static gboolean autoplug_query_cb(GstElement *bin, GstPad *child,
-        GstElement *pad, GstQuery *query, gpointer user)
+static gboolean autoplug_query_cb(GstElement *bin G_GNUC_UNUSED, GstPad *child G_GNUC_UNUSED,
+        GstElement *pad G_GNUC_UNUSED, GstQuery *query, gpointer user G_GNUC_UNUSED)
 {
     GstCapsFeatures *features;
     GstCaps *filter, *result;
@@ -604,7 +610,7 @@ static gboolean autoplug_query_cb(GstElement *bin, GstPad *child,
     return FALSE;
 }
 
-static void no_more_pads_cb(GstElement *element, gpointer user)
+static void no_more_pads_cb(GstElement *element G_GNUC_UNUSED, gpointer user)
 {
     struct wg_parser *parser = user;
 
@@ -616,13 +622,13 @@ static void no_more_pads_cb(GstElement *element, gpointer user)
     pthread_cond_signal(&parser->init_cond);
 }
 
-static void deep_element_added_cb(GstBin *self, GstBin *sub_bin, GstElement *element, gpointer user)
+static void deep_element_added_cb(GstBin *self G_GNUC_UNUSED, GstBin *sub_bin G_GNUC_UNUSED, GstElement *element, gpointer user G_GNUC_UNUSED)
 {
     if (element)
         set_max_threads(element);
 }
 
-static gboolean sink_event_cb(GstPad *pad, GstObject *parent, GstEvent *event)
+static gboolean sink_event_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED, GstEvent *event)
 {
     struct wg_parser_stream *stream = gst_pad_get_element_private(pad);
     struct wg_parser *parser = stream->parser;
@@ -737,7 +743,7 @@ static gboolean sink_event_cb(GstPad *pad, GstObject *parent, GstEvent *event)
     return TRUE;
 }
 
-static GstFlowReturn sink_chain_cb(GstPad *pad, GstObject *parent, GstBuffer *buffer)
+static GstFlowReturn sink_chain_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED, GstBuffer *buffer)
 {
     struct wg_parser_stream *stream = gst_pad_get_element_private(pad);
     struct wg_parser *parser = stream->parser;
@@ -1274,7 +1280,7 @@ static GstFlowReturn read_input_cache(struct wg_parser *parser, guint64 offset, 
     return GST_FLOW_OK;
 }
 
-static GstFlowReturn src_getrange_cb(GstPad *pad, GstObject *parent,
+static GstFlowReturn src_getrange_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED,
         guint64 offset, guint size, GstBuffer **buffer)
 {
     struct wg_parser *parser = gst_pad_get_element_private(pad);
@@ -1306,7 +1312,7 @@ static GstFlowReturn src_getrange_cb(GstPad *pad, GstObject *parent,
     return read_input_cache(parser, offset, size, buffer);
 }
 
-static gboolean src_query_cb(GstPad *pad, GstObject *parent, GstQuery *query)
+static gboolean src_query_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED, GstQuery *query)
 {
     struct wg_parser *parser = gst_pad_get_element_private(pad);
     GstFormat format;
@@ -1360,50 +1366,57 @@ static gboolean src_query_cb(GstPad *pad, GstObject *parent, GstQuery *query)
     }
 }
 
+static void parser_error(struct wg_parser *parser)
+{
+    unsigned int i;
+
+    pthread_mutex_lock(&parser->mutex);
+    parser->error = true;
+    for (i = 0; i < parser->stream_count; ++i)
+        pthread_cond_broadcast(&parser->streams[i]->event_cond);
+    pthread_cond_signal(&parser->init_cond);
+    pthread_mutex_unlock(&parser->mutex);
+}
+
 static void *push_data(void *arg)
 {
     struct wg_parser *parser = arg;
-    GstBuffer *buffer;
-    guint max_size;
+    guint64 max_size = parser->stop_offset ? parser->stop_offset : parser->file_size;
+    GstFlowReturn ret = GST_FLOW_OK;
 
     GST_DEBUG("Starting push thread.");
 
-    if (!(buffer = gst_buffer_new_allocate(NULL, 16384, NULL)))
+    while (parser->next_offset < max_size)
     {
-        GST_ERROR("Failed to allocate memory.");
-        return NULL;
-    }
+        ULONG size = min(16384, max_size - parser->next_offset);
+        GstBuffer *buffer;
 
-    max_size = parser->stop_offset ? parser->stop_offset : parser->file_size;
-
-    for (;;)
-    {
-        ULONG size;
-        int ret;
-
-        if (parser->next_offset >= max_size)
+        if (!(buffer = gst_buffer_new_allocate(NULL, size, NULL)))
+        {
+            ret = GST_FLOW_ERROR;
             break;
-        size = min(16384, max_size - parser->next_offset);
-
+        }
         if ((ret = src_getrange_cb(parser->my_src, NULL, parser->next_offset, size, &buffer)) < 0)
         {
-            GST_ERROR("Failed to read data, ret %s.", gst_flow_get_name(ret));
+            if (buffer) gst_buffer_unref(buffer);
             break;
         }
 
         parser->next_offset += size;
 
+        /* gst_pad_push() consumes the buffer, even on failure. */
         buffer->duration = buffer->pts = -1;
         if ((ret = gst_pad_push(parser->my_src, buffer)) < 0)
-        {
-            GST_ERROR("Failed to push data, ret %s.", gst_flow_get_name(ret));
             break;
-        }
     }
 
-    gst_buffer_unref(buffer);
-
-    push_event(parser->my_src, gst_event_new_eos());
+    if (ret == GST_FLOW_EOS || ret >= GST_FLOW_OK)
+        push_event(parser->my_src, gst_event_new_eos());
+    else if (ret != GST_FLOW_FLUSHING)
+    {
+        GST_ERROR("Failed to stream data, ret %s.", gst_flow_get_name(ret));
+        parser_error(parser);
+    }
 
     GST_DEBUG("Stopping push thread.");
 
@@ -1436,7 +1449,7 @@ static gboolean activate_push(GstPad *pad, gboolean activate)
     return TRUE;
 }
 
-static gboolean src_activate_mode_cb(GstPad *pad, GstObject *parent, GstPadMode mode, gboolean activate)
+static gboolean src_activate_mode_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED, GstPadMode mode, gboolean activate)
 {
     struct wg_parser *parser = gst_pad_get_element_private(pad);
 
@@ -1455,7 +1468,7 @@ static gboolean src_activate_mode_cb(GstPad *pad, GstObject *parent, GstPadMode 
     return FALSE;
 }
 
-static GstBusSyncReply bus_handler_cb(GstBus *bus, GstMessage *msg, gpointer user)
+static GstBusSyncReply bus_handler_cb(GstBus *bus G_GNUC_UNUSED, GstMessage *msg, gpointer user)
 {
     struct wg_parser *parser = user;
     gchar *dbg_info = NULL;
@@ -1474,10 +1487,7 @@ static GstBusSyncReply bus_handler_cb(GstBus *bus, GstMessage *msg, gpointer use
         }
         g_error_free(err);
         g_free(dbg_info);
-        pthread_mutex_lock(&parser->mutex);
-        parser->error = true;
-        pthread_mutex_unlock(&parser->mutex);
-        pthread_cond_signal(&parser->init_cond);
+        parser_error(parser);
         break;
 
     case GST_MESSAGE_WARNING:
@@ -1552,7 +1562,7 @@ static gboolean src_perform_seek(struct wg_parser *parser, GstEvent *event)
     return TRUE;
 }
 
-static gboolean src_event_cb(GstPad *pad, GstObject *parent, GstEvent *event)
+static gboolean src_event_cb(GstPad *pad, GstObject *parent G_GNUC_UNUSED, GstEvent *event)
 {
     struct wg_parser *parser = gst_pad_get_element_private(pad);
     gboolean ret = TRUE;
@@ -2402,3 +2412,9 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
 C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_wg_funcs_count);
 
 #endif  /* _WIN64 */
+
+#else /* HAVE_UMESHU_MEDIA */
+
+typedef int umeshu_unused_wg_parser_t;
+
+#endif /* !HAVE_UMESHU_MEDIA */

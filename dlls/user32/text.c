@@ -101,6 +101,13 @@ typedef struct tag_ellipsis_data
     int after;
 } ellipsis_data;
 
+/* Keep the prefix on a UTF-16 boundary, even when the buffer was truncated. */
+static unsigned int TEXT_EllipsisBoundary( const WCHAR *str, unsigned int len )
+{
+    while (len && IS_HIGH_SURROGATE(str[len - 1])) len--;
+    return len;
+}
+
 /*********************************************************************
  *                      TEXT_Ellipsify (static)
  *
@@ -142,21 +149,23 @@ static void TEXT_Ellipsify (HDC hdc, WCHAR *str, unsigned int max_len,
     if (len_ellipsis > max_len) len_ellipsis = max_len;
     if (*len_str > max_len - len_ellipsis)
         *len_str = max_len - len_ellipsis;
+    *len_str = TEXT_EllipsisBoundary( str, *len_str );
 
     /* First do a quick binary search to get an upper bound for *len_str. */
     if (*len_str > 0 &&
         GetTextExtentExPointW(hdc, str, *len_str, width, NULL, NULL, size) &&
         size->cx > width)
     {
-        for (lo = 0, hi = *len_str; lo < hi; )
+        for (lo = 0, hi = *len_str; hi - lo > 1; )
         {
-            mid = (lo + hi) / 2;
+            mid = TEXT_EllipsisBoundary( str, lo + (hi - lo) / 2 );
+            if (mid == lo) break;
             if (!GetTextExtentExPointW(hdc, str, mid, width, NULL, NULL, size))
                 break;
             if (size->cx > width)
                 hi = mid;
             else
-                lo = mid + 1;
+                lo = mid;
         }
         *len_str = hi;
     }
@@ -170,7 +179,7 @@ static void TEXT_Ellipsify (HDC hdc, WCHAR *str, unsigned int max_len,
 
         if (!*len_str || size->cx <= width) break;
 
-        (*len_str)--;
+        *len_str = TEXT_EllipsisBoundary( str, *len_str - 1 );
     }
     *len_ellip = len_ellipsis;
     *len_before = *len_str;
@@ -243,6 +252,7 @@ static void TEXT_PathEllipsify (HDC hdc, WCHAR *str, unsigned int max_len,
         /* Hopefully this will never happen, otherwise it would probably lose
          * the wrong character
          */
+    *len_str = TEXT_EllipsisBoundary( str, *len_str );
     str[*len_str] = '\0'; /* to simplify things */
 
     lastBkSlash  = wcsrchr (str, BACK_SLASH);
@@ -262,18 +272,19 @@ static void TEXT_PathEllipsify (HDC hdc, WCHAR *str, unsigned int max_len,
     len_under = 0;
     for ( ; ; )
     {
+        WCHAR *prev;
+
         if (!GetTextExtentExPointW (hdc, str, *len_str + len_ellipsis, width,
                                     NULL, NULL, size)) break;
 
         if (lastSlash == str || size->cx <= width) break;
 
         /* overlap-safe movement to the left */
-        memmove (lastSlash-1, lastSlash, len_trailing * sizeof(WCHAR));
-        lastSlash--;
-        len_under++;
-
-        assert (*len_str);
-        (*len_str)--;
+        prev = str + TEXT_EllipsisBoundary( str, lastSlash - str - 1 );
+        memmove (prev, lastSlash, len_trailing * sizeof(WCHAR));
+        len_under += lastSlash - prev;
+        *len_str -= lastSlash - prev;
+        lastSlash = prev;
     }
     pellip->before = lastSlash-str;
     pellip->len = len_ellipsis;

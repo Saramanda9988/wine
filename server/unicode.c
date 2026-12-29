@@ -279,6 +279,24 @@ static char *get_nls_dir(void)
 {
     char *p, *dir, *ret;
 
+#ifdef __ANDROID__
+    const char *data_dir = getenv( "WINE_DATA_DIR" );
+    if (!data_dir || !*data_dir)
+    {
+        data_dir = getenv( "WINEDATADIR" );
+        if (data_dir && data_dir[0] != '/') data_dir = NULL;
+    }
+    if (data_dir)
+    {
+        if ((ret = malloc( strlen(data_dir) + sizeof("/nls") )))
+        {
+            strcpy( ret, data_dir );
+            strcat( ret, "/nls" );
+            return ret;
+        }
+    }
+#endif
+
 #if defined(__linux__) || defined(__FreeBSD_kernel__) || defined(__NetBSD__)
     dir = realpath( "/proc/self/exe", NULL );
 #elif defined (__FreeBSD__) || defined(__DragonFly__)

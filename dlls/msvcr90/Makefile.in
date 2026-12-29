@@ -4,6 +4,7 @@ IMPORTLIB = msvcr90
 IMPORTS   = $(MUSL_PE_LIBS) ntdll
 DELAYIMPORTS = advapi32 user32
 PARENTSRC = ../msvcrt
+ENABLE_ARCHS = i386
 
 SOURCES = \
 	console.c \

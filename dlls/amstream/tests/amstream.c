@@ -5196,14 +5196,27 @@ static void test_audiostreamsample_update(void)
     hr = IAMMultiMediaStream_SetState(mmstream, STREAMSTATE_RUN);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
 
+    /* A new request clears an old signal, including without SSUPDATE_ASYNC. */
+    SetEvent(event);
+    hr = IAudioStreamSample_Update(stream_sample, 0, event, NULL, 0);
+    ok(hr == MS_S_PENDING, "Got hr %#lx.\n", hr);
+    ok(WaitForSingleObject(event, 0) == WAIT_TIMEOUT, "Event already signaled.\n");
+    media_sample1 = ammediastream_allocate_sample(&source, test_data, sizeof(buffer));
+    hr = IMemInputPin_Receive(mem_input_pin, media_sample1);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    ok(!WaitForSingleObject(event, 1000), "Event not signaled.\n");
+    ok(!memcmp(buffer, test_data, sizeof(buffer)), "Sample data didn't match.\n");
+    IMediaSample_Release(media_sample1);
+
     media_sample1 = ammediastream_allocate_sample(&source, test_data, 8);
     hr = IMemInputPin_Receive(mem_input_pin, media_sample1);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     ref = get_refcount(media_sample1);
     ok(ref == 2, "Got unexpected refcount %ld.\n", ref);
 
-    hr = IAudioStreamSample_Update(stream_sample, 0, NULL, NULL, 0);
-    ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    hr = IAudioStreamSample_Update(stream_sample, 0, event, NULL, 0);
+    ok(hr == MS_S_PENDING, "Got hr %#lx.\n", hr);
+    ok(!WaitForSingleObject(event, 1000), "Buffered update didn't signal.\n");
 
     hr = IAudioData_GetInfo(audio_data, NULL, NULL, &actual_length);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
@@ -5248,7 +5261,8 @@ static void test_audiostreamsample_update(void)
     ref = IMediaSample_Release(media_sample2);
     ok(!ref, "Got outstanding refcount %ld.\n", ref);
 
-    hr = IAudioStreamSample_Update(stream_sample, 0, NULL, NULL, 0);
+    hr = IAudioStreamSample_Update(stream_sample, 0, event, NULL, 0);
+    ok(!WaitForSingleObject(event, 1000), "EOS didn't signal.\n");
     ok(hr == MS_S_ENDOFSTREAM, "Got hr %#lx.\n", hr);
 
     hr = IAMMultiMediaStream_SetState(mmstream, STREAMSTATE_STOP);

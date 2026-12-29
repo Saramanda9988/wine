@@ -810,9 +810,8 @@ DECL_HANDLER(d3dkmt_mutex_acquire)
     if (runtime_size >= mutex->base.runtime_size) set_reply_data( mutex->base.runtime, mutex->base.runtime_size );
     reply->runtime_size = mutex->base.runtime_size;
 
-    release_object( mutex );
-
     if (get_error() != STATUS_PENDING && req->wait_handle) keyed_wait_release( &mutex->waits, req->key_value );
+    release_object( mutex );
 }
 
 /* Release a global d3dkmt keyed mutex */

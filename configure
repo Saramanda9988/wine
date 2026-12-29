@@ -653,6 +653,7 @@ OSS4_LIBS
 OSS4_CFLAGS
 ALSA_CFLAGS
 ALSA_LIBS
+AAUDIO_LIBS
 GSTREAMER_LIBS
 GSTREAMER_CFLAGS
 FFMPEG_LIBS
@@ -939,6 +940,7 @@ enable_maintainer_mode
 enable_sast
 enable_silent_rules
 enable_werror
+with_aaudio
 with_alsa
 with_capi
 with_coreaudio
@@ -968,6 +970,7 @@ with_pulse
 with_sane
 with_sdl
 with_udev
+with_umeshu_media
 with_usb
 with_v4l2
 with_va
@@ -1617,6 +1620,7 @@ enable_windows_ui
 enable_windows_web
 enable_windowscodecs
 enable_windowscodecsext
+enable_wineaaudio_drv
 enable_winealsa_drv
 enable_wineandroid_drv
 enable_winebth_sys
@@ -1642,6 +1646,7 @@ enable_wing32
 enable_winhttp
 enable_wininet
 enable_winmm
+enable_winmmbase
 enable_winnls
 enable_winnls32
 enable_winprint
@@ -2673,6 +2678,7 @@ Optional Features:
 Optional Packages:
   --with-PACKAGE[=ARG]    use PACKAGE [ARG=yes]
   --without-PACKAGE       do not use PACKAGE (same as --with-PACKAGE=no)
+  --without-aaudio        do not use Android AAudio sound support
   --without-alsa          do not use the Alsa sound support
   --without-capi          do not use CAPI (ISDN support)
   --without-coreaudio     do not use the CoreAudio sound support
@@ -2703,6 +2709,8 @@ Optional Packages:
   --without-sane          do not use SANE (scanner support)
   --without-sdl           do not use SDL
   --without-udev          do not use udev (plug and play support)
+  --with-umeshu-media     use native Umeshu media backend for winegstreamer
+                          without GStreamer
   --without-usb           do not use the libusb library
   --without-v4l2          do not use v4l2 (video capture)
   --without-va            do not use VA-API (hardware video decoding)
@@ -4349,6 +4357,13 @@ fi
 
 
 
+# Check whether --with-aaudio was given.
+if test ${with_aaudio+y}
+then :
+  withval=$with_aaudio;
+fi
+
+
 # Check whether --with-alsa was given.
 if test ${with_alsa+y}
 then :
@@ -4549,6 +4564,13 @@ fi
 if test ${with_udev+y}
 then :
   withval=$with_udev;
+fi
+
+
+# Check whether --with-umeshu-media was given.
+if test ${with_umeshu_media+y}
+then :
+  withval=$with_umeshu_media;
 fi
 
 
@@ -9683,7 +9705,7 @@ then :
   as_fn_append ${wine_arch}_EXTRACFLAGS " -ffp-exception-behavior=maytrap"
 fi }
 
-        { as_ac_var=`printf '%s\n' "ac_cv_${wine_arch}_cflags_-fms-hotpatch -DMIN_CLANG_VERSION=18" | sed "$as_sed_sh"`
+                { as_ac_var=`printf '%s\n' "ac_cv_${wine_arch}_cflags_-fms-hotpatch -DMIN_CLANG_VERSION=18" | sed "$as_sed_sh"`
 { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking whether $CC supports -fms-hotpatch -DMIN_CLANG_VERSION=18" >&5
 printf %s "checking whether $CC supports -fms-hotpatch -DMIN_CLANG_VERSION=18... " >&6; }
 if eval test \${$as_ac_var+y}
@@ -9723,6 +9745,9 @@ if eval test \"x\$"$as_ac_var"\" = x"yes"
 then :
   as_fn_append ${wine_arch}_EXTRACFLAGS " -fms-hotpatch"
                         as_fn_append ${wine_arch}_LDFLAGS " -fms-hotpatch"
+                        case $wine_arch in
+                          i386) as_fn_append ${wine_arch}_EXTRACFLAGS " -fpatchable-function-entry=8,6" ;;
+                        esac
 fi }
 
         { as_ac_var=`printf '%s\n' "ac_cv_${wine_arch}_cflags_-flarge-source-files -Wmisleading-indentation" | sed "$as_sed_sh"`
@@ -12817,7 +12842,8 @@ printf '%s\n' "no" >&6; }
 fi
 
 
-    test -n "$GRADLE" || as_fn_error $? "gradle is required for the Android build" "$LINENO" 5
+    test -n "$GRADLE" || { printf '%s\n' "$as_me:${as_lineno-$LINENO}: WARNING: gradle not found, Android wine-debug.apk won't be built." >&5
+printf '%s\n' "$as_me: WARNING: gradle not found, Android wine-debug.apk won't be built." >&2;}
     ANDROID_HOME=$ANDROID_HOME
 
 
@@ -18696,6 +18722,91 @@ esac
 enable_winegstreamer=${enable_winegstreamer:-no}
 fi
 
+if test "x$with_umeshu_media" = "xyes" -a "x$ac_cv_func_gst_video_format_info_component" != "xyes"
+then
+    GSTREAMER_CFLAGS="-DHAVE_UMESHU_MEDIA=1"
+    GSTREAMER_LIBS=""
+    enable_winegstreamer=yes
+fi
+
+AAUDIO_LIBS=""
+
+case $host_os in
+  linux-android*)
+    if test "x$with_aaudio" != xno
+    then
+        ac_fn_c_check_header_compile "$LINENO" "aaudio/AAudio.h" "ac_cv_header_aaudio_AAudio_h" "$ac_includes_default"
+if test "x$ac_cv_header_aaudio_AAudio_h" = xyes
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for AAudio_createStreamBuilder in -laaudio" >&5
+printf %s "checking for AAudio_createStreamBuilder in -laaudio... " >&6; }
+if test ${ac_cv_lib_aaudio_AAudio_createStreamBuilder+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) ac_check_lib_save_LIBS=$LIBS
+LIBS="-laaudio  $LIBS"
+cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+/* Override any GCC internal prototype to avoid an error.
+   Use char because int might match the return type of a GCC
+   builtin and then its argument prototype would still apply.
+   The 'extern "C"' is for builds by C++ compilers;
+   although this is not generally supported in C code supporting it here
+   has little cost and some practical benefit (sr 110532).  */
+#ifdef __cplusplus
+extern "C"
+#endif
+char AAudio_createStreamBuilder (void);
+int
+main (void)
+{
+return AAudio_createStreamBuilder ();
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+  ac_cv_lib_aaudio_AAudio_createStreamBuilder=yes
+else case e in #(
+  e) ac_cv_lib_aaudio_AAudio_createStreamBuilder=no ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+LIBS=$ac_check_lib_save_LIBS ;;
+esac
+fi
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_aaudio_AAudio_createStreamBuilder" >&5
+printf '%s\n' "$ac_cv_lib_aaudio_AAudio_createStreamBuilder" >&6; }
+if test "x$ac_cv_lib_aaudio_AAudio_createStreamBuilder" = xyes
+then :
+  AAUDIO_LIBS="-laaudio"
+fi
+
+fi
+
+    fi
+    if test -z "$AAUDIO_LIBS"
+then :
+  case "x$with_aaudio" in
+  x)   as_fn_append wine_notices "|Android AAudio development files not found, AAudio won't be supported." ;;
+  xno) ;;
+  *)   as_fn_error $? "Android AAudio development files not found, AAudio won't be supported.
+This is an error since --with-aaudio was requested." "$LINENO" 5 ;;
+esac
+enable_wineaaudio_drv=${enable_wineaaudio_drv:-no}
+fi ;;
+  *)
+    if test "x$with_aaudio" = xyes
+    then
+        as_fn_error $? "AAudio requires an Android host." "$LINENO" 5
+    fi
+    enable_wineaaudio_drv=no ;;
+esac
+
 ALSA_LIBS=""
 
 if test "x$with_alsa" != "xno"
@@ -19700,8 +19811,8 @@ esac
 fi
 
 
-if test "x$enable_winealsa_drv$enable_winecoreaudio_drv$enable_winepulse_drv$enable_wineoss_drv$enable_wineandroid_drv" = xnonononono -a \
-        "x$with_alsa$with_coreaudio$with_oss$with_pulse" != xnononono
+if test "x$enable_winealsa_drv$enable_winecoreaudio_drv$enable_winepulse_drv$enable_wineoss_drv$enable_wineaaudio_drv" = xnonononono -a \
+        "x$with_alsa$with_coreaudio$with_oss$with_pulse${with_aaudio:-$enable_wineaaudio_drv}" != xnonononono
 then
     as_fn_append wine_warnings "|No sound system was found. Windows applications will be silent."
 fi
@@ -22986,6 +23097,7 @@ wine_fn_config_makefile dlls/windowscodecs enable_windowscodecs
 wine_fn_config_makefile dlls/windowscodecs/tests enable_tests
 wine_fn_config_makefile dlls/windowscodecsext enable_windowscodecsext
 wine_fn_config_makefile dlls/windowscodecsext/tests enable_tests
+wine_fn_config_makefile dlls/wineaaudio.drv enable_wineaaudio_drv
 wine_fn_config_makefile dlls/winealsa.drv enable_winealsa_drv
 wine_fn_config_makefile dlls/wineandroid.drv enable_wineandroid_drv
 wine_fn_config_makefile dlls/winebth.sys enable_winebth_sys
@@ -23015,6 +23127,7 @@ wine_fn_config_makefile dlls/wininet enable_wininet
 wine_fn_config_makefile dlls/wininet/tests enable_tests
 wine_fn_config_makefile dlls/winmm enable_winmm
 wine_fn_config_makefile dlls/winmm/tests enable_tests
+wine_fn_config_makefile dlls/winmmbase enable_winmmbase
 wine_fn_config_makefile dlls/winnls.dll16 enable_winnls
 wine_fn_config_makefile dlls/winnls32 enable_winnls32
 wine_fn_config_makefile dlls/winprint enable_winprint
@@ -24329,6 +24442,7 @@ FFMPEG_CFLAGS = $FFMPEG_CFLAGS
 FFMPEG_LIBS = $FFMPEG_LIBS
 GSTREAMER_CFLAGS = $GSTREAMER_CFLAGS
 GSTREAMER_LIBS = $GSTREAMER_LIBS
+AAUDIO_LIBS = $AAUDIO_LIBS
 ALSA_LIBS = $ALSA_LIBS
 ALSA_CFLAGS = $ALSA_CFLAGS
 OSS4_CFLAGS = $OSS4_CFLAGS

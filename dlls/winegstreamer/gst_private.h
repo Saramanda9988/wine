@@ -84,10 +84,10 @@ wg_parser_stream_t wg_parser_get_stream(wg_parser_t parser, uint32_t index);
 
 void wg_parser_stream_get_current_format(wg_parser_stream_t stream, struct wg_format *format);
 void wg_parser_stream_get_codec_format(wg_parser_stream_t stream, struct wg_format *format);
-void wg_parser_stream_enable(wg_parser_stream_t stream, const struct wg_format *format);
+HRESULT wg_parser_stream_enable(wg_parser_stream_t stream, const struct wg_format *format);
 void wg_parser_stream_disable(wg_parser_stream_t stream);
 
-bool wg_parser_stream_get_buffer(wg_parser_t parser, wg_parser_stream_t stream,
+HRESULT wg_parser_stream_get_buffer(wg_parser_t parser, wg_parser_stream_t stream,
         struct wg_parser_buffer *buffer);
 bool wg_parser_stream_copy_buffer(wg_parser_stream_t stream,
         void *data, uint32_t offset, uint32_t size);
@@ -99,7 +99,7 @@ void wg_parser_stream_notify_qos(wg_parser_stream_t stream,
 uint64_t wg_parser_stream_get_duration(wg_parser_stream_t stream);
 char *wg_parser_stream_get_tag(wg_parser_stream_t stream, enum wg_parser_tag tag);
 /* start_pos and stop_pos are in 100-nanosecond units. */
-void wg_parser_stream_seek(wg_parser_stream_t stream, double rate,
+HRESULT wg_parser_stream_seek(wg_parser_stream_t stream, double rate,
         uint64_t start_pos, uint64_t stop_pos, DWORD start_flags, DWORD stop_flags);
 
 HRESULT wg_transform_create_mf(IMFMediaType *input_type, IMFMediaType *output_type,

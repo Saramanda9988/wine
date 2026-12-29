@@ -74,13 +74,14 @@ void init_monitors( int width, int height )
     RECT rect;
     HWND hwnd;
 
-    RtlInitUnicodeString( &name, trayW );
-    hwnd = NtUserFindWindowEx( 0, 0, &name, NULL, 0 );
-
     virtual_screen_rect.right = width;
     virtual_screen_rect.bottom = height;
     monitor_rc_work = virtual_screen_rect;
 
+    /* Driver registration runs under the loader lock, before the desktop exists. */
+    if (umeshu_bridge_is_active()) return;
+    RtlInitUnicodeString( &name, trayW );
+    hwnd = NtUserFindWindowEx( 0, 0, &name, NULL, 0 );
     if (!hwnd || !NtUserIsWindowVisible( hwnd )) return;
     if (!NtUserGetWindowRect( hwnd, &rect, NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI ) )) return;
     if (rect.top) monitor_rc_work.bottom = rect.top;
@@ -173,7 +174,7 @@ void set_screen_dpi( DWORD dpi )
  */
 static void fetch_display_metrics(void)
 {
-    if (event_source != -1) return;  /* for Java threads it will be set when the top view is created */
+    if (umeshu_bridge_is_active() || event_source != -1) return;  /* for Java threads it will be set when the top view is created */
 
     SERVER_START_REQ( get_window_rectangles )
     {
@@ -314,17 +315,21 @@ static const struct user_driver_funcs android_drv_funcs =
     .pCreateDesktop = ANDROID_CreateDesktop,
     .pCreateWindow = ANDROID_CreateWindow,
     .pSetDesktopWindow = ANDROID_SetDesktopWindow,
+    .pActivateWindow = umeshu_bridge_activate,
+    .pThreadDetach = umeshu_bridge_thread_detach,
     .pDesktopWindowProc = ANDROID_DesktopWindowProc,
     .pDestroyWindow = ANDROID_DestroyWindow,
     .pProcessEvents = ANDROID_ProcessEvents,
     .pSetCapture = ANDROID_SetCapture,
     .pSetParent = ANDROID_SetParent,
+    .pSetWindowStyle = ANDROID_SetWindowStyle,
     .pShowWindow = ANDROID_ShowWindow,
     .pWindowMessage = ANDROID_WindowMessage,
     .pWindowPosChanging = ANDROID_WindowPosChanging,
     .pCreateClientSurface = ANDROID_CreateClientSurface,
     .pCreateWindowSurface = ANDROID_CreateWindowSurface,
     .pWindowPosChanged = ANDROID_WindowPosChanged,
+    .pVulkanInit = ANDROID_VulkanInit,
     .pOpenGLInit = ANDROID_OpenGLInit,
 };
 
@@ -366,13 +371,13 @@ static void load_android_libs(void)
 {
     void *libandroid, *liblog;
 
-    if (!(libandroid = dlopen( "libandroid.so", RTLD_GLOBAL )))
+    if (!(libandroid = dlopen( "libandroid.so", RTLD_NOW | RTLD_GLOBAL )))
     {
         ERR( "failed to load libandroid.so: %s\n", dlerror() );
         abort();
         return;
     }
-    if (!(liblog = dlopen( "liblog.so", RTLD_GLOBAL )))
+    if (!(liblog = dlopen( "liblog.so", RTLD_NOW | RTLD_GLOBAL )))
     {
         ERR( "failed to load liblog.so: %s\n", dlerror() );
         abort();
@@ -401,6 +406,7 @@ static void load_android_libs(void)
 
 NTSTATUS __wine_unix_lib_init(void)
 {
+    const char *socket_path = getenv( "UMESHU_HOST_SOCKET" );
     pthread_mutexattr_t attr;
 
     load_android_libs();
@@ -410,6 +416,11 @@ NTSTATUS __wine_unix_lib_init(void)
     pthread_mutex_init( &win_data_mutex, &attr );
     pthread_mutexattr_destroy( &attr );
 
+    if (socket_path && *socket_path)
+    {
+        if (!umeshu_bridge_init( socket_path )) return STATUS_UNSUCCESSFUL;
+        init_monitors( screen_width, screen_height );
+    }
     __wine_set_user_driver( &android_drv_funcs, WINE_GDI_DRIVER_VERSION );
     return STATUS_SUCCESS;
 }

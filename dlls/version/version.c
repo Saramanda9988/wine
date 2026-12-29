@@ -333,3 +333,78 @@ DWORD WINAPI VerInstallFileW(
     HeapFree( GetProcessHeap(), 0, wcurd );
     return ret;
 }
+
+
+/******************************************************************************
+ * GetFileVersionInfoByHandle			[VERSION.@]
+ */
+BOOL WINAPI GetFileVersionInfoByHandle( DWORD flags, HANDLE file, void **data_ptr, DWORD *size_ptr )
+{
+    WCHAR *path;
+    DWORD len, ret_len, size, err;
+    void *data;
+    BOOL ret;
+
+    TRACE("(%#lx,%p,%p,%p)\n", flags, file, data_ptr, size_ptr);
+
+    if (!data_ptr || !size_ptr)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+
+    *data_ptr = NULL;
+    *size_ptr = 0;
+
+    len = GetFinalPathNameByHandleW( file, NULL, 0, VOLUME_NAME_DOS );
+    if (!len) return FALSE;
+
+    if (!(path = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) )))
+    {
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+
+    ret_len = GetFinalPathNameByHandleW( file, path, len, VOLUME_NAME_DOS );
+    if (!ret_len || ret_len >= len)
+    {
+        err = ret_len ? ERROR_INSUFFICIENT_BUFFER : GetLastError();
+        HeapFree( GetProcessHeap(), 0, path );
+        SetLastError( err );
+        return FALSE;
+    }
+
+    size = flags ? GetFileVersionInfoSizeExW( flags, path, NULL )
+                 : GetFileVersionInfoSizeW( path, NULL );
+    if (!size)
+    {
+        err = GetLastError();
+        HeapFree( GetProcessHeap(), 0, path );
+        SetLastError( err );
+        return FALSE;
+    }
+
+    if (!(data = LocalAlloc( LMEM_FIXED, size )))
+    {
+        err = GetLastError();
+        HeapFree( GetProcessHeap(), 0, path );
+        SetLastError( err );
+        return FALSE;
+    }
+
+    ret = flags ? GetFileVersionInfoExW( flags, path, 0, size, data )
+                : GetFileVersionInfoW( path, 0, size, data );
+    if (!ret)
+    {
+        err = GetLastError();
+        LocalFree( data );
+        HeapFree( GetProcessHeap(), 0, path );
+        SetLastError( err );
+        return FALSE;
+    }
+
+    HeapFree( GetProcessHeap(), 0, path );
+    *data_ptr = data;
+    *size_ptr = size;
+    return TRUE;
+}

@@ -1018,6 +1018,12 @@ static int android_ioctl( enum android_ioctl code, void *in, DWORD in_size, void
                           recv_fd ? control : NULL, recv_fd ? sizeof(control) : 0, 0 };
     struct cmsghdr *cmsg;
 
+    if (umeshu_bridge_is_active())
+    {
+        if (recv_fd) *recv_fd = -1;
+        return -ENODEV;
+    }
+
     pthread_mutex_lock( &device_mutex );
 
     if (recv_fd) *recv_fd = -1;

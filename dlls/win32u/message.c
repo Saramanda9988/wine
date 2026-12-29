@@ -25,6 +25,9 @@
 #endif
 
 #include <assert.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include "ntstatus.h"
 #include "winternl.h"
 #include "ddk/wdm.h"
@@ -446,6 +449,9 @@ static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, 
     params->ansi_dst = is_ansi;
     is_dialog = win->dlgInfo != NULL;
     release_win_ptr( win );
+
+    if (msg == WM_SETTINGCHANGE || msg == WM_FONTCHANGE || msg == WM_DISPLAYCHANGE)
+        update_sysparams_on_message( msg );
 
     params->hwnd = get_full_window_handle( hwnd );
     params->msg = msg;
@@ -3414,6 +3420,249 @@ static inline LARGE_INTEGER *get_nt_timeout( LARGE_INTEGER *time, DWORD timeout 
     return time;
 }
 
+/* Neither message poll needs NtYieldExecution's context switch status. */
+static void yield_message_thread(void)
+{
+    static const LARGE_INTEGER zero_timeout;
+
+    NtDelayExecution( FALSE, &zero_timeout );
+}
+
+/* Adaptive interruptible idle pacing for high-frequency empty PeekMessage loops.
+ * Shared across Android and macOS; set UMESHU_PEEK_IDLE_PACING=0 to disable. */
+#define PEEK_IDLE_STREAK_START      8u
+#define PEEK_IDLE_RAMP_STEPS        4u
+#define PEEK_IDLE_ACTIVE_GRACE_US   80000u  /* 80 ms grace after real input/messages */
+#define PEEK_IDLE_MIN_SLEEP_US      1000u   /* skip sub-1ms sleeps */
+#define PEEK_IDLE_MAX_TARGET_US     10000u  /* never pace slower than 100 Hz */
+#define PEEK_IDLE_MAX_SLEEP_US      8000u   /* hard cap per interruptible wait */
+#define PEEK_IDLE_FPS_REFRESH_US    500000u /* re-check UMESHU_TARGET_FPS_FILE every 500 ms */
+
+static ULONGLONG get_monotonic_us(void)
+{
+    LARGE_INTEGER counter, freq;
+    ULONGLONG sec, rem;
+
+    NtQueryPerformanceCounter( &counter, &freq );
+    if (freq.QuadPart <= 0) return 0;
+    sec = (ULONGLONG)counter.QuadPart / (ULONGLONG)freq.QuadPart;
+    rem = (ULONGLONG)counter.QuadPart % (ULONGLONG)freq.QuadPart;
+    return sec * 1000000 + (rem * 1000000) / (ULONGLONG)freq.QuadPart;
+}
+
+static BOOL peek_idle_pacing_enabled(void)
+{
+    static int enabled = -1;
+    int val = __atomic_load_n( &enabled, __ATOMIC_RELAXED );
+
+    if (val < 0)
+    {
+        const char *env = getenv( "UMESHU_PEEK_IDLE_PACING" );
+        val = !(env && (!strcmp( env, "0" ) || !strcmp( env, "off" ) || !strcmp( env, "false" )));
+        __atomic_store_n( &enabled, val, __ATOMIC_RELAXED );
+    }
+    return val != 0;
+}
+
+static UINT parse_target_fps_str( const char *s )
+{
+    char *end = NULL;
+    long v;
+
+    if (!s || !*s) return 0;
+    v = strtol( s, &end, 10 );
+    if (end == s || v <= 0) return 0;
+    if (v < 30) v = 30;
+    if (v > 240) v = 240;
+    return (UINT)v;
+}
+
+static UINT get_peek_idle_target_us( ULONGLONG now_us )
+{
+    static ULONGLONG last_refresh_us;
+    static UINT cached_target_us;
+    UINT target_us = __atomic_load_n( &cached_target_us, __ATOMIC_RELAXED );
+    ULONGLONG last_us = __atomic_load_n( &last_refresh_us, __ATOMIC_RELAXED );
+
+    if (!target_us || (now_us >= last_us && now_us - last_us >= PEEK_IDLE_FPS_REFRESH_US))
+    {
+        const char *fps_file = getenv( "UMESHU_TARGET_FPS_FILE" );
+        UINT fps = 0;
+
+        if (fps_file && *fps_file)
+        {
+            int fd = open( fps_file, O_RDONLY );
+            if (fd >= 0)
+            {
+                char buf[32];
+                ssize_t n = read( fd, buf, sizeof(buf) - 1 );
+                close( fd );
+                if (n > 0)
+                {
+                    buf[n] = '\0';
+                    fps = parse_target_fps_str( buf );
+                }
+            }
+        }
+        if (!fps) fps = parse_target_fps_str( getenv( "UMESHU_TARGET_FPS" ) );
+        if (!fps) fps = 60;
+
+        /* Target 2x display refresh (e.g. 8.33 ms @ 60 Hz) so active 60 FPS
+         * animations never miss a frame boundary while idle polling is capped. */
+        target_us = 1000000u / (fps * 2u);
+        if (target_us > PEEK_IDLE_MAX_TARGET_US) target_us = PEEK_IDLE_MAX_TARGET_US;
+        __atomic_store_n( &cached_target_us, target_us, __ATOMIC_RELAXED );
+        __atomic_store_n( &last_refresh_us, now_us, __ATOMIC_RELAXED );
+    }
+    return target_us;
+}
+
+static BOOL is_any_input_held(void)
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const desktop_shm_t *desktop_shm;
+    NTSTATUS status;
+    UINT64 down = 0;
+
+    while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
+    {
+        unsigned int i;
+        down = 0;
+        for (i = 0; i < 256 / 8; i++)
+        {
+            UINT64 word;
+            memcpy( &word, &desktop_shm->keystate[i * 8], sizeof(word) );
+            down |= word & 0x8080808080808080ULL;
+        }
+    }
+    return !status && down != 0;
+}
+
+static BOOL has_non_timer_queue_activity(void)
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const queue_shm_t *queue_shm;
+    UINT wake_bits = 0, changed_bits = 0, status;
+
+    while ((status = get_shared_queue( &lock, &queue_shm )) == STATUS_PENDING)
+    {
+        wake_bits = queue_shm->wake_bits;
+        changed_bits = queue_shm->changed_bits;
+    }
+    return status || (((wake_bits | changed_bits) & ~QS_TIMER) != 0);
+}
+
+static void yield_or_pace_message_thread( HWND hwnd, UINT first, UINT last, UINT flags )
+{
+    struct user_thread_info *thread_info = get_user_thread_info();
+    ULONGLONG now_us, iter_us;
+    UINT target_us, sleep_us;
+    HANDLE server_queue;
+
+    if (!peek_idle_pacing_enabled() || (flags & PM_NOYIELD) || (flags >> 16) ||
+        first || last || hwnd == (HWND)-1)
+    {
+        yield_message_thread();
+        return;
+    }
+
+    now_us = get_monotonic_us();
+    if (!now_us)
+    {
+        yield_message_thread();
+        return;
+    }
+
+    if (is_any_input_held())
+    {
+        thread_info->peek_idle_streak = 0;
+        thread_info->peek_idle_iter_us = 0;
+        thread_info->peek_idle_active_us = now_us;
+        thread_info->peek_idle_wake_us = now_us;
+        yield_message_thread();
+        return;
+    }
+
+    if (thread_info->peek_idle_active_us &&
+        now_us >= thread_info->peek_idle_active_us &&
+        now_us - thread_info->peek_idle_active_us < PEEK_IDLE_ACTIVE_GRACE_US)
+    {
+        thread_info->peek_idle_streak = 0;
+        thread_info->peek_idle_iter_us = 0;
+        thread_info->peek_idle_wake_us = now_us;
+        yield_message_thread();
+        return;
+    }
+
+    target_us = get_peek_idle_target_us( now_us );
+    iter_us = (thread_info->peek_idle_wake_us && now_us >= thread_info->peek_idle_wake_us)
+              ? (now_us - thread_info->peek_idle_wake_us) : 0;
+
+    /* If the thread spent longer than 2x target period between peeks, it was
+     * doing real work (loading/rendering) or already sleeping long enough. */
+    if (iter_us > (ULONGLONG)target_us * 2u)
+    {
+        thread_info->peek_idle_streak = 0;
+        thread_info->peek_idle_iter_us = 0;
+        thread_info->peek_idle_wake_us = now_us;
+        yield_message_thread();
+        return;
+    }
+
+    if (thread_info->peek_idle_wake_us)
+    {
+        if (!thread_info->peek_idle_streak)
+            thread_info->peek_idle_iter_us = (UINT)iter_us;
+        else
+            thread_info->peek_idle_iter_us = (thread_info->peek_idle_iter_us * 3u + (UINT)iter_us) / 4u;
+    }
+    if (thread_info->peek_idle_streak < 0xffffffffu) thread_info->peek_idle_streak++;
+
+    if (thread_info->peek_idle_streak < PEEK_IDLE_STREAK_START ||
+        thread_info->peek_idle_iter_us + PEEK_IDLE_MIN_SLEEP_US >= target_us)
+    {
+        yield_message_thread();
+        thread_info->peek_idle_wake_us = get_monotonic_us();
+        return;
+    }
+
+    sleep_us = target_us - thread_info->peek_idle_iter_us;
+    if (thread_info->peek_idle_streak < PEEK_IDLE_STREAK_START + PEEK_IDLE_RAMP_STEPS - 1u)
+    {
+        UINT step = thread_info->peek_idle_streak - PEEK_IDLE_STREAK_START + 1u;
+        sleep_us = (sleep_us * step) / PEEK_IDLE_RAMP_STEPS;
+    }
+    if (sleep_us > PEEK_IDLE_MAX_SLEEP_US) sleep_us = PEEK_IDLE_MAX_SLEEP_US;
+    if (sleep_us < PEEK_IDLE_MIN_SLEEP_US)
+    {
+        yield_message_thread();
+        thread_info->peek_idle_wake_us = get_monotonic_us();
+        return;
+    }
+
+    server_queue = get_server_queue_handle();
+    if (server_queue && !process_driver_events( QS_ALLINPUT, QS_ALLINPUT, QS_ALLINPUT ))
+    {
+        LARGE_INTEGER timeout;
+        NTSTATUS wait_ret;
+
+        timeout.QuadPart = -(LONGLONG)sleep_us * 10;
+        wait_ret = NtWaitForMultipleObjects( 1, &server_queue, WaitAny, FALSE, &timeout );
+        if (wait_ret == STATUS_WAIT_0 && has_non_timer_queue_activity())
+        {
+            thread_info->peek_idle_streak = 0;
+            thread_info->peek_idle_active_us = get_monotonic_us();
+        }
+    }
+    else if (has_non_timer_queue_activity())
+    {
+        thread_info->peek_idle_streak = 0;
+        thread_info->peek_idle_active_us = get_monotonic_us();
+    }
+
+    thread_info->peek_idle_wake_us = get_monotonic_us();
+}
+
 /* wait for message or signaled handle */
 static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DWORD wake_mask, DWORD changed_mask, DWORD flags )
 {
@@ -3450,7 +3699,7 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
         ret = WAIT_FAILED;
     }
 
-    if (ret == WAIT_TIMEOUT && !count && !timeout) NtYieldExecution();
+    if (ret == WAIT_TIMEOUT && !count && !timeout) yield_message_thread();
     if (ret == count - 1) get_user_thread_info()->last_driver_time = get_driver_check_time();
 
     KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len );
@@ -3604,16 +3853,26 @@ BOOL WINAPI NtUserPeekMessage( MSG *msg_out, HWND hwnd, UINT first, UINT last, U
 
             flush_window_surfaces( TRUE );
 
-            if (!KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len ) &&
+            if (thunk_lock_callback &&
+                !KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len ) &&
                 ret_len == sizeof(params.locks))
             {
                 params.locks = *(DWORD *)ret_ptr;
                 params.restore = TRUE;
             }
-            NtYieldExecution();
-            KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len );
+            yield_or_pace_message_thread( hwnd, first, last, flags );
+            if (thunk_lock_callback)
+                KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len );
         }
         return FALSE;
+    }
+
+    if (msg.message != WM_TIMER)
+    {
+        struct user_thread_info *thread_info = get_user_thread_info();
+        thread_info->peek_idle_streak = 0;
+        thread_info->peek_idle_wake_us = 0;
+        thread_info->peek_idle_active_us = get_monotonic_us();
     }
 
     check_for_driver_events();

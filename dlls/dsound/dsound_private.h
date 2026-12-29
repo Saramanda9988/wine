@@ -232,6 +232,7 @@ HRESULT IDirectSoundCaptureImpl_Create(IUnknown *outer_unk, REFIID riid, void **
 
 extern GUID *DSOUND_renderer_guids;
 extern GUID *DSOUND_capture_guids;
+extern BOOL dsound_unix_ready;
 
 void setup_dsound_options(void);
 

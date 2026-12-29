@@ -31,6 +31,8 @@
 
 #define COBJMACROS
 
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
 #include "windef.h"
 #include "winbase.h"
 #include "mmsystem.h"
@@ -41,6 +43,7 @@
 #include "ks.h"
 #include "ksmedia.h"
 #include "dsound_private.h"
+#include "unixlib.h"
 #include "fir.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dsound);
@@ -1098,6 +1101,129 @@ static void get_volumes(const IDirectSoundBufferImpl *dsb, float *vols)
 		vols[i] = dsb->volpan.dwTotalAmpFactor[i] / ((float)0xFFFF);
 }
 
+static BOOL dsound_pwfx_to_umeshu_format(const WAVEFORMATEX *pwfx, UINT32 *fmt)
+{
+	if (!pwfx)
+		return FALSE;
+
+	if (pwfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
+		if (pwfx->wBitsPerSample != 32)
+			return FALSE;
+		*fmt = DSOUND_UMESHU_FMT_F32;
+		return TRUE;
+	}
+	if (pwfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
+		const WAVEFORMATEXTENSIBLE *pwfxe = (const WAVEFORMATEXTENSIBLE *)pwfx;
+		if (pwfx->cbSize < sizeof(*pwfxe) - sizeof(*pwfx))
+			return FALSE;
+		if (IsEqualGUID(&pwfxe->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) {
+			if (pwfx->wBitsPerSample != 32)
+				return FALSE;
+			*fmt = DSOUND_UMESHU_FMT_F32;
+			return TRUE;
+		}
+		if (!IsEqualGUID(&pwfxe->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM))
+			return FALSE;
+	} else if (pwfx->wFormatTag != WAVE_FORMAT_PCM) {
+		return FALSE;
+	}
+
+	switch (pwfx->wBitsPerSample) {
+	case 8:  *fmt = DSOUND_UMESHU_FMT_U8;  return TRUE;
+	case 16: *fmt = DSOUND_UMESHU_FMT_S16; return TRUE;
+	case 24: *fmt = DSOUND_UMESHU_FMT_S24; return TRUE;
+	case 32: *fmt = DSOUND_UMESHU_FMT_S32; return TRUE;
+	default: return FALSE;
+	}
+}
+
+static BOOL try_native_mix_buffer(IDirectSoundBufferImpl *dsb, float *mix_buffer, DWORD frames)
+{
+	struct dsound_mix_params params;
+	NTSTATUS status;
+	UINT32 src_format, flags = 0;
+	DWORD ichannels, ochannels, c, ipos, adv;
+
+	if (!dsound_unix_ready || dsb->num_filters != 0 || !mix_buffer)
+		return FALSE;
+	if (!dsb->pwfx || !dsb->device || !dsb->device->pwfx)
+		return FALSE;
+
+	if (dsb->state == STATE_STOPPING) {
+		if (dsb->input_tail_valid)
+			return FALSE;
+		dsb->sec_playpos = dsb->sec_mixpos;
+		dsb->state = STATE_STOPPED;
+		return TRUE;
+	}
+
+	ichannels = dsb->pwfx->nChannels;
+	ochannels = dsb->device->pwfx->nChannels;
+	if (ichannels < 1 || ichannels > 8 || ochannels < 1 || ochannels > 8)
+		return FALSE;
+	if (!dsb->buffer || !dsb->buffer->memory || dsb->buflen == 0)
+		return FALSE;
+	if (dsb->freqAdjustNum == 0 || dsb->freqAdjustDen == 0)
+		return FALSE;
+	if (!dsound_pwfx_to_umeshu_format(dsb->pwfx, &src_format))
+		return FALSE;
+
+	if (dsb->playflags & DSBPLAY_LOOPING)
+		flags |= DSOUND_UMESHU_FLAG_LOOPING;
+	if (secondarybuffer_is_audible(dsb))
+		flags |= DSOUND_UMESHU_FLAG_AUDIBLE;
+	if (((dsb->dsbd.dwFlags & DSBCAPS_CTRLPAN) && dsb->volpan.lPan != 0) ||
+	    ((dsb->dsbd.dwFlags & DSBCAPS_CTRLVOLUME) && dsb->volpan.lVolume != 0) ||
+	     (dsb->dsbd.dwFlags & DSBCAPS_CTRL3D))
+		flags |= DSOUND_UMESHU_FLAG_APPLY_VOLUME;
+
+	memset(&params, 0, sizeof(params));
+	params.abi_version = DSOUND_UMESHU_AUDIO_ABI_VERSION;
+	params.flags = flags;
+	params.src_format = src_format;
+	params.src_channels = ichannels;
+	params.src_block_align = dsb->pwfx->nBlockAlign;
+	params.dst_channels = ochannels;
+	params.frames = frames;
+	params.main_len = dsb->buflen;
+	params.sec_mixpos = dsb->sec_mixpos;
+	params.main_buf = (UINT64)(UINT_PTR)dsb->buffer->memory;
+	params.dst_buf = (UINT64)(UINT_PTR)mix_buffer;
+	params.freq_adjust_num = dsb->freqAdjustNum;
+	params.freq_adjust_den = dsb->freqAdjustDen;
+	params.freq_acc_num = dsb->freqAccNum;
+
+	for (c = 0; c < 8; c++)
+		params.vols[c] = (c < ochannels && c < DS_MAX_CHANNELS)
+			? dsb->volpan.dwTotalAmpFactor[c] / (float)0xFFFF
+			: 1.0f;
+
+	status = WINE_UNIX_CALL(unix_dsound_mix_buffer, &params);
+	if (status == STATUS_DLL_NOT_FOUND)
+		dsound_unix_ready = FALSE;
+	if (status != STATUS_SUCCESS)
+		return FALSE;
+
+	dsb->freqAccNum = params.freq_acc_num;
+	adv = params.out_adv_samples;
+
+	ipos = dsb->sec_mixpos + adv * dsb->pwfx->nBlockAlign;
+	if (ipos >= dsb->buflen) {
+		if (dsb->playflags & DSBPLAY_LOOPING)
+			ipos %= dsb->buflen;
+		else {
+			ipos = 0;
+			dsb->state = STATE_STOPPING;
+		}
+	}
+
+	dsb->sec_playpos = dsb->sec_mixpos;
+	dsb->sec_mixpos = ipos;
+	dsb->input_tail_valid = FALSE;
+
+	return TRUE;
+}
+
 /**
  * Mix (at most) the given number of bytes into the given position of the
  * device buffer, from the secondary buffer "dsb" (starting at the current
@@ -1166,46 +1292,62 @@ static void DSOUND_MixToPrimary(DirectSoundDevice *device, float *mix_buffer, DW
     unsigned int channels = device->pwfx->nChannels;
     unsigned int size = frames * sizeof(float) * channels;
     IDirectSoundBufferImpl *dsb;
-    float *linear_buffer;
+    float *linear_buffer = NULL;
+    BOOL used_linear_buffer = FALSE;
     unsigned int i;
 
-    if (device->linear_buffer_len < size || !device->linear_buffer)
-    {
-        linear_buffer = realloc(device->linear_buffer, size);
-        if (!linear_buffer)
-            return;
-        device->linear_buffer = linear_buffer;
-        device->linear_buffer_len = size;
-    }
-    linear_buffer = device->linear_buffer;
-
-    memset(linear_buffer, 0, size);
+    memset(mix_buffer, 0, size);
 
     TRACE("%lu frames for %u buffers\n", frames, device->nrofbuffers);
-	for (i = 0; i < device->nrofbuffers; i++) {
-		dsb = device->buffers[i];
+    for (i = 0; i < device->nrofbuffers; i++) {
+        dsb = device->buffers[i];
 
-		TRACE("MixToPrimary for %p, state=%ld\n", dsb, dsb->state);
+        AcquireSRWLockExclusive(&dsb->lock);
+        TRACE("MixToPrimary for %p, state=%ld\n", dsb, dsb->state);
 
-		if (dsb->buflen && dsb->state) {
-			TRACE("Checking %p, frames=%ld\n", dsb, frames);
-			AcquireSRWLockShared(&dsb->lock);
-			if (dsb->state != STATE_STOPPED) {
+        if (dsb->buflen && dsb->state != STATE_STOPPED) {
+            DWORD oldpos;
 
-				/* if the buffer was starting, it must be playing now */
-				if (dsb->state == STATE_STARTING)
-					dsb->state = STATE_PLAYING;
+            /* if the buffer was starting, it must be playing now */
+            if (dsb->state == STATE_STARTING)
+                dsb->state = STATE_PLAYING;
 
-				/* mix next buffer into the main buffer */
-				DSOUND_MixOne(dsb, linear_buffer, frames);
-			}
-			ReleaseSRWLockShared(&dsb->lock);
-		}
-	}
-    /* Interleave the mixed channels */
-    for (i = 0; i < frames; i++)
-        for (unsigned int c = 0; c < channels; c++)
-            mix_buffer[i * channels + c] = linear_buffer[c * frames + i];
+            oldpos = dsb->sec_playpos;
+            if (try_native_mix_buffer(dsb, mix_buffer, frames)) {
+                /* check for notification positions */
+                if (dsb->dsbd.dwFlags & DSBCAPS_CTRLPOSITIONNOTIFY) {
+                    INT ilen = DSOUND_BufPtrDiff(dsb->buflen, dsb->sec_playpos, oldpos);
+                    DSOUND_CheckEvent(dsb, oldpos, ilen);
+                }
+            } else {
+                if (!used_linear_buffer) {
+                    if (device->linear_buffer_len < size || !device->linear_buffer) {
+                        float *new_buf = realloc(device->linear_buffer, size);
+                        if (!new_buf) {
+                            ReleaseSRWLockExclusive(&dsb->lock);
+                            continue;
+                        }
+                        device->linear_buffer = new_buf;
+                        device->linear_buffer_len = size;
+                    }
+                    linear_buffer = device->linear_buffer;
+                    memset(linear_buffer, 0, size);
+                    used_linear_buffer = TRUE;
+                }
+
+                /* mix next buffer into the planar buffer */
+                DSOUND_MixOne(dsb, linear_buffer, frames);
+            }
+        }
+        ReleaseSRWLockExclusive(&dsb->lock);
+    }
+
+    if (used_linear_buffer) {
+        /* Interleave and accumulate C-mixed channels into mix_buffer */
+        for (i = 0; i < frames; i++)
+            for (unsigned int c = 0; c < channels; c++)
+                mix_buffer[i * channels + c] += linear_buffer[c * frames + i];
+    }
 }
 
 /**

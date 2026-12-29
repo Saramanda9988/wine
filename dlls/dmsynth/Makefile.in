@@ -1,4 +1,6 @@
 MODULE    = dmsynth.dll
+UNIXLIB   = dmsynth.so
+UNIX_LIBS = -lm
 IMPORTS   = $(FLUIDSYNTH_PE_LIBS) $(CXX_PE_LIBS) dxguid uuid ole32 advapi32 user32
 EXTRAINCL = $(FLUIDSYNTH_PE_CFLAGS)
 ENABLE_ARCHS = $(CXX_PE_ARCHS)
@@ -10,5 +12,7 @@ VER_PRODUCTVERSION      = 5,3,0,900
 SOURCES = \
 	dmsynth.idl \
 	dmsynth_main.c \
+	native.c \
 	synth.c \
-	synthsink.c
+	synthsink.c \
+	unixlib.c

@@ -454,8 +454,15 @@ static HRESULT WINAPI stream_config_SetStreamNumber(IWMStreamConfig *iface, WORD
 
 static HRESULT WINAPI stream_config_GetStreamName(IWMStreamConfig *iface, WCHAR *name, WORD *len)
 {
-    FIXME("iface %p, name %p, len %p, stub!\n", iface, name, len);
-    return E_NOTIMPL;
+    TRACE("iface %p, name %p, len %p.\n", iface, name, len);
+
+    if (!len) return E_INVALIDARG;
+    if (name && !*len) return ASF_E_BUFFERTOOSMALL;
+
+    /* The original stream name is not stored in the ASF header. */
+    if (name) name[0] = 0;
+    *len = 1;
+    return S_OK;
 }
 
 static HRESULT WINAPI stream_config_SetStreamName(IWMStreamConfig *iface, const WCHAR *name)
@@ -1521,11 +1528,16 @@ static HRESULT init_stream(struct wm_reader *reader)
         goto out_shutdown_thread;
     }
 
-    reader->stream_count = wg_parser_get_stream_count(reader->wg_parser);
+    if (!(reader->stream_count = wg_parser_get_stream_count(reader->wg_parser)))
+    {
+        hr = E_FAIL;
+        goto out_disconnect_parser;
+    }
 
     if (!(reader->streams = calloc(reader->stream_count, sizeof(*reader->streams))))
     {
         hr = E_OUTOFMEMORY;
+        reader->stream_count = 0;
         goto out_disconnect_parser;
     }
 
@@ -1562,23 +1574,32 @@ static HRESULT init_stream(struct wm_reader *reader)
             if (stream->format.u.video.height > 0)
                 stream->format.u.video.height = -stream->format.u.video.height;
         }
-        wg_parser_stream_enable(stream->wg_stream, &stream->format);
+        if (FAILED(hr = wg_parser_stream_enable(stream->wg_stream, &stream->format)))
+            goto out_disconnect_parser;
     }
 
     /* We probably discarded events because streams weren't enabled yet.
      * Now that they're all enabled seek back to the start again. */
-    wg_parser_stream_seek(reader->streams[0].wg_stream, 1.0, 0, 0,
-            AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning);
+    if (FAILED(hr = wg_parser_stream_seek(reader->streams[0].wg_stream, 1.0, 0, 0,
+            AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning)))
+        goto out_disconnect_parser;
     /* Pause the read thread */
     if (WaitForSingleObject(reader->read_sem, INFINITE) != WAIT_OBJECT_0)
     {
         ERR("Failed to wait for read semaphore.\n");
+        hr = E_FAIL;
         goto out_disconnect_parser;
     }
     return S_OK;
 
 out_disconnect_parser:
     wg_parser_disconnect(reader->wg_parser);
+    if (reader->stream_count)
+    {
+        free(reader->streams);
+        reader->streams = NULL;
+        reader->stream_count = 0;
+    }
 
 out_shutdown_thread:
     EnterCriticalSection(&reader->shutdown_cs);
@@ -1657,22 +1678,27 @@ static HRESULT reinit_stream(struct wm_reader *reader, bool read_compressed)
         stream->wg_stream = wg_parser_get_stream(reader->wg_parser, i);
         stream->reader = reader;
         wg_parser_stream_get_current_format(stream->wg_stream, &format);
-        if (stream->selection == WMT_ON)
-            wg_parser_stream_enable(stream->wg_stream, read_compressed ? &format : &stream->format);
+        if (stream->selection == WMT_ON &&
+                FAILED(hr = wg_parser_stream_enable(stream->wg_stream, read_compressed ? &format : &stream->format)))
+            goto out_disconnect_parser;
     }
 
     /* We probably discarded events because streams weren't enabled yet.
      * Now that they're all enabled seek back to the start again. */
-    wg_parser_stream_seek(reader->streams[0].wg_stream, 1.0, 0, 0,
-            AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning);
+    if (FAILED(hr = wg_parser_stream_seek(reader->streams[0].wg_stream, 1.0, 0, 0,
+            AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning)))
+        goto out_disconnect_parser;
     if (WaitForSingleObject(reader->read_sem, INFINITE) != WAIT_OBJECT_0)
     {
         ERR("Failed to wait for read semaphore.\n");
-        goto out_shutdown_thread;
+        hr = E_FAIL;
+        goto out_disconnect_parser;
     }
 
     return S_OK;
 
+out_disconnect_parser:
+    wg_parser_disconnect(reader->wg_parser);
 out_shutdown_thread:
     EnterCriticalSection(&reader->shutdown_cs);
     reader->read_thread_shutdown = true;
@@ -2079,7 +2105,7 @@ static HRESULT WINAPI reader_GetNextSample(IWMSyncReader2 *iface,
             wg_buffer = stream->current_buffer;
             hr = S_OK;
         }
-        else if (!wg_parser_stream_get_buffer(reader->wg_parser, stream ? stream->wg_stream : 0, &wg_buffer))
+        else if ((hr = wg_parser_stream_get_buffer(reader->wg_parser, stream ? stream->wg_stream : 0, &wg_buffer)) == S_FALSE)
         {
             hr = NS_E_NO_MORE_SAMPLES;
         }
@@ -2482,8 +2508,8 @@ static HRESULT WINAPI reader_SetOutputProps(IWMSyncReader2 *iface, DWORD output,
         goto out;
     }
 
+    if (FAILED(hr = wg_parser_stream_enable(stream->wg_stream, &format))) goto out;
     stream->format = format;
-    wg_parser_stream_enable(stream->wg_stream, &format);
 
     /* Re-decode any buffers that might have been generated with the old format.
      *
@@ -2498,7 +2524,7 @@ static HRESULT WINAPI reader_SetOutputProps(IWMSyncReader2 *iface, DWORD output,
      * In all likelihood this function is being called not mid-stream but rather
      * while setting the stream up, before consuming any events. Accordingly
      * let's just seek back to the beginning. */
-    wg_parser_stream_seek(reader->streams[0].wg_stream, 1.0, reader->start_time, 0,
+    hr = wg_parser_stream_seek(reader->streams[0].wg_stream, 1.0, reader->start_time, 0,
             AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning);
 
 out:
@@ -2542,24 +2568,30 @@ static HRESULT WINAPI reader_SetRange(IWMSyncReader2 *iface, QWORD start, LONGLO
 {
     struct wm_reader *reader = impl_from_IWMSyncReader2(iface);
     WORD i;
+    HRESULT hr;
 
     TRACE("reader %p, start %I64u, duration %I64d.\n", reader, start, duration);
 
     ReleaseSemaphore(reader->read_sem, 1, NULL);
     EnterCriticalSection(&reader->cs);
 
-    reader->start_time = start;
-
-    wg_parser_stream_seek(reader->streams[0].wg_stream, 1.0, start, start + duration,
+    hr = wg_parser_stream_seek(reader->streams[0].wg_stream, 1.0, start, start + duration,
             AM_SEEKING_AbsolutePositioning, duration ? AM_SEEKING_AbsolutePositioning : AM_SEEKING_NoPositioning);
-
-    for (i = 0; i < reader->stream_count; ++i)
-        reader->streams[i].eos = false;
+    if (SUCCEEDED(hr))
+    {
+        reader->start_time = start;
+        for (i = 0; i < reader->stream_count; ++i)
+        {
+            reader->streams[i].current_buffer.size = 0;
+            reader->streams[i].current_buffer_offset = 0;
+            reader->streams[i].eos = false;
+        }
+    }
 
     LeaveCriticalSection(&reader->cs);
     if (WaitForSingleObject(reader->read_sem, INFINITE) != WAIT_OBJECT_0)
         ERR("Failed to wait for read thread to pause.\n");
-    return S_OK;
+    return hr;
 }
 
 static HRESULT WINAPI reader_SetRangeByFrame(IWMSyncReader2 *iface, WORD stream_num, QWORD frame_num,
@@ -2574,6 +2606,7 @@ static HRESULT WINAPI reader_SetReadStreamSamples(IWMSyncReader2 *iface, WORD st
 {
     struct wm_reader *reader = impl_from_IWMSyncReader2(iface);
     struct wm_stream *stream;
+    HRESULT hr;
 
     TRACE("reader %p, stream_index %u, compressed %d.\n", reader, stream_number, compressed);
 
@@ -2585,11 +2618,11 @@ static HRESULT WINAPI reader_SetReadStreamSamples(IWMSyncReader2 *iface, WORD st
         return E_INVALIDARG;
     }
 
-    stream->read_compressed = compressed;
-    reinit_stream(reader, compressed);
+    hr = reinit_stream(reader, compressed);
+    if (SUCCEEDED(hr)) stream->read_compressed = compressed;
 
     LeaveCriticalSection(&reader->cs);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT WINAPI reader_SetStreamsSelected(IWMSyncReader2 *iface,
@@ -2597,6 +2630,7 @@ static HRESULT WINAPI reader_SetStreamsSelected(IWMSyncReader2 *iface,
 {
     struct wm_reader *reader = impl_from_IWMSyncReader2(iface);
     struct wm_stream *stream;
+    HRESULT hr = S_OK;
     WORD i;
 
     TRACE("reader %p, count %u, stream_numbers %p, selections %p.\n",
@@ -2639,19 +2673,20 @@ static HRESULT WINAPI reader_SetStreamsSelected(IWMSyncReader2 *iface,
             {
                 struct wg_format format;
                 wg_parser_stream_get_current_format(stream->wg_stream, &format);
-                wg_parser_stream_enable(stream->wg_stream, &format);
+                hr = wg_parser_stream_enable(stream->wg_stream, &format);
             }
             else
             {
-                wg_parser_stream_enable(stream->wg_stream, &stream->format);
+                hr = wg_parser_stream_enable(stream->wg_stream, &stream->format);
             }
+            if (FAILED(hr)) break;
         }
     }
 
     LeaveCriticalSection(&reader->cs);
     if (WaitForSingleObject(reader->read_sem, INFINITE) != WAIT_OBJECT_0)
         ERR("Failed to wait for read thread to pause.\n");
-    return S_OK;
+    return hr;
 }
 
 static HRESULT WINAPI reader_SetRangeByTimecode(IWMSyncReader2 *iface, WORD stream_num,

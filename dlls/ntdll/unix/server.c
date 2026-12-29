@@ -1784,6 +1784,8 @@ void server_init_process( struct thread_data *data )
             {
                 inproc_device_fd = wine_server_receive_fd( &handle );
                 assert( handle == reply->inproc_device );
+                if (reply->inproc_device & 0x80000000u)
+                    init_umeshu_inproc_sync( inproc_device_fd, (reply->inproc_device >> 16) & 0x7fffu );
             }
         }
     }

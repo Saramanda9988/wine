@@ -496,8 +496,6 @@ const struct gdi_dc_funcs dib_driver =
  * can paint to the same window.
  */
 
-#define FLUSH_PERIOD 50  /* time in ms since drawing started for forcing a surface flush */
-
 struct windrv_physdev
 {
     struct gdi_physdev     dev;
@@ -521,8 +519,10 @@ static inline void lock_surface( struct windrv_physdev *dev )
     if (!dev->lock_count++)
     {
         window_surface_lock( surface );
+#ifndef __ANDROID__
         if (IsRectEmpty( dev->dibdrv->bounds ) || !surface->draw_start_ticks)
             surface->draw_start_ticks = NtGetTickCount();
+#endif
     }
 }
 
@@ -532,9 +532,18 @@ static inline void unlock_surface( struct windrv_physdev *dev )
 
     if (!--dev->lock_count)
     {
-        DWORD ticks = NtGetTickCount() - surface->draw_start_ticks;
+        DWORD now = NtGetTickCount();
+#ifdef __ANDROID__
+        /* A drawing thread may sleep on an event without pumping messages.
+         * Measure from the last forced flush so a fresh frame after an idle
+         * interval can be presented as soon as the writer releases it. */
+        BOOL flush = !IsRectEmpty( dev->dibdrv->bounds ) && now - surface->draw_start_ticks >= 16;
+        if (flush) surface->draw_start_ticks = now;
+#else
+        BOOL flush = now - surface->draw_start_ticks > 50;
+#endif
         window_surface_unlock( surface );
-        if (ticks > FLUSH_PERIOD) window_surface_flush( dev->surface );
+        if (flush) window_surface_flush( surface );
     }
 }
 

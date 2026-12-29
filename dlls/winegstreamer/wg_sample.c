@@ -373,15 +373,164 @@ HRESULT wg_transform_push_mf(wg_transform_t transform, IMFSample *sample,
     return hr;
 }
 
+static CRITICAL_SECTION dxgi_scratch_cs = { NULL, -1, 0, 0, 0, 0 };
+static BYTE *dxgi_scratch_data;
+static DWORD dxgi_scratch_capacity;
+
+static void dxgi_scratch_release(BYTE *buf, DWORD cap)
+{
+    if (!buf)
+        return;
+
+    EnterCriticalSection(&dxgi_scratch_cs);
+    if (!dxgi_scratch_data || cap > dxgi_scratch_capacity)
+    {
+        free(dxgi_scratch_data);
+        dxgi_scratch_data = buf;
+        dxgi_scratch_capacity = cap;
+        buf = NULL;
+    }
+    LeaveCriticalSection(&dxgi_scratch_cs);
+
+    free(buf);
+}
+
+static BYTE *dxgi_scratch_acquire(DWORD required_size, DWORD *capacity)
+{
+    BYTE *buf = NULL;
+    DWORD cap = 0;
+
+    EnterCriticalSection(&dxgi_scratch_cs);
+    if (dxgi_scratch_data)
+    {
+        buf = dxgi_scratch_data;
+        cap = dxgi_scratch_capacity;
+        dxgi_scratch_data = NULL;
+        dxgi_scratch_capacity = 0;
+    }
+    LeaveCriticalSection(&dxgi_scratch_cs);
+
+    if (cap < required_size)
+    {
+        BYTE *grown = realloc(buf, required_size);
+        if (!grown)
+        {
+            dxgi_scratch_release(buf, cap);
+            *capacity = 0;
+            return NULL;
+        }
+        buf = grown;
+        cap = required_size;
+    }
+
+    *capacity = cap;
+    return buf;
+}
+
+static void apply_wg_sample_metadata(IMFSample *sample, const struct wg_sample *wg_sample,
+        DWORD *flags, bool *preserve_timestamps)
+{
+    LONGLONG duration;
+
+    if (wg_sample->flags & WG_SAMPLE_FLAG_INCOMPLETE)
+        *flags |= MFT_OUTPUT_DATA_BUFFER_INCOMPLETE;
+    if (wg_sample->flags & WG_SAMPLE_FLAG_HAS_PTS)
+        IMFSample_SetSampleTime(sample, wg_sample->pts);
+    if (wg_sample->flags & WG_SAMPLE_FLAG_HAS_DURATION)
+        IMFSample_SetSampleDuration(sample, wg_sample->duration);
+    else if (SUCCEEDED(IMFSample_GetSampleDuration(sample, &duration)) && duration)
+        IMFSample_SetSampleDuration(sample, 0);
+    if (wg_sample->flags & WG_SAMPLE_FLAG_SYNC_POINT)
+        IMFSample_SetUINT32(sample, &MFSampleExtension_CleanPoint, 1);
+    if (wg_sample->flags & WG_SAMPLE_FLAG_DISCONTINUITY)
+        IMFSample_SetUINT32(sample, &MFSampleExtension_Discontinuity, 1);
+    if (preserve_timestamps)
+        *preserve_timestamps = !!(wg_sample->flags & WG_SAMPLE_FLAG_PRESERVE_TIMESTAMPS);
+}
+
+static HRESULT wg_transform_read_mf_dxgi(wg_transform_t transform, IMFSample *sample,
+        IMFMediaBuffer *buffer, IMF2DBuffer2 *buffer_2d, DWORD *flags, bool *preserve_timestamps)
+{
+    struct wg_sample wg_sample = {0};
+    DWORD max_length, scratch_cap = 0;
+    BYTE *scratch = NULL;
+    HRESULT hr;
+
+    if (FAILED(hr = IMF2DBuffer2_GetContiguousLength(buffer_2d, &max_length)))
+        return hr;
+
+    if (max_length && !(scratch = dxgi_scratch_acquire(max_length, &scratch_cap)))
+        return E_OUTOFMEMORY;
+
+    wg_sample.data = (UINT_PTR)scratch;
+    wg_sample.max_size = max_length;
+    wg_sample.size = 0;
+
+    if (FAILED(hr = wg_transform_read_data(transform, &wg_sample)))
+    {
+        dxgi_scratch_release(scratch, scratch_cap);
+        return hr;
+    }
+
+    if (wg_sample.size > 0)
+    {
+        if (!scratch || wg_sample.size > max_length)
+            hr = MF_E_BUFFERTOOSMALL;
+        else if (wg_sample.size == max_length)
+            hr = IMF2DBuffer2_ContiguousCopyFrom(buffer_2d, scratch, wg_sample.size);
+        else
+        {
+            DWORD dst_max_len = 0, dst_cur_len = 0;
+            BYTE *dst = NULL;
+
+            if (SUCCEEDED(hr = IMFMediaBuffer_Lock(buffer, &dst, &dst_max_len, &dst_cur_len)))
+            {
+                if (dst && wg_sample.size <= dst_max_len)
+                    memcpy(dst, scratch, wg_sample.size);
+                else
+                    hr = MF_E_BUFFERTOOSMALL;
+                IMFMediaBuffer_Unlock(buffer);
+            }
+        }
+    }
+
+    dxgi_scratch_release(scratch, scratch_cap);
+
+    if (FAILED(hr))
+        return hr;
+
+    apply_wg_sample_metadata(sample, &wg_sample, flags, preserve_timestamps);
+    return IMFMediaBuffer_SetCurrentLength(buffer, wg_sample.size);
+}
+
 HRESULT wg_transform_read_mf(wg_transform_t transform, IMFSample *sample,
         DWORD mf_sample_size, DWORD *flags, bool *preserve_timestamps)
 {
     struct wg_sample *wg_sample;
     IMFMediaBuffer *buffer;
+    IMFDXGIBuffer *dxgi_buffer = NULL;
+    IMF2DBuffer2 *buffer_2d = NULL;
     DWORD sample_size;
     HRESULT hr;
 
     TRACE_(mfplat)("transform %#I64x, sample %p, flags %p.\n", transform, sample, flags);
+
+    if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(sample, &buffer)))
+    {
+        if (SUCCEEDED(IMFMediaBuffer_QueryInterface(buffer, &IID_IMFDXGIBuffer, (void **)&dxgi_buffer)))
+        {
+            if (SUCCEEDED(IMFMediaBuffer_QueryInterface(buffer, &IID_IMF2DBuffer2, (void **)&buffer_2d)))
+            {
+                hr = wg_transform_read_mf_dxgi(transform, sample, buffer, buffer_2d, flags, preserve_timestamps);
+                IMF2DBuffer2_Release(buffer_2d);
+                IMFDXGIBuffer_Release(dxgi_buffer);
+                IMFMediaBuffer_Release(buffer);
+                return hr;
+            }
+            IMFDXGIBuffer_Release(dxgi_buffer);
+        }
+        IMFMediaBuffer_Release(buffer);
+    }
 
     if (FAILED(hr = wg_sample_create_mf(sample, &wg_sample)))
         return hr;
@@ -394,18 +543,7 @@ HRESULT wg_transform_read_mf(wg_transform_t transform, IMFSample *sample,
         return hr;
     }
 
-    if (wg_sample->flags & WG_SAMPLE_FLAG_INCOMPLETE)
-        *flags |= MFT_OUTPUT_DATA_BUFFER_INCOMPLETE;
-    if (wg_sample->flags & WG_SAMPLE_FLAG_HAS_PTS)
-        IMFSample_SetSampleTime(sample, wg_sample->pts);
-    if (wg_sample->flags & WG_SAMPLE_FLAG_HAS_DURATION)
-        IMFSample_SetSampleDuration(sample, wg_sample->duration);
-    if (wg_sample->flags & WG_SAMPLE_FLAG_SYNC_POINT)
-        IMFSample_SetUINT32(sample, &MFSampleExtension_CleanPoint, 1);
-    if (wg_sample->flags & WG_SAMPLE_FLAG_DISCONTINUITY)
-        IMFSample_SetUINT32(sample, &MFSampleExtension_Discontinuity, 1);
-    if (preserve_timestamps)
-        *preserve_timestamps = !!(wg_sample->flags & WG_SAMPLE_FLAG_PRESERVE_TIMESTAMPS);
+    apply_wg_sample_metadata(sample, wg_sample, flags, preserve_timestamps);
 
     if (SUCCEEDED(hr = IMFSample_ConvertToContiguousBuffer(sample, &buffer)))
     {

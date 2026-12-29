@@ -78,6 +78,25 @@ extern UINT ANDROID_OpenGLInit( UINT version, const struct opengl_funcs *opengl_
 
 
 /**************************************************************************
+ * Vulkan driver
+ */
+
+/* Vulkan and EGL share the virtual ANativeWindow presentation callbacks. */
+struct android_client_surface
+{
+    struct client_surface client;
+    ANativeWindow *window;
+    BOOL detached;
+};
+
+extern const struct client_surface_funcs android_client_surface_funcs;
+extern void android_bind_client_surface( struct android_client_surface *surface, ANativeWindow *window );
+
+struct vulkan_driver_funcs;
+extern UINT ANDROID_VulkanInit( UINT version, void *vulkan_handle, const struct vulkan_driver_funcs **driver_funcs );
+
+
+/**************************************************************************
  * Android pseudo-device
  */
 
@@ -99,6 +118,20 @@ extern int ioctl_set_cursor( int id, int width, int height,
  * USER driver
  */
 
+extern BOOL umeshu_bridge_init( const char *path );
+extern BOOL umeshu_bridge_is_active(void);
+extern BOOL umeshu_bridge_process_events(void);
+extern void umeshu_bridge_thread_detach(void);
+extern void umeshu_bridge_destroy_window( HWND hwnd );
+extern void umeshu_bridge_activate( HWND hwnd, HWND previous );
+extern void umeshu_bridge_window_changed( HWND hwnd, const struct window_rects *rects, UINT style );
+extern void umeshu_bridge_set_disabled( HWND hwnd, BOOL disabled );
+extern BOOL umeshu_bridge_attach_native_window( uint32_t generation, ANativeWindow *window );
+extern BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *rect, const RECT *dirty,
+                                         const BITMAPINFO *info, const DWORD *bits, const RECT *clips, UINT count );
+extern struct ANativeWindow *umeshu_bridge_create_vulkan_window( HWND hwnd );
+extern void umeshu_bridge_detach_vulkan_window( struct ANativeWindow *win );
+extern void umeshu_bridge_update_vulkan_window( struct ANativeWindow *win, HWND hwnd );
 extern pthread_mutex_t win_data_mutex;
 extern INT ANDROID_GetKeyNameText( LONG lparam, LPWSTR buffer, INT size );
 extern UINT ANDROID_MapVirtualKeyEx( UINT code, UINT maptype, HKL hkl );
@@ -110,6 +143,7 @@ extern void ANDROID_SetDesktopWindow( HWND hwnd );
 extern void ANDROID_DestroyWindow( HWND hwnd );
 extern BOOL ANDROID_ProcessEvents( DWORD mask );
 extern LRESULT ANDROID_DesktopWindowProc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp );
+extern void ANDROID_SetWindowStyle( HWND hwnd, INT offset, STYLESTRUCT *style );
 extern void ANDROID_SetParent( HWND hwnd, HWND parent, HWND old_parent );
 extern void ANDROID_SetCapture( HWND hwnd, UINT flags, HWND previous );
 extern UINT ANDROID_ShowWindow( HWND hwnd, INT cmd, RECT *rect, UINT swp );

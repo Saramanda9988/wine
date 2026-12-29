@@ -22,6 +22,8 @@
 
 #include "config.h"
 
+#ifndef HAVE_UMESHU_MEDIA
+
 #include <stdarg.h>
 #include <stddef.h>
 
@@ -75,7 +77,7 @@ static void init_caps_codec_data(GstCaps *caps, const void *codec_data, int code
     }
 }
 
-static void init_caps_from_wave_format_mpeg1(GstCaps *caps, const MPEG1WAVEFORMAT *format, UINT32 format_size)
+static void init_caps_from_wave_format_mpeg1(GstCaps *caps, const MPEG1WAVEFORMAT *format, UINT32 format_size G_GNUC_UNUSED)
 {
     init_caps_codec_data(caps, &format->wfx + 1, format->wfx.cbSize);
 
@@ -86,7 +88,7 @@ static void init_caps_from_wave_format_mpeg1(GstCaps *caps, const MPEG1WAVEFORMA
     gst_caps_set_simple(caps, "parsed", G_TYPE_BOOLEAN, TRUE, NULL);
 }
 
-static void init_caps_from_wave_format_mp3(GstCaps *caps, const MPEGLAYER3WAVEFORMAT *format, UINT32 format_size)
+static void init_caps_from_wave_format_mp3(GstCaps *caps, const MPEGLAYER3WAVEFORMAT *format, UINT32 format_size G_GNUC_UNUSED)
 {
     init_caps_codec_data(caps, &format->wfx + 1, format->wfx.cbSize);
 
@@ -116,7 +118,7 @@ static void init_caps_from_wave_format_aac(GstCaps *caps, const HEAACWAVEFORMAT 
     /* FIXME: Use gst_codec_utils_aac_caps_set_level_and_profile from GStreamer pbutils library */
 }
 
-static void init_caps_from_wave_format_aac_raw(GstCaps *caps, const WAVEFORMATEX *format, UINT32 format_size)
+static void init_caps_from_wave_format_aac_raw(GstCaps *caps, const WAVEFORMATEX *format, UINT32 format_size G_GNUC_UNUSED)
 {
     init_caps_codec_data(caps, format + 1, format->cbSize);
 
@@ -126,7 +128,7 @@ static void init_caps_from_wave_format_aac_raw(GstCaps *caps, const WAVEFORMATEX
     gst_caps_set_simple(caps, "mpegversion", G_TYPE_INT, 4, NULL);
 }
 
-static void init_caps_from_wave_format_wma1(GstCaps *caps, const MSAUDIO1WAVEFORMAT *format, UINT32 format_size)
+static void init_caps_from_wave_format_wma1(GstCaps *caps, const MSAUDIO1WAVEFORMAT *format, UINT32 format_size G_GNUC_UNUSED)
 {
     init_caps_codec_data(caps, &format->wfx + 1, format->wfx.cbSize);
 
@@ -138,7 +140,7 @@ static void init_caps_from_wave_format_wma1(GstCaps *caps, const MSAUDIO1WAVEFOR
     gst_caps_set_simple(caps, "bitrate", G_TYPE_INT, format->wfx.nAvgBytesPerSec * 8, NULL);
 }
 
-static void init_caps_from_wave_format_wma2(GstCaps *caps, const WMAUDIO2WAVEFORMAT *format, UINT32 format_size)
+static void init_caps_from_wave_format_wma2(GstCaps *caps, const WMAUDIO2WAVEFORMAT *format, UINT32 format_size G_GNUC_UNUSED)
 {
     init_caps_codec_data(caps, &format->wfx + 1, format->wfx.cbSize);
 
@@ -150,7 +152,7 @@ static void init_caps_from_wave_format_wma2(GstCaps *caps, const WMAUDIO2WAVEFOR
     gst_caps_set_simple(caps, "bitrate", G_TYPE_INT, format->wfx.nAvgBytesPerSec * 8, NULL);
 }
 
-static void init_caps_from_wave_format_wma3(GstCaps *caps, const WMAUDIO3WAVEFORMAT *format, UINT32 format_size, UINT version)
+static void init_caps_from_wave_format_wma3(GstCaps *caps, const WMAUDIO3WAVEFORMAT *format, UINT32 format_size G_GNUC_UNUSED, UINT version)
 {
     init_caps_codec_data(caps, &format->wfx + 1, format->wfx.cbSize);
 
@@ -324,7 +326,7 @@ static void init_caps_from_video_indeo(GstCaps *caps, const MFVIDEOFORMAT *forma
     gst_caps_set_simple(caps, "indeoversion", G_TYPE_INT, 5, NULL);
 }
 
-static void init_caps_from_video_mpeg(GstCaps *caps, const struct mpeg_video_format *format, UINT format_size)
+static void init_caps_from_video_mpeg(GstCaps *caps, const struct mpeg_video_format *format, UINT format_size G_GNUC_UNUSED)
 {
     init_caps_codec_data(caps, format->sequence_header, format->sequence_header_count);
 
@@ -682,7 +684,7 @@ static void init_mf_video_format_from_gst_caps(const GstCaps *caps, const GUID *
         format->videoInfo.dwWidth = (width + video_plane_align) & ~video_plane_align;
     if (gst_structure_get_int(structure, "height", &height))
         format->videoInfo.dwHeight = (height + video_plane_align) & ~video_plane_align;
-    if (format->videoInfo.dwWidth != width || format->videoInfo.dwHeight != height)
+    if (format->videoInfo.dwWidth != (DWORD)width || format->videoInfo.dwHeight != (DWORD)height)
     {
         format->videoInfo.MinimumDisplayAperture.Area.cx = width;
         format->videoInfo.MinimumDisplayAperture.Area.cy = height;
@@ -838,3 +840,9 @@ NTSTATUS caps_to_media_type(GstCaps *caps, struct wg_media_type *media_type, UIN
 
     return STATUS_SUCCESS;
 }
+
+#else /* HAVE_UMESHU_MEDIA */
+
+typedef int umeshu_unused_wg_media_type_t;
+
+#endif /* !HAVE_UMESHU_MEDIA */

@@ -273,6 +273,10 @@ extern void abandon_d3dkmt_mutexes( struct thread *thread );
 
 struct inproc_sync;
 extern int get_inproc_device_fd(void);
+extern int is_umeshu_inproc_sync(void);
+extern int alloc_inproc_sync_client( int unix_pid );
+extern void free_inproc_sync_client( int client_idx );
+extern int acquire_inproc_sync_client_ref( int obj, int client_idx );
 extern int get_inproc_sync_fd( struct inproc_sync *sync );
 extern struct inproc_sync *create_inproc_internal_sync( int manual, int signaled );
 extern struct inproc_sync *create_inproc_event_sync( int manual, int signaled );
@@ -281,6 +285,16 @@ extern struct inproc_sync *create_inproc_mutex_sync( thread_id_t owner, unsigned
 extern void abandon_inproc_mutexes( thread_id_t owner );
 extern void signal_inproc_sync( struct inproc_sync *sync );
 extern void reset_inproc_sync( struct inproc_sync *sync );
+
+/* Timer creation flags carried in create_timer.manual and the shared arena. */
+#define UMESHU_NTSYNC_TIMER_MANUAL_RESET    0x1u
+#define UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION 0x2u
+
+extern struct object *create_timer_sync( int manual, int high_res );
+extern int timer_sync_claim( struct object *sync, int armed, int *previous );
+extern int timer_sync_signal( struct object *sync, int still_armed );
+extern int timer_sync_cancel( struct object *sync, int *previous );
+extern int timer_sync_query( struct object *sync, int *signaled, int *server_owned, timeout_t *remaining );
 
 /* serial functions */
 

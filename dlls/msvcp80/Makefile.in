@@ -2,6 +2,7 @@ MODULE    = msvcp80.dll
 IMPORTS   = msvcr80
 EXTRADEFS = -D_MSVCP_VER=80
 PARENTSRC = ../msvcp90
+ENABLE_ARCHS = i386
 
 SOURCES = \
 	exception.c \

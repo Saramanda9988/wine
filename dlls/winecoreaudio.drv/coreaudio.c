@@ -33,6 +33,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,7 @@
 #include <sys/ioctl.h>
 #include <fcntl.h>
 #include <fenv.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <CoreAudio/CoreAudio.h>
@@ -99,11 +101,19 @@ struct coreaudio_stream
     UINT32 cap_bufsize_frames, cap_offs_frames, cap_held_frames;
     UINT32 wrap_bufsize_frames;
     UINT64 written_frames;
+    UINT64 last_reported_frames;
+    int64_t last_cb_ns;
     INT32 getbuf_last;
     WAVEFORMATEX *fmt;
     BYTE *local_buffer, *cap_buffer, *wrap_buffer, *resamp_buffer, *tmp_buffer;
 };
 
+static int64_t monotonic_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
 static ULONG_PTR zero_bits = 0;
 
 static NTSTATUS unix_not_implemented(void *args)
@@ -472,6 +482,8 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
         stream->lcl_offs_frames += to_copy_frames;
         stream->lcl_offs_frames %= stream->bufsize_frames;
         stream->held_frames -= to_copy_frames;
+        if(to_copy_frames > 0)
+            stream->last_cb_ns = monotonic_now_ns();
     }else
         to_copy_bytes = to_copy_frames = 0;
 
@@ -1743,6 +1755,7 @@ static NTSTATUS unix_start(void *args)
         params->result = AUDCLNT_E_NOT_STOPPED;
     else{
         stream->playing = TRUE;
+        stream->last_cb_ns = 0;
         params->result = S_OK;
     }
 
@@ -1792,6 +1805,8 @@ static NTSTATUS unix_reset(void *args)
         stream->wri_offs_frames = 0;
         stream->cap_offs_frames = 0;
         stream->cap_held_frames = 0;
+        stream->last_reported_frames = 0;
+        stream->last_cb_ns = 0;
         params->result = S_OK;
     }
 
@@ -2018,7 +2033,29 @@ static NTSTATUS unix_get_position(void *args)
 
     os_unfair_lock_lock(&stream->lock);
 
-    *params->pos = stream->written_frames - stream->held_frames;
+    if(stream->flow == eRender){
+        UINT64 played = stream->written_frames - stream->held_frames;
+        UINT64 pos_frames = played;
+
+        if(stream->playing && stream->last_cb_ns > 0 && stream->held_frames > 0){
+            int64_t elapsed_ns = monotonic_now_ns() - stream->last_cb_ns;
+            if(elapsed_ns > 0){
+                UINT64 rate = stream->fmt->nSamplesPerSec;
+                UINT64 max_interp_frames = max((UINT64)stream->period_frames * 2, rate * 40 / 1000);
+                UINT64 cap_frames = min((UINT64)stream->held_frames, max_interp_frames);
+                UINT64 interp = ((UINT64)elapsed_ns / 1000000000ULL) * rate +
+                                (((UINT64)elapsed_ns % 1000000000ULL) * rate) / 1000000000ULL;
+                pos_frames = played + min(interp, cap_frames);
+            }
+        }
+        if(pos_frames < stream->last_reported_frames)
+            pos_frames = stream->last_reported_frames;
+        if(pos_frames > stream->written_frames)
+            pos_frames = stream->written_frames;
+        stream->last_reported_frames = pos_frames;
+        *params->pos = pos_frames;
+    }else
+        *params->pos = stream->written_frames - stream->held_frames;
 
     if(stream->share == AUDCLNT_SHAREMODE_SHARED)
         *params->pos *= stream->fmt->nBlockAlign;

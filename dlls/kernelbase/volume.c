@@ -559,10 +559,16 @@ UINT WINAPI DECLSPEC_HOTPATCH GetDriveTypeW( LPCWSTR root )
 
     if (!open_device_root( root, &handle ))
     {
-        /* CD ROM devices do not necessarily have a volume, but a drive type */
+        DWORD err = GetLastError();
+
+        /* CD ROM devices do not necessarily have a volume, but a drive type.
+         * On Android, Z:\ maps to "/" whose open() fails with EACCES under SELinux
+         * even though the drive itself is a valid fixed volume. */
         ret = get_mountmgr_drive_type( root );
         if (ret == DRIVE_CDROM || ret == DRIVE_REMOVABLE)
             return ret;
+        if (err == ERROR_ACCESS_DENIED)
+            return (ret != DRIVE_UNKNOWN && ret != DRIVE_NO_ROOT_DIR) ? ret : DRIVE_FIXED;
 
         return DRIVE_NO_ROOT_DIR;
     }

@@ -1051,6 +1051,14 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
 
     pBTCpuProcessInit();
 
+    if (pBTCpuNotifyProcessExecuteFlagsChange)
+    {
+        ULONG flags;
+        if (!NtQueryInformationProcess( GetCurrentProcess(), ProcessExecuteFlags,
+                                        &flags, sizeof(flags), NULL ))
+            pBTCpuNotifyProcessExecuteFlagsChange( flags );
+    }
+
     module = (HMODULE)(ULONG_PTR)pLdrSystemDllInitBlock->ntdll_handle;
     init_image_mapping( module );
     GET_PTR( KiRaiseUserExceptionDispatcher );

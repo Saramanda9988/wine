@@ -133,6 +133,10 @@ struct user_thread_info
     struct mouse_tracking_info   *mouse_tracking_info;    /* NtUserTrackMouseEvent handling */
     struct opengl_thread_data    *opengl_data;            /* OpenGL private thread data */
     struct list                   known_pointers;         /* list of known pointers */
+    ULONGLONG                     peek_idle_wake_us;      /* monotonic time after last empty PeekMessage */
+    ULONGLONG                     peek_idle_active_us;    /* monotonic time of last non-timer activity */
+    UINT                          peek_idle_iter_us;      /* EMA of guest loop work between empty peeks */
+    UINT                          peek_idle_streak;       /* consecutive rapid empty PeekMessage calls */
 };
 
 extern struct user_thread_info *get_user_thread_info(void);

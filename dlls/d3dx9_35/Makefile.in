@@ -4,6 +4,7 @@ IMPORTLIB = d3dx9_35
 IMPORTS   = d3d9 d3dcompiler dxguid d3dxof ole32 gdi32 user32 wined3d
 PARENTSRC = ../d3dx9_36
 DELAYIMPORTS = windowscodecs
+ENABLE_ARCHS = i386
 
 VER_FILEDESCRIPTION_STR = "Wine D3DX9"
 VER_PRODUCTVERSION      = 9,19,949,1104

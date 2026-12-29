@@ -154,6 +154,7 @@ struct fd
     unsigned int         no_fd_status;/* status to return when unix_fd is -1 */
     unsigned int         cacheable :1;/* can the fd be cached on the client side? */
     unsigned int         fs_locks :1; /* can we use filesystem locks for this fd? */
+    unsigned int         ro_park_eligible :1; /* Android FUSE read-only fd pool eligible */
     int                  poll_index;  /* index of fd in poll array */
     struct async_queue   read_q;      /* async readers of this fd */
     struct async_queue   write_q;     /* async writers of this fd */
@@ -1533,6 +1534,147 @@ static struct object *fd_get_sync( struct object *obj )
     return grab_object( fd->sync );
 }
 
+#ifdef __ANDROID__
+#define ANDROID_RO_FD_POOL_SIZE 16
+#define ANDROID_RO_FD_POOL_TTL  (30 * TICKS_PER_SEC)
+
+struct android_ro_fd_slot
+{
+    int          unix_fd;
+    char        *unix_name;
+    timeout_t    parked_at;
+    unsigned int lru_tick;
+};
+
+static struct android_ro_fd_slot android_ro_fd_pool[ANDROID_RO_FD_POOL_SIZE];
+static int android_ro_fd_pool_inited = 0;
+static unsigned int android_ro_fd_pool_clock = 0;
+
+static void android_ro_fd_pool_init(void)
+{
+    int i;
+    if (android_ro_fd_pool_inited) return;
+    for (i = 0; i < ANDROID_RO_FD_POOL_SIZE; i++)
+    {
+        android_ro_fd_pool[i].unix_fd = -1;
+        android_ro_fd_pool[i].unix_name = NULL;
+    }
+    android_ro_fd_pool_inited = 1;
+}
+
+static const char *strip_android_ext_path( const char *path )
+{
+    const char *p = path;
+    const char *z;
+
+    if (!p) return NULL;
+    if ((z = strstr( p, "/dosdevices/z:" )) || (z = strstr( p, "/dosdevices/Z:" )))
+    {
+        p = z + 14;
+        while (p[0] == '/' && p[1] == '/') p++;
+    }
+    if (!strncmp( p, "/storage/emulated/", 18 ) || !strncmp( p, "/sdcard/", 8 ))
+        return p;
+    return NULL;
+}
+
+static void android_ro_fd_pool_evict_all(void)
+{
+    int i;
+    if (!android_ro_fd_pool_inited) return;
+    for (i = 0; i < ANDROID_RO_FD_POOL_SIZE; i++)
+    {
+        if (android_ro_fd_pool[i].unix_fd != -1)
+        {
+            close( android_ro_fd_pool[i].unix_fd );
+            free( android_ro_fd_pool[i].unix_name );
+            android_ro_fd_pool[i].unix_fd = -1;
+            android_ro_fd_pool[i].unix_name = NULL;
+        }
+    }
+}
+
+static int android_ro_fd_pool_take( const char *name, char **unix_name_ret, struct stat *st )
+{
+    const char *ext;
+    int i;
+
+    android_ro_fd_pool_init();
+    if (!(ext = strip_android_ext_path( name ))) return -1;
+
+    for (i = 0; i < ANDROID_RO_FD_POOL_SIZE; i++)
+    {
+        struct android_ro_fd_slot *slot = &android_ro_fd_pool[i];
+        int u_fd;
+        char *u_name;
+
+        if (slot->unix_fd == -1 || !slot->unix_name) continue;
+        if (current_time - slot->parked_at > ANDROID_RO_FD_POOL_TTL)
+        {
+            close( slot->unix_fd );
+            free( slot->unix_name );
+            slot->unix_fd = -1;
+            slot->unix_name = NULL;
+            continue;
+        }
+        if (strcmp( slot->unix_name, ext ) != 0) continue;
+
+        u_fd = slot->unix_fd;
+        u_name = slot->unix_name;
+        slot->unix_fd = -1;
+        slot->unix_name = NULL;
+
+        if (lseek( u_fd, 0, SEEK_SET ) == 0 &&
+            fstat( u_fd, st ) == 0 &&
+            S_ISREG(st->st_mode) &&
+            st->st_nlink > 0)
+        {
+            *unix_name_ret = u_name;
+            return u_fd;
+        }
+        close( u_fd );
+        free( u_name );
+        return -1;
+    }
+    return -1;
+}
+
+static int android_ro_fd_pool_park( int unix_fd, char *unix_name )
+{
+    int i, target = -1;
+    unsigned int oldest = ~0u;
+
+    android_ro_fd_pool_init();
+    if (!unix_name || !strip_android_ext_path( unix_name )) return 0;
+
+    for (i = 0; i < ANDROID_RO_FD_POOL_SIZE; i++)
+    {
+        if (android_ro_fd_pool[i].unix_fd == -1)
+        {
+            target = i;
+            break;
+        }
+        if (android_ro_fd_pool[i].lru_tick < oldest)
+        {
+            oldest = android_ro_fd_pool[i].lru_tick;
+            target = i;
+        }
+    }
+    if (target < 0) return 0;
+
+    if (android_ro_fd_pool[target].unix_fd != -1)
+    {
+        close( android_ro_fd_pool[target].unix_fd );
+        free( android_ro_fd_pool[target].unix_name );
+    }
+    android_ro_fd_pool[target].unix_fd = unix_fd;
+    android_ro_fd_pool[target].unix_name = unix_name;
+    android_ro_fd_pool[target].parked_at = current_time;
+    android_ro_fd_pool[target].lru_tick = ++android_ro_fd_pool_clock;
+    return 1;
+}
+#endif
+
 static void fd_destroy( struct object *obj )
 {
     struct fd *fd = (struct fd *)obj;
@@ -1549,6 +1691,30 @@ static void fd_destroy( struct object *obj )
     free( fd->nt_name );
     if (fd->inode)
     {
+#ifdef __ANDROID__
+        if (fd->ro_park_eligible && fd->closed && fd->closed->unix_fd != -1 &&
+            fd->closed->unix_name && !(fd->closed->disp_flags & FILE_DISPOSITION_DELETE) &&
+            list_empty( &fd->inode->locks ) && list_empty( &fd->inode->closed ))
+        {
+            int has_writer = 0;
+            struct fd *other;
+            LIST_FOR_EACH_ENTRY( other, &fd->inode->open, struct fd, inode_entry )
+            {
+                if (other->access & (FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE))
+                {
+                    has_writer = 1;
+                    break;
+                }
+            }
+            if (!has_writer && android_ro_fd_pool_park( fd->closed->unix_fd, fd->closed->unix_name ))
+            {
+                fd->closed->unix_fd = -1;
+                fd->closed->unix_name = NULL;
+                fd->unix_fd = -1;
+                fd->unix_name = NULL;
+            }
+        }
+#endif
         inode_add_closed_fd( fd->inode, fd->closed );
         release_object( fd->inode );
     }
@@ -1684,6 +1850,7 @@ static struct fd *alloc_fd_object(void)
     fd->nt_namelen = 0;
     fd->cacheable  = 0;
     fd->fs_locks   = 1;
+    fd->ro_park_eligible = 0;
     fd->poll_index = -1;
     fd->completion = NULL;
     fd->comp_flags = 0;
@@ -1726,6 +1893,7 @@ struct fd *alloc_pseudo_fd( const struct fd_ops *fd_user_ops, struct object *use
     fd->unix_fd    = -1;
     fd->cacheable  = 0;
     fd->fs_locks   = 0;
+    fd->ro_park_eligible = 0;
     fd->poll_index = -1;
     fd->completion = NULL;
     fd->comp_flags = 0;
@@ -1754,6 +1922,7 @@ struct fd *dup_fd_object( struct fd *orig, unsigned int access, unsigned int sha
 
     fd->options    = options;
     fd->cacheable  = orig->cacheable;
+    orig->ro_park_eligible = 0;
 
     if (orig->unix_name)
     {
@@ -1892,6 +2061,83 @@ static int open_file_or_dir( const char *name, unsigned int access, int flags, m
 }
 
 /* open() wrapper that returns a struct fd with no fd user set */
+#ifdef __ANDROID__
+/* The Android runtime replaces prefix copies of builtin modules with links to
+ * the shared module files in WINE_DLL_DIR. The host checks for this marker
+ * before it creates such links. */
+static const char umeshu_module_links_feature[] __attribute__((used)) = "UMESHU_FEATURE_MODULE_LINKS_1";
+
+/* Before a file is opened for writing, replace a link to a shared module with
+ * a private copy, so that writes through the prefix never reach the shared
+ * file. Returns 0 and sets errno if the copy cannot be made. */
+static int break_module_link( const char *name )
+{
+    const char *dll_dir = getenv( "WINE_DLL_DIR" );
+    char *shared = NULL, *target = NULL, *tmp = NULL;
+    char buffer[65536];
+    struct stat st;
+    int src = -1, dst = -1, ret = 1, err;
+    size_t len;
+    ssize_t count, written;
+
+    if (!dll_dir || !dll_dir[0]) return 1;
+    if (lstat( name, &st ) == -1 || !S_ISLNK( st.st_mode )) return 1;
+    if (!(shared = realpath( dll_dir, NULL ))) return 1;
+    if (!(target = realpath( name, NULL ))) goto done;  /* dangling link, nothing to protect */
+    len = strlen( shared );
+    if (strncmp( target, shared, len ) || target[len] != '/') goto done;
+
+    ret = 0;
+    if (!(tmp = malloc( strlen( name ) + sizeof(".umeshu-XXXXXX") ))) goto done;
+    strcpy( tmp, name );
+    strcat( tmp, ".umeshu-XXXXXX" );
+    if ((src = open( target, O_RDONLY )) == -1 || fstat( src, &st ) == -1) goto done;
+    if ((dst = mkstemp( tmp )) == -1)
+    {
+        free( tmp );
+        tmp = NULL;
+        goto done;
+    }
+    for (;;)
+    {
+        if ((count = read( src, buffer, sizeof(buffer) )) == -1)
+        {
+            if (errno == EINTR) continue;
+            goto done;
+        }
+        if (!count) break;
+        for (written = 0; written < count; )
+        {
+            ssize_t res = write( dst, buffer + written, count - written );
+            if (res == -1)
+            {
+                if (errno == EINTR) continue;
+                goto done;
+            }
+            written += res;
+        }
+    }
+    if (fchmod( dst, (st.st_mode & 0777) | S_IWUSR ) == -1) goto done;
+    err = close( dst );
+    dst = -1;
+    if (err == -1 || rename( tmp, name ) == -1) goto done;
+    free( tmp );
+    tmp = NULL;
+    ret = 1;
+
+done:
+    err = errno;
+    if (src != -1) close( src );
+    if (dst != -1) close( dst );
+    if (tmp) unlink( tmp );
+    free( tmp );
+    free( target );
+    free( shared );
+    errno = err;
+    return ret;
+}
+#endif
+
 struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_name,
                     mode_t *mode, unsigned int access, unsigned int sharing,
                     unsigned int disposition, unsigned int options )
@@ -1901,6 +2147,10 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
     struct fd *fd;
     int root_fd = -1;
     char *path;
+#ifdef __ANDROID__
+    int from_ro_pool = 0;
+    char *pooled_unix_name = NULL;
+#endif
 
     if ((options & FILE_DELETE_ON_CLOSE) && !(access & DELETE))
     {
@@ -1928,6 +2178,13 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
         }
     }
 
+#ifdef __ANDROID__
+    if (disposition != FILE_OPEN ||
+        (!(options & FILE_DIRECTORY_FILE) && (access & (FILE_WRITE_DATA | FILE_APPEND_DATA))) ||
+        (options & FILE_DELETE_ON_CLOSE))
+        android_ro_fd_pool_evict_all();
+#endif
+
     if (options & FILE_DIRECTORY_FILE)
     {
         switch (disposition)
@@ -1950,6 +2207,22 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
     }
     else
     {
+#ifdef __ANDROID__
+        if (((access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) || is_replace_file_disposition( disposition )) &&
+            !break_module_link( name ))
+        {
+            file_set_error();
+            goto error;
+        }
+        if (!root && disposition == FILE_OPEN &&
+            !(access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) &&
+            !(options & FILE_DELETE_ON_CLOSE))
+        {
+            fd->unix_fd = android_ro_fd_pool_take( name, &pooled_unix_name, &st );
+            if (fd->unix_fd != -1) from_ro_pool = 1;
+        }
+        if (!from_ro_pool)
+#endif
         switch (disposition)
         {
         case FILE_OPEN:
@@ -1983,7 +2256,10 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
 
     fd->nt_name = dup_nt_name( root, nt_name, &fd->nt_namelen );
     fd->unix_name = NULL;
-    fstat( fd->unix_fd, &st );
+#ifdef __ANDROID__
+    if (!from_ro_pool)
+#endif
+        fstat( fd->unix_fd, &st );
     *mode = st.st_mode;
 
     /* only bother with an inode for normal files and directories */
@@ -1997,9 +2273,20 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
             /* we can close the fd because there are no others open on the same file,
              * otherwise we wouldn't have failed to allocate a new inode
              */
+#ifdef __ANDROID__
+            free( pooled_unix_name );
+#endif
             goto error;
         }
 
+#ifdef __ANDROID__
+        if (from_ro_pool)
+        {
+            fd->unix_name = pooled_unix_name;
+            pooled_unix_name = NULL;
+        }
+        else
+#endif
         if ((path = dup_fd_name( root, name )))
         {
             fd->unix_name = realpath( path, NULL );
@@ -2052,6 +2339,15 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
             }
             ftruncate( fd->unix_fd, 0 );
         }
+#ifdef __ANDROID__
+        else if (disposition == FILE_OPEN && S_ISREG(st.st_mode) &&
+                 !(options & (FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE)) &&
+                 !(access & (FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)) &&
+                 fd->unix_name && strip_android_ext_path( fd->unix_name ))
+        {
+            fd->ro_park_eligible = 1;
+        }
+#endif
     }
     else  /* special file */
     {
@@ -2787,6 +3083,9 @@ static void set_fd_disposition( struct fd *fd, unsigned int flags )
     if (flags & FILE_DISPOSITION_DELETE)
     {
         struct fd *fd_ptr;
+#ifdef __ANDROID__
+        android_ro_fd_pool_evict_all();
+#endif
 
         LIST_FOR_EACH_ENTRY( fd_ptr, &fd->inode->open, struct fd, inode_entry )
         {
@@ -2932,6 +3231,9 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
 
         /* link() expects that the target doesn't exist */
         /* rename() cannot replace files with directories */
+#ifdef __ANDROID__
+        android_ro_fd_pool_evict_all();
+#endif
         if (create_link || S_ISDIR( st2.st_mode ))
         {
             if (unlink( name ))
@@ -2950,6 +3252,9 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
         return;
     }
 
+#ifdef __ANDROID__
+    android_ro_fd_pool_evict_all();
+#endif
     if (rename( fd->unix_name, name ))
     {
         file_set_error();

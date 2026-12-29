@@ -366,11 +366,17 @@ static HRESULT WINAPI transform_sink_receive(struct strmbase_sink *pin, IMediaSa
 
     hr = wg_sample_create_quartz(sample, &wg_sample);
     if (FAILED(hr))
+    {
+        IMediaSample_Release(output_sample);
         return hr;
+    }
 
     hr = wg_transform_push_quartz(filter->transform, wg_sample, filter->sample_queue);
     if (FAILED(hr))
+    {
+        IMediaSample_Release(output_sample);
         return hr;
+    }
 
     for (;;)
     {

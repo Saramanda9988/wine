@@ -26,6 +26,7 @@ AC_ARG_ENABLE(sast,  AS_HELP_STRING([--enable-sast],[enable static application s
 AC_ARG_ENABLE(silent-rules, AS_HELP_STRING([--enable-silent-rules],[use silent build rules (override: "make V=1")]))
 AC_ARG_ENABLE(werror, AS_HELP_STRING([--enable-werror],[treat compilation warnings as errors]))
 
+AC_ARG_WITH(aaudio,    AS_HELP_STRING([--without-aaudio],[do not use Android AAudio sound support]))
 AC_ARG_WITH(alsa,      AS_HELP_STRING([--without-alsa],[do not use the Alsa sound support]))
 AC_ARG_WITH(capi,      AS_HELP_STRING([--without-capi],[do not use CAPI (ISDN support)]))
 AC_ARG_WITH(coreaudio, AS_HELP_STRING([--without-coreaudio],[do not use the CoreAudio sound support]))
@@ -57,6 +58,7 @@ AC_ARG_WITH(pulse,     AS_HELP_STRING([--without-pulse],[do not use PulseAudio s
 AC_ARG_WITH(sane,      AS_HELP_STRING([--without-sane],[do not use SANE (scanner support)]))
 AC_ARG_WITH(sdl,       AS_HELP_STRING([--without-sdl],[do not use SDL]))
 AC_ARG_WITH(udev,      AS_HELP_STRING([--without-udev],[do not use udev (plug and play support)]))
+AC_ARG_WITH(umeshu-media,AS_HELP_STRING([--with-umeshu-media],[use native Umeshu media backend for winegstreamer without GStreamer]))
 AC_ARG_WITH(usb,       AS_HELP_STRING([--without-usb],[do not use the libusb library]))
 AC_ARG_WITH(v4l2,      AS_HELP_STRING([--without-v4l2],[do not use v4l2 (video capture)]))
 AC_ARG_WITH(va,        AS_HELP_STRING([--without-va],[do not use VA-API (hardware video decoding)]))
@@ -617,10 +619,15 @@ Please install mingw-w64, clang/llvm-dlltool/lld, or llvm-mingw.])
     WINE_TRY_PE_CFLAGS([-ffunction-sections])
     WINE_TRY_PE_CFLAGS([-ffp-exception-behavior=maytrap])
 
+    dnl Reserve six prefix NOPs on i386 so the two-byte entry stays aligned.
+    dnl winebuild normalizes the entry instruction when marking the builtin.
     dnl clang had broken -fms-hotpatch support before version 18 (https://github.com/llvm/llvm-project/pull/77245)
     WINE_TRY_PE_CFLAGS([-fms-hotpatch -DMIN_CLANG_VERSION=18],
                        [AS_VAR_APPEND([${wine_arch}_EXTRACFLAGS],[" -fms-hotpatch"])
-                        AS_VAR_APPEND([${wine_arch}_LDFLAGS],[" -fms-hotpatch"])])
+                        AS_VAR_APPEND([${wine_arch}_LDFLAGS],[" -fms-hotpatch"])
+                        case $wine_arch in
+                          i386) AS_VAR_APPEND([${wine_arch}_EXTRACFLAGS],[" -fpatchable-function-entry=8,6"]) ;;
+                        esac])
 
     dnl GCC can't handle large files when -Wmisleading-indentation is enabled (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=89549)
     WINE_TRY_PE_CFLAGS([-flarge-source-files -Wmisleading-indentation],[AS_VAR_APPEND(${wine_arch}_EXTRACFLAGS,[" -Wno-misleading-indentation"])])
@@ -1053,7 +1060,7 @@ case $host_os in
 
     WINE_CHECK_SONAME(GLESv2,glFlush)
     AC_PATH_PROG([GRADLE], [gradle])
-    test -n "$GRADLE" || AC_MSG_ERROR([gradle is required for the Android build])
+    test -n "$GRADLE" || AC_MSG_WARN([gradle not found, Android wine-debug.apk won't be built.])
     AC_SUBST([ANDROID_HOME],[$ANDROID_HOME])
 
     if test "x$exec_prefix" = xNONE
@@ -1786,6 +1793,33 @@ WINE_NOTICE_WITH(gstreamer,[test "x$ac_glib2_broken" != xyes -a "x$ac_cv_func_gs
                  [gstreamer-1.0 base plugins ${notice_platform}development files not found (or too old), GStreamer won't be supported.],
                  [enable_winegstreamer])
 
+if test "x$with_umeshu_media" = "xyes" -a "x$ac_cv_func_gst_video_format_info_component" != "xyes"
+then
+    GSTREAMER_CFLAGS="-DHAVE_UMESHU_MEDIA=1"
+    GSTREAMER_LIBS=""
+    enable_winegstreamer=yes
+fi
+
+dnl **** Check for Android AAudio ****
+AC_SUBST(AAUDIO_LIBS,"")
+case $host_os in
+  linux-android*)
+    if test "x$with_aaudio" != xno
+    then
+        AC_CHECK_HEADER([aaudio/AAudio.h],
+            [AC_CHECK_LIB(aaudio,AAudio_createStreamBuilder,[AAUDIO_LIBS="-laaudio"])])
+    fi
+    WINE_NOTICE_WITH(aaudio,[test -z "$AAUDIO_LIBS"],
+                     [Android AAudio development files not found, AAudio won't be supported.],
+                     [enable_wineaaudio_drv]) ;;
+  *)
+    if test "x$with_aaudio" = xyes
+    then
+        AC_MSG_ERROR([AAudio requires an Android host.])
+    fi
+    enable_wineaaudio_drv=no ;;
+esac
+
 dnl **** Check for ALSA 1.x ****
 AC_SUBST(ALSA_LIBS,"")
 if test "x$with_alsa" != "xno"
@@ -1928,8 +1962,8 @@ WINE_NOTICE_WITH(netapi,[test "x$ac_cv_lib_soname_netapi" = "x"],
 
 
 dnl **** Check for any sound system ****
-if test "x$enable_winealsa_drv$enable_winecoreaudio_drv$enable_winepulse_drv$enable_wineoss_drv$enable_wineandroid_drv" = xnonononono -a \
-        "x$with_alsa$with_coreaudio$with_oss$with_pulse" != xnononono
+if test "x$enable_winealsa_drv$enable_winecoreaudio_drv$enable_winepulse_drv$enable_wineoss_drv$enable_wineaaudio_drv" = xnonononono -a \
+        "x$with_alsa$with_coreaudio$with_oss$with_pulse${with_aaudio:-$enable_wineaaudio_drv}" != xnonononono
 then
     WINE_WARNING([No sound system was found. Windows applications will be silent.])
 fi
@@ -3336,6 +3370,7 @@ WINE_CONFIG_MAKEFILE(dlls/windowscodecs)
 WINE_CONFIG_MAKEFILE(dlls/windowscodecs/tests)
 WINE_CONFIG_MAKEFILE(dlls/windowscodecsext)
 WINE_CONFIG_MAKEFILE(dlls/windowscodecsext/tests)
+WINE_CONFIG_MAKEFILE(dlls/wineaaudio.drv)
 WINE_CONFIG_MAKEFILE(dlls/winealsa.drv)
 WINE_CONFIG_MAKEFILE(dlls/wineandroid.drv)
 WINE_CONFIG_MAKEFILE(dlls/winebth.sys)
@@ -3365,6 +3400,7 @@ WINE_CONFIG_MAKEFILE(dlls/wininet)
 WINE_CONFIG_MAKEFILE(dlls/wininet/tests)
 WINE_CONFIG_MAKEFILE(dlls/winmm)
 WINE_CONFIG_MAKEFILE(dlls/winmm/tests)
+WINE_CONFIG_MAKEFILE(dlls/winmmbase)
 WINE_CONFIG_MAKEFILE(dlls/winnls.dll16)
 WINE_CONFIG_MAKEFILE(dlls/winnls32)
 WINE_CONFIG_MAKEFILE(dlls/winprint)

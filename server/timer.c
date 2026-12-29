@@ -21,6 +21,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/time.h>
@@ -54,6 +55,7 @@ struct timer
     struct object        obj;       /* object header */
     struct object       *sync;      /* sync object for wait/signal */
     int                  manual;    /* manual reset */
+    int                  high_res;  /* allow relative delays below 1 ms */
     int                  signaled;  /* current signaled state */
     unsigned int         period;    /* timer period in ms */
     abstime_t            when;      /* next expiration */
@@ -65,7 +67,7 @@ struct timer
 
 struct timer_init_data
 {
-    int manual;
+    unsigned int flags;
 };
 
 static void timer_dump( struct object *obj, int verbose );
@@ -119,14 +121,13 @@ static void timer_callback( void *private )
     else timer->timeout = NULL;
 
     timer->signaled = 1;
-    signal_sync( timer->sync );
+    if (!timer_sync_signal( timer->sync, timer->timeout != NULL || timer->thread != NULL ))
+        signal_sync( timer->sync );
 }
 
-/* cancel a running timer */
-static int cancel_timer( struct timer *timer )
+/* Replacing a server timeout must not briefly release ownership to ntdll. */
+static void remove_timer_schedule( struct timer *timer )
 {
-    int signaled = timer->signaled;
-
     if (timer->timeout)
     {
         remove_timeout_user( timer->timeout );
@@ -138,27 +139,66 @@ static int cancel_timer( struct timer *timer )
         release_object( timer->thread );
         timer->thread = NULL;
     }
+}
+
+/* Cancel scheduling without resetting an outstanding signal. */
+static int cancel_timer( struct timer *timer )
+{
+    int signaled = timer->signaled;
+
+    remove_timer_schedule( timer );
+    timer->when = 0;
+    timer_sync_cancel( timer->sync, &signaled );
     return signaled;
+}
+
+static timeout_t timer_delay( const struct timer *timer, timeout_t expire )
+{
+    /* timeout_to_abstime subtracts monotonic_time, and timeout processing
+     * negates the result. Neither operation may produce INT64_MIN. */
+    if (expire == TIMEOUT_INFINITE || expire < monotonic_time - INT64_MAX) return TIMEOUT_INFINITE;
+    if (!timer->high_res && expire < 0)
+    {
+        timeout_t target, rem;
+
+        /* Align standard relative waitable timers to the first whole monotonic
+         * millisecond at or after (monotonic_time - expire), matching Windows'
+         * 1 ms system clock tick grid and umeshu-sync's fast path. */
+        target = monotonic_time - expire;
+        rem = target % 10000;
+        if (rem && target <= INT64_MAX - (10000 - rem))
+            target += 10000 - rem;
+        return monotonic_time - target;
+    }
+    return expire;
 }
 
 /* set the timer expiration and period */
 static int set_timer( struct timer *timer, timeout_t expire, unsigned int period,
                       client_ptr_t callback, client_ptr_t arg )
 {
-    int signaled = cancel_timer( timer );
+    int signaled = timer->signaled;
+    int shared;
+
+    expire = timer_delay( timer, expire );
+    remove_timer_schedule( timer );
+    shared = timer_sync_claim( timer->sync, expire != TIMEOUT_INFINITE, &signaled );
     if (timer->manual)
     {
         period = 0;  /* period doesn't make any sense for a manual timer */
         timer->signaled = 0;
-        reset_sync( timer->sync );
+        if (!shared) reset_sync( timer->sync );
     }
-    timer->when     = (expire <= 0) ? expire - monotonic_time : max( expire, current_time );
+    timer->when     = (expire == TIMEOUT_INFINITE) ? 0 :
+                      (expire <= 0) ? timeout_to_abstime( expire ) : max( expire, current_time );
     timer->period   = period;
     timer->callback = callback;
     timer->arg      = arg;
+    if (expire == TIMEOUT_INFINITE) return signaled;
     if (callback) timer->thread = (struct thread *)grab_object( current );
-    if (expire != TIMEOUT_INFINITE)
-        timer->timeout = add_timeout_user( expire, timer_callback, timer );
+    if (!expire) timer_callback( timer );
+    else if (!(timer->timeout = add_timeout_user( expire, timer_callback, timer )))
+        cancel_timer( timer );
     return signaled;
 }
 
@@ -177,13 +217,14 @@ static bool timer_init( struct object *obj, const void *init_data )
     const struct timer_init_data *data = init_data;
 
     timer->sync     = NULL;
-    timer->manual   = data->manual;
+    timer->manual   = !!(data->flags & UMESHU_NTSYNC_TIMER_MANUAL_RESET);
+    timer->high_res = !!(data->flags & UMESHU_NTSYNC_TIMER_HIGH_RESOLUTION);
     timer->signaled = 0;
     timer->when     = 0;
     timer->period   = 0;
     timer->timeout  = NULL;
     timer->thread   = NULL;
-    return !!(timer->sync = create_internal_sync( data->manual, 0 ));
+    return !!(timer->sync = create_timer_sync( timer->manual, timer->high_res ));
 }
 
 static struct object *timer_get_sync( struct object *obj )
@@ -206,7 +247,7 @@ static void timer_destroy( struct object *obj )
 /* create a timer */
 DECL_HANDLER(create_timer)
 {
-    struct timer_init_data data = { .manual = req->manual };
+    struct timer_init_data data = { .flags = req->manual };
     struct object_params params = { .ops = &timer_ops, .access = req->access, .init_data = &data };
 
     if (!get_req_object_attributes( &params )) return;
@@ -255,8 +296,19 @@ DECL_HANDLER(get_timer_info)
     if ((timer = (struct timer *)get_handle_obj( current->process, req->handle,
                                                  TIMER_QUERY_STATE, &timer_ops )))
     {
-        reply->when      = timer->when;
-        reply->signaled  = timer->signaled;
+        int server_owned, signaled;
+        timeout_t remaining;
+
+        reply->when = timer->when;
+        reply->signaled = timer->signaled;
+        if (timer_sync_query( timer->sync, &signaled, &server_owned, &remaining ))
+        {
+            reply->signaled = signaled;
+            /* Negative when encodes absolute Wine monotonic ticks. Sample the
+             * same counter as monotonic_time and NtQueryPerformanceCounter
+             * afresh, since the arena measured remaining time at query time. */
+            if (!server_owned) reply->when = remaining ? -(monotonic_counter() + remaining) : 0;
+        }
         release_object( timer );
     }
 }

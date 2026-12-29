@@ -21,6 +21,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -28,6 +29,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #ifdef HAVE_SYS_RANDOM_H
 # include <sys/random.h>
@@ -351,7 +355,31 @@ static int create_temp_file( file_pos_t size )
     char tmpfn[16];
     int fd;
 
-#if defined(HAVE_MEMFD_CREATE) && defined(MFD_EXEC)
+#ifdef __ANDROID__
+    {
+        static int memfd_supported = -1;
+        if (memfd_supported != 0)
+        {
+            off_t off_size = size;
+            if (sizeof(size) > sizeof(off_size) && off_size != size)
+            {
+                set_error( STATUS_INVALID_PARAMETER );
+                return -1;
+            }
+            fd = syscall( __NR_memfd_create, "wine-mapping", 0x0001U /* MFD_CLOEXEC */ );
+            if (fd != -1)
+            {
+                memfd_supported = 1;
+                if (ftruncate( fd, off_size ) == 0) return fd;
+                file_set_error();
+                close( fd );
+                return -1;
+            }
+            if (errno == ENOSYS || errno == EPERM || errno == EACCES)
+                memfd_supported = 0;
+        }
+    }
+#elif defined(HAVE_MEMFD_CREATE) && defined(MFD_EXEC)
     if ((fd = memfd_create( "wine-mapping", MFD_EXEC )) != -1)
     {
         if (grow_file( fd, size )) return fd;

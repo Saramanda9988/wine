@@ -870,15 +870,28 @@ HANDLE WINAPI DECLSPEC_HOTPATCH CreateWaitableTimerW( SECURITY_ATTRIBUTES *sa, B
 HANDLE WINAPI DECLSPEC_HOTPATCH CreateWaitableTimerExW( SECURITY_ATTRIBUTES *sa, LPCWSTR name,
                                                         DWORD flags, DWORD access )
 {
-    HANDLE handle;
+    HANDLE handle = 0;
     NTSTATUS status;
     UNICODE_STRING nameW;
     OBJECT_ATTRIBUTES attr;
+    BOOL manual = flags & CREATE_WAITABLE_TIMER_MANUAL_RESET;
+    BOOL high_res = flags & CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+
+    if ((flags & ~(CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)) ||
+        (high_res && name))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return 0;
+    }
 
     get_create_object_attributes( &attr, &nameW, sa, name );
-
-    status = NtCreateTimer( &handle, access, &attr,
-                 (flags & CREATE_WAITABLE_TIMER_MANUAL_RESET) ? NotificationTimer : SynchronizationTimer );
+    if (high_res)
+    {
+        ULONG attributes = TIMER2_ATTRIBUTE_HIGH_RESOLUTION;
+        if (manual) attributes |= TIMER2_ATTRIBUTE_NOTIFICATION;
+        status = NtCreateTimer2( &handle, NULL, &attr, attributes, access );
+    }
+    else status = NtCreateTimer( &handle, access, &attr, manual ? NotificationTimer : SynchronizationTimer );
     if (status == STATUS_OBJECT_NAME_EXISTS)
         SetLastError( ERROR_ALREADY_EXISTS );
     else

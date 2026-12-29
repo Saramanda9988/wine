@@ -108,8 +108,13 @@ static BOOL process_pattern_string(const WCHAR *pattern, HANDLE file)
     pattern++;
 
     size = wcstol(pattern, NULL, 10);
-    mask = malloc(size);
-    expect = malloc(size);
+    if (!size || size > wcslen(pattern)) return FALSE;
+    if (!(mask = malloc(size))) return FALSE;
+    if (!(expect = calloc(size, 1)))
+    {
+        free(mask);
+        return FALSE;
+    }
     memset(mask, 0xff, size);
 
     if (!(pattern = wcschr(pattern, ',')))
@@ -119,7 +124,7 @@ static BOOL process_pattern_string(const WCHAR *pattern, HANDLE file)
         return FALSE;
     }
     pattern++;
-    while (byte_from_hex_char(*pattern) == -1 && (*pattern != ','))
+    while (*pattern && byte_from_hex_char(*pattern) == -1 && (*pattern != ','))
         pattern++;
 
     for (i = 0; (d = byte_from_hex_char(*pattern)) != -1 && (i/2 < size); pattern++, i++)
@@ -137,7 +142,7 @@ static BOOL process_pattern_string(const WCHAR *pattern, HANDLE file)
         return FALSE;
     }
     pattern++;
-    while (byte_from_hex_char(*pattern) == -1 && (*pattern != ','))
+    while (*pattern && byte_from_hex_char(*pattern) == -1 && (*pattern != ','))
         pattern++;
 
     for (i = 0; (d = byte_from_hex_char(*pattern)) != -1 && (i/2 < size); pattern++, i++)
@@ -148,7 +153,12 @@ static BOOL process_pattern_string(const WCHAR *pattern, HANDLE file)
             expect[i / 2] = d << 4;
     }
 
-    actual = malloc(size);
+    if (!i || !(actual = malloc(size)))
+    {
+        free(expect);
+        free(mask);
+        return FALSE;
+    }
     SetFilePointer(file, offset, NULL, FILE_BEGIN);
     if (!ReadFile(file, actual, size, &ret_size, NULL) || ret_size != size)
     {
@@ -178,6 +188,21 @@ static BOOL process_pattern_string(const WCHAR *pattern, HANDLE file)
     return ret;
 }
 
+static BOOL read_media_guid(HKEY key, const WCHAR *name, GUID *guid)
+{
+    WCHAR str[39];
+    DWORD size = sizeof(str);
+    GUID value;
+
+    if (!guid || RegGetValueW(key, NULL, name, RRF_RT_REG_SZ, NULL, str, &size)
+            || size != sizeof(str) || str[0] != '{' || str[37] != '}' || str[38]
+            || FAILED(CLSIDFromString(str, &value)) || IsEqualGUID(&value, &GUID_NULL))
+        return FALSE;
+
+    *guid = value;
+    return TRUE;
+}
+
 BOOL get_media_type(const WCHAR *filename, GUID *majortype, GUID *subtype, GUID *source_clsid)
 {
     WCHAR extensions_path[278] = L"Media Type\\Extensions\\";
@@ -186,28 +211,20 @@ BOOL get_media_type(const WCHAR *filename, GUID *majortype, GUID *subtype, GUID 
     HKEY parent_key;
     HANDLE file;
 
-    if ((ext = wcsrchr(filename, '.')))
+    if ((ext = wcsrchr(filename, '.')) && !wcspbrk(ext, L"\\/") &&
+            wcslen(ext) < ARRAY_SIZE(extensions_path) - wcslen(extensions_path))
     {
-        WCHAR guidstr[39];
         HKEY key;
 
         wcscat(extensions_path, ext);
         if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, extensions_path, 0, KEY_READ, &key))
         {
-            size = sizeof(guidstr);
-            if (majortype && !RegQueryValueExW(key, L"Media Type", NULL, NULL, (BYTE *)guidstr, &size))
-                CLSIDFromString(guidstr, majortype);
+            BOOL found = read_media_guid(key, L"Source Filter", source_clsid);
 
-            size = sizeof(guidstr);
-            if (subtype && !RegQueryValueExW(key, L"Subtype", NULL, NULL, (BYTE *)guidstr, &size))
-                CLSIDFromString(guidstr, subtype);
-
-            size = sizeof(guidstr);
-            if (source_clsid && !RegQueryValueExW(key, L"Source Filter", NULL, NULL, (BYTE *)guidstr, &size))
-                CLSIDFromString(guidstr, source_clsid);
-
+            if (read_media_guid(key, L"Media Type", majortype)) found = TRUE;
+            if (read_media_guid(key, L"Subtype", subtype)) found = TRUE;
             RegCloseKey(key);
-            return FALSE;
+            if (found) return TRUE;
         }
     }
 
@@ -253,23 +270,26 @@ BOOL get_media_type(const WCHAR *filename, GUID *majortype, GUID *subtype, GUID 
             if (RegOpenKeyExW(majortype_key, subtype_str, 0, KEY_READ, &subtype_key))
                 continue;
 
-            if (RegQueryInfoKeyW(subtype_key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &max_size, NULL, NULL))
+            if (RegQueryInfoKeyW(subtype_key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &max_size, NULL, NULL)
+                    || !max_size || !(pattern = malloc(max_size)))
+            {
+                RegCloseKey(subtype_key);
                 continue;
-
-            pattern = malloc(max_size);
+            }
 
             for (value_idx = 0; ; ++value_idx)
             {
                 /* The longest name we should encounter is "Source Filter". */
-                WCHAR value_name[14], source_clsid_str[39];
-                DWORD value_len = ARRAY_SIZE(value_name);
+                WCHAR value_name[14];
+                DWORD type, value_len = ARRAY_SIZE(value_name);
 
                 size = max_size;
                 if (RegEnumValueW(subtype_key, value_idx, value_name, &value_len,
-                        NULL, NULL, (BYTE *)pattern, &max_size))
+                        NULL, &type, (BYTE *)pattern, &size))
                     break;
 
-                if (!wcscmp(value_name, L"Source Filter"))
+                if (type != REG_SZ || size < sizeof(WCHAR) || size % sizeof(WCHAR) || pattern[size / sizeof(WCHAR) - 1]
+                        || !wcscmp(value_name, L"Source Filter"))
                     continue;
 
                 if (!process_pattern_string(pattern, file))
@@ -279,10 +299,8 @@ BOOL get_media_type(const WCHAR *filename, GUID *majortype, GUID *subtype, GUID 
                     CLSIDFromString(majortype_str, majortype);
                 if (subtype)
                     CLSIDFromString(subtype_str, subtype);
-                size = sizeof(source_clsid_str);
-                if (source_clsid && !RegQueryValueExW(subtype_key, L"Source Filter",
-                        NULL, NULL, (BYTE *)source_clsid_str, &size))
-                    CLSIDFromString(source_clsid_str, source_clsid);
+                if (source_clsid && !read_media_guid(subtype_key, L"Source Filter", source_clsid))
+                    continue;
 
                 free(pattern);
                 RegCloseKey(subtype_key);

@@ -42,6 +42,7 @@ int verbose = 0;
 int link_ext_symbols = 0;
 int force_pointer_size = 0;
 int unwind_tables = 0;
+int ms_hotpatch;
 int use_dlltool = 1;
 int use_msvcrt = 0;
 int safe_seh = 0;
@@ -412,6 +413,7 @@ static void option_callback( int optc, char *optarg )
         if (!strcmp( optarg, "PIC") || !strcmp( optarg, "pic")) UsePIC = 1;
         else if (!strcmp( optarg, "asynchronous-unwind-tables")) unwind_tables = 1;
         else if (!strcmp( optarg, "no-asynchronous-unwind-tables")) unwind_tables = 0;
+        else if (!strcmp( optarg, "ms-hotpatch" )) ms_hotpatch = 1;
         /* ignore all other flags */
         break;
     case 'h':
