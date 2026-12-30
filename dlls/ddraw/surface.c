@@ -76,9 +76,11 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
     struct wined3d_texture *dst_texture, *wined3d_texture;
     struct ddraw *ddraw = surface->ddraw;
     HDC surface_dc, screen_dc;
+    HWND target_wnd = NULL;
     int x, y, w, h;
     HRESULT hr;
     BOOL ret;
+    POINT pt;
     RECT r;
 
     TRACE("surface %p, rect %s, read %#x, swap_interval %u.\n",
@@ -152,18 +154,85 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
             return DD_OK;
 
         if (swap_interval)
-            dst_texture = wined3d_swapchain_get_back_buffer(ddraw->wined3d_swapchain, 0);
-        else
-            dst_texture = wined3d_swapchain_get_front_buffer(ddraw->wined3d_swapchain);
-
-        if (SUCCEEDED(hr = wined3d_device_context_blt(ddraw->immediate_context, dst_texture, 0, rect,
-                ddraw_surface_get_any_texture(surface, DDRAW_SURFACE_READ), surface->sub_resource_idx, rect, 0,
-                NULL, WINED3D_TEXF_POINT)) && swap_interval)
         {
-            hr = wined3d_swapchain_present(ddraw->wined3d_swapchain, rect, rect, NULL, swap_interval, 0);
-            ddraw->flags |= DDRAW_SWAPPED;
+            dst_texture = wined3d_swapchain_get_back_buffer(ddraw->wined3d_swapchain, 0);
+            if (SUCCEEDED(hr = wined3d_device_context_blt(ddraw->immediate_context, dst_texture, 0, rect,
+                    ddraw_surface_get_any_texture(surface, DDRAW_SURFACE_READ), surface->sub_resource_idx, rect, 0,
+                    NULL, WINED3D_TEXF_POINT)))
+            {
+                hr = wined3d_swapchain_present(ddraw->wined3d_swapchain, rect, rect, ddraw->swapchain_window,
+                        swap_interval, 0);
+                ddraw->flags |= DDRAW_SWAPPED;
+            }
+            return hr;
         }
-        return hr;
+
+        /* On EGL/Vulkan/Metal swapchains there is no direct GL_FRONT scanout,
+         * so frontbuffer blits (e.g. VMR7 video frames) must present via the
+         * swapchain backbuffer. */
+        if (!(ddraw->flags & DDRAW_NO3D)
+                && (dst_texture = wined3d_swapchain_get_back_buffer(ddraw->wined3d_swapchain, 0)))
+        {
+            struct wined3d_resource_desc bb_desc;
+            RECT src_rect, dst_rect, bb_rect;
+
+            if (ddraw->cooperative_level & DDSCL_EXCLUSIVE)
+            {
+                SetRect(&src_rect, 0, 0, surface->surface_desc.dwWidth, surface->surface_desc.dwHeight);
+                dst_rect = src_rect;
+            }
+            else
+            {
+                if (!GetClientRect(ddraw->swapchain_window, &dst_rect) || IsRectEmpty(&dst_rect))
+                    return DD_OK;
+                src_rect = dst_rect;
+                MapWindowPoints(ddraw->swapchain_window, NULL, (POINT *)&src_rect, 2);
+                if (src_rect.left < 0)
+                {
+                    dst_rect.left -= src_rect.left;
+                    src_rect.left = 0;
+                }
+                if (src_rect.top < 0)
+                {
+                    dst_rect.top -= src_rect.top;
+                    src_rect.top = 0;
+                }
+                if (src_rect.right > (LONG)surface->surface_desc.dwWidth)
+                {
+                    dst_rect.right -= src_rect.right - (LONG)surface->surface_desc.dwWidth;
+                    src_rect.right = surface->surface_desc.dwWidth;
+                }
+                if (src_rect.bottom > (LONG)surface->surface_desc.dwHeight)
+                {
+                    dst_rect.bottom -= src_rect.bottom - (LONG)surface->surface_desc.dwHeight;
+                    src_rect.bottom = surface->surface_desc.dwHeight;
+                }
+                if (IsRectEmpty(&src_rect) || IsRectEmpty(&dst_rect))
+                    return DD_OK;
+            }
+
+            wined3d_resource_get_desc(wined3d_texture_get_resource(dst_texture), &bb_desc);
+            SetRect(&bb_rect, 0, 0,
+                    min(src_rect.right - src_rect.left, (LONG)bb_desc.width),
+                    min(src_rect.bottom - src_rect.top, (LONG)bb_desc.height));
+            if (IsRectEmpty(&bb_rect))
+                return DD_OK;
+
+            if (SUCCEEDED(hr = wined3d_device_context_blt(ddraw->immediate_context, dst_texture, 0, &bb_rect,
+                    ddraw_surface_get_any_texture(surface, DDRAW_SURFACE_READ), surface->sub_resource_idx, &src_rect, 0,
+                    NULL, WINED3D_TEXF_POINT)))
+            {
+                hr = wined3d_swapchain_present(ddraw->wined3d_swapchain, &bb_rect, &dst_rect,
+                        ddraw->swapchain_window, 0, 0);
+                ddraw->flags |= DDRAW_SWAPPED;
+            }
+            return hr;
+        }
+
+        dst_texture = wined3d_swapchain_get_front_buffer(ddraw->wined3d_swapchain);
+        return wined3d_device_context_blt(ddraw->immediate_context, dst_texture, 0, rect,
+                ddraw_surface_get_any_texture(surface, DDRAW_SURFACE_READ), surface->sub_resource_idx, rect, 0,
+                NULL, WINED3D_TEXF_POINT);
     }
 
     wined3d_texture = ddraw_surface_get_default_texture(surface, read ? (rect ? DDRAW_SURFACE_RW : DDRAW_SURFACE_WRITE)
@@ -177,7 +246,23 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
     if (surface->palette)
         wined3d_palette_apply_to_dc(surface->palette->wined3d_palette, surface_dc);
 
-    if (!(screen_dc = GetDC(NULL)))
+    /* Primary surface coordinates are screen-relative. Only translate the
+     * window DC coordinates when drawing through a window clipper. */
+    if (!ddraw->swapchain_window && surface->clipper && ddraw_clipper_is_valid(surface->clipper))
+        target_wnd = surface->clipper->window;
+
+    pt.x = x;
+    pt.y = y;
+    if (!target_wnd || !IsWindow(target_wnd) || !ScreenToClient(target_wnd, &pt)
+            || !(screen_dc = GetDC(target_wnd)))
+    {
+        target_wnd = NULL;
+        pt.x = x;
+        pt.y = y;
+        screen_dc = GetDC(NULL);
+    }
+
+    if (!screen_dc)
     {
         wined3d_texture_release_dc(wined3d_texture, surface->sub_resource_idx, surface_dc);
         ERR("Failed to get screen DC.\n");
@@ -186,12 +271,12 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
 
     if (read)
         ret = BitBlt(surface_dc, x, y, w, h,
-                screen_dc, x, y, SRCCOPY);
+                screen_dc, pt.x, pt.y, SRCCOPY);
     else
-        ret = BitBlt(screen_dc, x, y, w, h,
+        ret = BitBlt(screen_dc, pt.x, pt.y, w, h,
                 surface_dc, x, y, SRCCOPY);
 
-    ReleaseDC(NULL, screen_dc);
+    ReleaseDC(target_wnd, screen_dc);
     wined3d_texture_release_dc(wined3d_texture, surface->sub_resource_idx, surface_dc);
 
     if (!ret)
