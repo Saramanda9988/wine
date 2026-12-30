@@ -1382,6 +1382,22 @@ NTSTATUS load_unixlib_by_name( const UNICODE_STRING *nt_name, void **handle_ret 
     }
 
     strcpy( ext, ".so" );
+#ifdef __ANDROID__
+    {
+        const char *unix_dir = getenv( "WINEUNIXLIBDIR" );
+        if (!unix_dir || !*unix_dir) unix_dir = ntdll_dir;
+        if (unix_dir)
+        {
+            char *android_so;
+            if (asprintf( &android_so, "%s/libwine_%s", unix_dir, file + pos + 1 ) != -1)
+            {
+                handle = dlopen( android_so, RTLD_NOW );
+                free( android_so );
+                if (handle) goto done;
+            }
+        }
+    }
+#endif
     for (i = 0; dll_paths[i]; i++)
     {
         ptr = prepend( file + pos, so_dir, strlen(so_dir) );
