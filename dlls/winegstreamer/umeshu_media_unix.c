@@ -27,6 +27,7 @@
 #ifdef HAVE_UMESHU_MEDIA
 
 #include <dlfcn.h>
+#include "wine/umeshu_diagnostic_unix.h"
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -1595,6 +1596,9 @@ static NTSTATUS wg_transform_create(void *args)
 #endif
     else
     {
+        umeshu_diagnostic_send( UMESHU_DIAG_MEDIA_DECODER_FAILED, STATUS_NOT_SUPPORTED, 0,
+                                "winegstreamer", IsEqualGUID(&params->input_type.major, &MFMediaType_Video)
+                                ? "open_video_decoder" : "open_audio_decoder" );
         free(t);
         return STATUS_NOT_SUPPORTED;
     }

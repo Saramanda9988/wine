@@ -50,6 +50,7 @@
 #include <AudioToolbox/AudioConverter.h>
 #include <AudioUnit/AudioUnit.h>
 #include <os/lock.h>
+#include "wine/umeshu_audio_metrics.h"
 
 #undef LoadResource
 #undef CompareString
@@ -454,10 +455,13 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
 {
     struct coreaudio_stream *stream = user;
     UINT32 to_copy_bytes, to_copy_frames, chunk_bytes, chunk_frames, lcl_offs_bytes;
+    unsigned int metrics = umeshu_audio_measure();
+    BOOL measure = FALSE;
 
     os_unfair_lock_lock(&stream->lock);
 
     if(stream->playing){
+        measure = metrics && stream->written_frames;
         lcl_offs_bytes = stream->lcl_offs_frames * stream->fmt->nBlockAlign;
         to_copy_frames = min(nframes, stream->held_frames);
         to_copy_bytes = to_copy_frames * stream->fmt->nBlockAlign;
@@ -492,6 +496,31 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
 
     os_unfair_lock_unlock(&stream->lock);
 
+    /* The stream format is immutable until the unit stops. Keep analysis
+     * outside the stream lock and never inspect capture (microphone) data. */
+    if (measure)
+    {
+        WAVEFORMATEXTENSIBLE *ext = (WAVEFORMATEXTENSIBLE *)stream->fmt;
+        WORD tag = stream->fmt->wFormatTag, bits = stream->fmt->wBitsPerSample;
+        uint64_t samples = 0;
+        unsigned int ch;
+        if (tag == WAVE_FORMAT_EXTENSIBLE) tag = ext->SubFormat.Data1;
+        if (stream->mixer_unit)
+        {
+            for (ch = 0; ch < data->mNumberBuffers; ++ch)
+                samples += umeshu_pcm_nonzero(data->mBuffers[ch].mData, to_copy_frames, 32, 1);
+        }
+        else if (tag == WAVE_FORMAT_PCM || tag == WAVE_FORMAT_IEEE_FLOAT)
+            samples = umeshu_pcm_nonzero(data->mBuffers[0].mData,
+                    (size_t)to_copy_frames * stream->fmt->nChannels, bits, tag == WAVE_FORMAT_IEEE_FLOAT);
+        if (stream->mixer_unit || tag == WAVE_FORMAT_PCM || tag == WAVE_FORMAT_IEEE_FLOAT)
+            umeshu_audio_observe(samples, nframes > to_copy_frames);
+        if (metrics == 2)
+        {
+            ca_silence_buffer(data, stream, 0, nframes);
+            *flags |= kAudioUnitRenderAction_OutputIsSilence;
+        }
+    }
     return noErr;
 }
 
@@ -1282,6 +1311,7 @@ static NTSTATUS unix_create_stream(void *args)
 
     stream->dev_id = dev_id_from_device(params->device);
     stream->flow = params->flow;
+    if (stream->flow == eRender) umeshu_audio_configure();
     stream->flags = params->flags;
     stream->share = params->share;
 
@@ -1328,6 +1358,7 @@ static NTSTATUS unix_create_stream(void *args)
 
     sc = AudioUnitInitialize(stream->unit);
     if(sc != noErr){
+        umeshu_diagnostic_send( UMESHU_DIAG_COREAUDIO_FAILED, sc, 0, "winecoreaudio.drv", "AudioUnitInitialize" );
         WARN("Couldn't initialize: %x\n", (int)sc);
         params->result = osstatus_to_hresult(sc);
         goto end;
@@ -1337,6 +1368,7 @@ static NTSTATUS unix_create_stream(void *args)
      * a while to return */
     sc = AudioOutputUnitStart(stream->unit);
     if(sc != noErr){
+        umeshu_diagnostic_send( UMESHU_DIAG_COREAUDIO_FAILED, sc, 0, "winecoreaudio.drv", "AudioOutputUnitStart" );
         WARN("Unit failed to start: %x\n", (int)sc);
         params->result = osstatus_to_hresult(sc);
         goto end;
@@ -1388,6 +1420,7 @@ static NTSTATUS unix_release_stream( void *args )
         AudioComponentInstanceDispose(stream->unit);
     }
 
+    if (stream->flow == eRender) umeshu_audio_publish(1);
     if(stream->mixer_unit) AudioComponentInstanceDispose(stream->mixer_unit);
     if(stream->converter) AudioConverterDispose(stream->converter);
     free(stream->resamp_buffer);
@@ -1726,6 +1759,7 @@ static void unix_timer_loop(void *args)
     next.QuadPart = last.QuadPart + stream->period;
 
     while(!stream->please_quit){
+        if (stream->flow == eRender) umeshu_audio_publish(0);
         NtSetEvent(stream->event, NULL);
         NtDelayExecution(FALSE, &delay);
         NtQueryPerformanceCounter(&last, NULL);
@@ -1780,6 +1814,7 @@ static NTSTATUS unix_stop(void *args)
     }
 
     os_unfair_lock_unlock(&stream->lock);
+    if (stream->flow == eRender) umeshu_audio_publish(1);
 
     return STATUS_SUCCESS;
 }

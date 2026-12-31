@@ -47,6 +47,7 @@
 #include "wine/unixlib.h"
 #include "../mmdevapi/unixlib.h"
 #include "pcm.h"
+#include "wine/umeshu_audio_metrics.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(aaudio);
 
@@ -446,6 +447,16 @@ static aaudio_data_callback_result_t data_callback(AAudioStream *output, void *u
         if (written > 0)
             atomic_fetch_add_explicit(&s->underruns, 1, memory_order_relaxed);
     }
+    if (umeshu_audio_measure() && frames)
+    {
+        int floating = s->format == AAUDIO_FORMAT_PCM_FLOAT;
+        umeshu_audio_observe(umeshu_pcm_nonzero(data, (size_t)frames * s->channels,
+                                              floating ? 32 : 16, floating),
+                             frames < (unsigned int)count);
+        if (umeshu_audio_measure() == 2) memset(data, 0, (size_t)count * s->output_align);
+    }
+    else if (umeshu_audio_measure() && written)
+        umeshu_audio_observe(0, 1);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -459,7 +470,8 @@ static aaudio_data_callback_result_t mixer_data_callback(AAudioStream *output, v
 {
     struct mixer_bus *bus = user;
     float *out = data;
-    unsigned int i, mixed = 0;
+    unsigned int i, mixed = 0, measured = 0, underruns = 0;
+    unsigned int metrics = umeshu_audio_measure();
     int64_t cb_now_ns;
 
     if (count <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -496,8 +508,12 @@ static aaudio_data_callback_result_t mixer_data_callback(AAudioStream *output, v
             atomic_store_explicit(&s->played, played + frames, memory_order_release);
             if (gain_l != 0.0f || gain_r != 0.0f) mixed++;
         }
+        if (metrics && written) measured = 1;
         if (frames < (unsigned int)count && written > 0)
+        {
             atomic_fetch_add_explicit(&s->underruns, 1, memory_order_relaxed);
+            if (metrics) ++underruns;
+        }
     }
     atomic_fetch_sub_explicit(&bus->cb_active, 1, memory_order_seq_cst);
 
@@ -510,6 +526,11 @@ static aaudio_data_callback_result_t mixer_data_callback(AAudioStream *output, v
             if (v > 1.0f) out[k] = 1.0f;
             else if (v < -1.0f) out[k] = -1.0f;
         }
+    }
+    if (metrics && measured)
+    {
+        umeshu_audio_observe(umeshu_pcm_nonzero(out, (size_t)count * 2, 32, 1), underruns);
+        if (metrics == 2) memset(out, 0, (size_t)count * 2 * sizeof(float));
     }
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
@@ -626,6 +647,7 @@ static void recover_mixer_bus_locked(struct mixer_bus *bus)
     }
     if (ret != AAUDIO_OK)
     {
+        umeshu_diagnostic_send( UMESHU_DIAG_AAUDIO_FAILED, ret, 0, "wineaaudio.drv", "reopen_mixer" );
         WARN("Cannot reopen shared AAudio mixer output (rate=%u): %s\n",
              bus->rate, AAudio_convertResultToText(ret));
         bus->started = FALSE;
@@ -870,6 +892,7 @@ static NTSTATUS aaudio_create_stream(void *args)
     UINT64 min_hw_frames = 0;
     SIZE_T size;
 
+    umeshu_audio_configure();
     *p->stream = 0;
     p->result = check_format(p->flow, p->device, p->share, fmt, &format);
     if (p->result == S_FALSE) p->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
@@ -937,7 +960,11 @@ static NTSTATUS aaudio_create_stream(void *args)
             WARN("Cannot open output: %s\n", AAudio_convertResultToText(ret));
             if (ret == AAUDIO_ERROR_INVALID_RATE || ret == AAUDIO_ERROR_INVALID_FORMAT || ret == AAUDIO_ERROR_OUT_OF_RANGE ||
                 ret == AAUDIO_ERROR_ILLEGAL_ARGUMENT) p->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
-            else p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+            else
+            {
+                umeshu_diagnostic_send( UMESHU_DIAG_AAUDIO_FAILED, ret, 0, "wineaaudio.drv", "open_output" );
+                p->result = AUDCLNT_E_DEVICE_INVALIDATED;
+            }
             goto failed;
         }
         burst = AAudioStream_getFramesPerBurst(s->output);
@@ -995,6 +1022,7 @@ static NTSTATUS aaudio_release_stream(void *args)
         NtClose(timer_thread);
     }
     destroy_stream(s);
+    umeshu_audio_publish(1);
     p->result = S_OK;
     return STATUS_SUCCESS;
 }
@@ -1021,6 +1049,7 @@ static void recover_output(struct stream *s)
     if (ret == AAUDIO_OK && s->started) ret = AAudioStream_requestStart(s->output);
     if (ret != AAUDIO_OK)
     {
+        umeshu_diagnostic_send( UMESHU_DIAG_AAUDIO_FAILED, ret, 0, "wineaaudio.drv", "reopen_output" );
         WARN("Cannot reopen default output: %s\n", AAudio_convertResultToText(ret));
         s->invalid = TRUE;
         if (s->event) NtSetEvent(s->event, NULL);
@@ -1110,7 +1139,15 @@ static void aaudio_timer_loop(void *args)
             if (s->quit) break;
             active = s->started && !stream_is_invalid(s);
         }
-        if (active && (s->event || !s->bus || !logged_cb_stats))
+        if (umeshu_audio_measure())
+        {
+            pthread_mutex_unlock(&s->lock);
+            umeshu_audio_publish(0);
+            pthread_mutex_lock(&s->lock);
+            if (s->quit) break;
+            active = s->started && !stream_is_invalid(s);
+        }
+        if (active && (s->event || !s->bus || !logged_cb_stats || umeshu_audio_measure()))
         {
             /* Polling-mode direct streams only need occasional disconnect checks. */
             int64_t wait_ns = 250000000;
@@ -1148,6 +1185,7 @@ static void aaudio_timer_loop(void *args)
 static NTSTATUS aaudio_start(void *args)
 {
     static const WCHAR timer_name[] = {'w','i','n','e','a','a','u','d','i','o','_','t','i','m','e','r',0};
+    aaudio_result_t ret;
     struct start_params *p = args;
     struct stream *s = get_stream(p->stream);
     pthread_mutex_lock(&s->lock);
@@ -1172,8 +1210,9 @@ static NTSTATUS aaudio_start(void *args)
         if (bus->active_count == 1 && !bus->started)
         {
             atomic_store_explicit(&bus->last_cb_mono_ns, 0, memory_order_relaxed);
-            if (AAudioStream_requestStart(bus->output) != AAUDIO_OK)
+            if ((ret = AAudioStream_requestStart(bus->output)) != AAUDIO_OK)
             {
+                umeshu_diagnostic_send( UMESHU_DIAG_AAUDIO_FAILED, ret, 0, "wineaaudio.drv", "start_mixer" );
                 atomic_store_explicit(&s->active, 0, memory_order_seq_cst);
                 bus->active_count--;
                 pthread_mutex_unlock(&bus->lock);
@@ -1186,8 +1225,11 @@ static NTSTATUS aaudio_start(void *args)
     else
     {
         atomic_store_explicit(&s->last_cb_mono_ns, 0, memory_order_relaxed);
-        if (AAudioStream_requestStart(s->output) != AAUDIO_OK)
+        if ((ret = AAudioStream_requestStart(s->output)) != AAUDIO_OK)
+        {
+            umeshu_diagnostic_send( UMESHU_DIAG_AAUDIO_FAILED, ret, 0, "wineaaudio.drv", "start_output" );
             return finish(s, &p->result, AUDCLNT_E_DEVICE_INVALIDATED);
+        }
     }
     s->started = TRUE;
     if (!s->timer_thread)
