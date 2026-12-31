@@ -49,7 +49,8 @@
  * On x86_64, PAGEZERO is one 4K page and then a zero-fill WINE_RESERVE
  * section is used to reserve the low 8GB of address space.
  *
- * On ARM64, PAGEZERO is used to reserve the low 8GB of address space.
+ * On ARM64, PAGEZERO reserves 8GB with a provisioning profile and
+ * 4GB for the native development layout.
  */
 #ifdef __x86_64__
 __asm__(".zerofill WINE_RESERVE,WINE_RESERVE");

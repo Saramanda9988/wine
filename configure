@@ -12450,9 +12450,12 @@ case $host_os in
       aarch64)
         wine_use_preloader=no
         WINELOADER_PROGRAMS="wine.app"
-        as_fn_append WINELOADER_LDFLAGS " -Wl,-segalign,0x4000,-pagezero_size,0x200000000"
-        as_fn_append WINELOADER_LDFLAGS " -Wl,-no_fixup_chains"
-        { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking whether the compiler supports -Wl,-x86_64_layout_emulation" >&5
+        CODESIGN_IDENTITY=${CODESIGN_IDENTITY:-"-"}
+        if test -n "$PROVISIONING_PROFILE" && test "$CODESIGN_IDENTITY" != "-"
+        then
+            as_fn_append WINELOADER_LDFLAGS " -Wl,-segalign,0x4000,-pagezero_size,0x200000000"
+            as_fn_append WINELOADER_LDFLAGS " -Wl,-no_fixup_chains"
+            { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking whether the compiler supports -Wl,-x86_64_layout_emulation" >&5
 printf %s "checking whether the compiler supports -Wl,-x86_64_layout_emulation... " >&6; }
 if test ${ac_cv_cflags__Wl__x86_64_layout_emulation+y}
 then :
@@ -12482,6 +12485,11 @@ if test "x$ac_cv_cflags__Wl__x86_64_layout_emulation" = xyes
 then :
   as_fn_append WINELOADER_LDFLAGS " -Wl,-x86_64_layout_emulation"
 fi
+        else
+            # Native arm64 dyld reserves shared memory starting at 6 GiB.
+            # Keep the 8 GiB guest layout for provisioned Wine loaders only.
+            as_fn_append WINELOADER_LDFLAGS " -Wl,-segalign,0x4000,-pagezero_size,0x100000000 -Wl,-no_fixup_chains"
+        fi
         if ${PROVISIONING_PROFILE:+false} :
 then :
   as_fn_append wine_warnings "|No provisioning profile supplied; Wine will crash on launch on an unmodified macOS system."
@@ -12532,7 +12540,6 @@ printf '%s\n' "no" >&6; }
 fi
 
 
-        CODESIGN_IDENTITY=${CODESIGN_IDENTITY:-"-"}
         if test "x$CODESIGN_IDENTITY" = x-
 then :
   as_fn_append wine_warnings "|Using ad-hoc code-signing; Wine will crash on launch on an unmodified macOS system."
