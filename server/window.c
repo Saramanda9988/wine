@@ -2011,6 +2011,11 @@ static void set_window_pos( struct window *win, struct window *previous,
     }
     SHARED_WRITE_END;
 
+    if ((swp_flags & SWP_SHOWWINDOW) && visible && win->thread && win->parent &&
+        is_desktop_window( win->parent ) && !is_child( win ) &&
+        client_rect->right > client_rect->left && client_rect->bottom > client_rect->top)
+        report_process_window_shown( win->thread );
+
     /* update window monitor dpi for toplevel windows */
     if (is_toplevel( win )) set_window_monitor_dpi( win );
 

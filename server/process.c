@@ -63,6 +63,7 @@
 #include "request.h"
 #include "user.h"
 #include "security.h"
+#include "wine/umeshu_diagnostic_unix.h"
 
 /* process object */
 
@@ -623,6 +624,7 @@ struct process *create_process( int fd, struct process *parent, unsigned int fla
     process->suspend         = 0;
     process->is_system       = 0;
     process->debug_children  = 1;
+    process->window_reported = 0;
     process->is_terminating  = 0;
     process->imagelen        = 0;
     process->image           = NULL;
@@ -979,6 +981,47 @@ void add_process_thread( struct process *process, struct thread *thread )
     grab_object( thread );
 }
 
+/* Preserve all 32 bits of the exit status, including for detached children. */
+static void report_process( struct process *process, struct thread *thread, unsigned int kind )
+{
+    struct umeshu_diagnostic event = {0};
+    unsigned int i, len = process->image ? process->imagelen / sizeof(WCHAR) : 0, pos = 0;
+    const WCHAR *name = process->image;
+
+    event.kind = kind;
+    event.pid = process->unix_pid > 0 ? process->unix_pid : 0;
+    event.guest_pid = process->id;
+    event.guest_tid = thread->id;
+    event.parent_guest_pid = process->parent_id;
+    event.status = kind == UMESHU_DIAG_PROCESS_EXITED ? process->exit_code : 0;
+    if (process->is_system) event.flags |= UMESHU_DIAGNOSTIC_SYSTEM_PROCESS;
+    /* Only transmit the executable basename. */
+    for (i = len; i && name[i-1] != '\\' && name[i-1] != '/'; --i) {}
+    for (; i < len && name[i]; ++i)
+    {
+        unsigned int ch = name[i];
+        if (ch >= 0xd800 && ch < 0xdc00 && i+1 < len && name[i+1] >= 0xdc00 && name[i+1] < 0xe000)
+        {
+            ch = 0x10000 + ((ch - 0xd800) << 10) + name[++i] - 0xdc00;
+        }
+        else if (ch >= 0xd800 && ch < 0xe000) ch = 0xfffd;
+        if (pos + 4 >= sizeof(event.module)) { event.flags |= UMESHU_DIAGNOSTIC_TRUNCATED; break; }
+        if (ch >= 0x10000) event.module[pos++] = 0xf0 | (ch >> 18);
+        if (ch >= 0x800) event.module[pos++] = (ch >= 0x10000 ? 0x80 : 0xe0) | ((ch >> 12) & 63);
+        if (ch >= 0x80) event.module[pos++] = (ch >= 0x800 ? 0x80 : 0xc0) | ((ch >> 6) & 63);
+        event.module[pos++] = ch >= 0x80 ? 0x80 | (ch & 63) : ch;
+    }
+    umeshu_diagnostic_emit( &event );
+}
+
+/* Window visibility is evidence of activity, independent of frame production. */
+void report_process_window_shown( struct thread *thread )
+{
+    if (thread->process->window_reported) return;
+    thread->process->window_reported = 1;
+    report_process( thread->process, thread, UMESHU_DIAG_WINDOW_SHOWN );
+}
+
 /* remove a thread from a process running threads list */
 void remove_process_thread( struct process *process, struct thread *thread )
 {
@@ -992,6 +1035,7 @@ void remove_process_thread( struct process *process, struct thread *thread )
     {
         /* we have removed the last running thread, exit the process */
         process->exit_code = thread->exit_code;
+        report_process( process, thread, UMESHU_DIAG_PROCESS_EXITED );
         generate_debug_event( thread, DbgExitProcessStateChange, process );
         list_remove( &process->entry );
         process_killed( process );
@@ -1447,6 +1491,7 @@ DECL_HANDLER(init_process_done)
 
     process->start_time = current_time;
 
+    report_process( process, current, UMESHU_DIAG_PROCESS_STARTED );
     init_process_tracing( process );
     generate_startup_debug_events( process );
     set_process_startup_state( process, STARTUP_DONE );
