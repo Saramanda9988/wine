@@ -10,6 +10,9 @@ extern "C" {
 
 #define UMESHU_MACDRV_METAL_ABI_VERSION 1u
 
+/* Host transport ID for a visible window, or zero when not presenting. */
+extern __attribute__((visibility("default"))) uint64_t umeshu_macdrv_window_id(void *hwnd);
+
 /* The caller owns one surface reference. Both layer pointers are borrowed
  * until release_surface, which must follow all uses of the handle and layer.
  * Sizes are in pixels. Window operations require a Wine thread. */

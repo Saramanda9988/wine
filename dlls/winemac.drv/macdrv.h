@@ -221,7 +221,10 @@ extern BOOL macdrv_SystemParametersInfo(UINT action, UINT int_param, void *ptr_p
                                         UINT flags);
 extern BOOL macdrv_ProcessEvents(DWORD mask);
 extern void macdrv_ThreadDetach(void);
+extern const char *umeshu_macdrv_host_path(void);
+extern NTSTATUS umeshu_macdrv_host_init(const char *path);
 #endif
+extern WINBOOL umeshu_bridge_is_active(void);
 
 /* ime.c */
 extern pthread_mutex_t ime_composition_rect_mutex;

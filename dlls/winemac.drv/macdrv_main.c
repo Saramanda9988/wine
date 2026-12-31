@@ -417,6 +417,9 @@ static NTSTATUS macdrv_init(void *arg)
     struct init_params *params = arg;
     SessionAttributeBits attributes;
     OSStatus status;
+    const char *host = umeshu_macdrv_host_path();
+
+    if (host) return umeshu_macdrv_host_init(host);
 
     app_icon_callback = params->app_icon_callback;
     app_quit_request_callback = params->app_quit_request_callback;
