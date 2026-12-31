@@ -199,18 +199,18 @@ static NTSTATUS get_nls_section_name( UINT type, UINT id, WCHAR name[32] )
 }
 
 
-#ifdef __APPLE__
-
-/* The Apple filesystem enforces NFD so we need the compose tables to put it back into NFC */
-
 static struct norm_table *nfc_table;
 
-static void init_unix_codepage(void)
+/* On filesystems that store names verbatim, use this only for comparison.
+ * Never replace the directory entry used for stat/open. */
+unsigned int compose_filename( WCHAR *str, unsigned int len )
 {
-    nfc_table = read_nls_file( "normnfc.nls" );
+    if (!nfc_table) return 0;
+    canonical_order_string( nfc_table, str, len );
+    return compose_string( nfc_table, str, len );
 }
 
-#elif defined(__ANDROID__)  /* Android always uses UTF-8 */
+#if defined(__APPLE__) || defined(__ANDROID__)  /* Always UTF-8 */
 
 static void init_unix_codepage(void) { }
 
@@ -856,6 +856,7 @@ void init_environment(void)
 {
     USHORT *case_table;
 
+    nfc_table = read_nls_file( "normnfc.nls" );
     init_unix_codepage();
     init_locale();
 

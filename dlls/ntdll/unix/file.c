@@ -1692,6 +1692,21 @@ static BOOLEAN match_filename_part( const WCHAR *name, const WCHAR *name_end, co
 }
 
 
+#ifndef __APPLE__  /* ntdll_umbstowcs already composes names on macOS */
+static BOOL filename_has_non_ascii( const WCHAR *str, unsigned int len )
+{
+    while (len--) if (*str++ >= 0x80) return TRUE;
+    return FALSE;
+}
+
+static unsigned int compose_filename_copy( WCHAR *dst, const WCHAR *src, unsigned int len )
+{
+    if (len > MAX_DIR_ENTRY_LEN) return 0;
+    memcpy( dst, src, len * sizeof(WCHAR) );
+    return compose_filename( dst, len );
+}
+#endif
+
 /***********************************************************************
  *           match_filename
  *
@@ -1700,11 +1715,24 @@ static BOOLEAN match_filename_part( const WCHAR *name, const WCHAR *name_end, co
  */
 static BOOLEAN match_filename( const WCHAR *name, int length, const UNICODE_STRING *mask_str )
 {
+    unsigned int mask_len = mask_str->Length / sizeof(WCHAR);
+
     /* Special handling for parent directory. */
     if (length == 2 && name[0] == '.' && name[1] == '.') --length;
 
-    return match_filename_part( name, name + length, mask_str->Buffer,
-                                mask_str->Buffer + mask_str->Length / sizeof(WCHAR));
+    if (match_filename_part( name, name + length, mask_str->Buffer, mask_str->Buffer + mask_len ))
+        return TRUE;
+#ifndef __APPLE__
+    if (filename_has_non_ascii( name, length ) || filename_has_non_ascii( mask_str->Buffer, mask_len ))
+    {
+        WCHAR composed[MAX_DIR_ENTRY_LEN], mask[MAX_DIR_ENTRY_LEN];
+        unsigned int len = compose_filename_copy( composed, name, length );
+
+        mask_len = compose_filename_copy( mask, mask_str->Buffer, mask_len );
+        if (len && mask_len) return match_filename_part( composed, composed + len, mask, mask + mask_len );
+    }
+#endif
+    return FALSE;
 }
 
 
@@ -3145,6 +3173,11 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
 {
     WCHAR buffer[MAX_DIR_ENTRY_LEN];
     BOOLEAN is_name_8_dot_3;
+    unsigned int composed_len = 0;
+#ifndef __APPLE__
+    WCHAR composed[MAX_DIR_ENTRY_LEN];
+    BOOL found_equivalent = FALSE;
+#endif
     DIR *dir;
     struct dirent *de;
     struct stat st;
@@ -3189,7 +3222,11 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
     is_name_8_dot_3 = is_name_8_dot_3 && length >= 8 && name[4] == '~';
 #endif
 
-    if (!is_name_8_dot_3 && !get_dir_case_sensitivity( root_fd, unix_name )) goto not_found;
+#ifndef __APPLE__
+    if (filename_has_non_ascii( name, length ))
+        composed_len = compose_filename_copy( composed, name, length );
+#endif
+    if (!composed_len && !is_name_8_dot_3 && !get_dir_case_sensitivity( root_fd, unix_name )) goto not_found;
 
     /* now look for it through the directory */
 
@@ -3259,6 +3296,20 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
             return STATUS_SUCCESS;
         }
 
+#ifndef __APPLE__
+        /* Prefer a literal case-insensitive match anywhere in the directory.
+         * Keep the original bytes of the first canonical match in reserve. */
+        if (composed_len && !found_equivalent && filename_has_non_ascii( buffer, ret ))
+        {
+            WCHAR candidate[MAX_DIR_ENTRY_LEN];
+            if (compose_filename_copy( candidate, buffer, ret ) == composed_len &&
+                !wcsnicmp( candidate, composed, composed_len ))
+            {
+                strcpy( unix_name + pos, de->d_name );
+                found_equivalent = TRUE;
+            }
+        }
+#endif
         if (!is_name_8_dot_3) continue;
 
         if (!is_legal_8dot3_name( buffer, ret ))
@@ -3274,6 +3325,9 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
         }
     }
     closedir( dir );
+#ifndef __APPLE__
+    if (found_equivalent) return STATUS_SUCCESS;
+#endif
 
 not_found:
     unix_name[pos - 1] = 0;
@@ -3776,11 +3830,16 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
         char *p;
 #ifdef __ANDROID__
         const char *android_ext = NULL;
+        BOOL ascii_path;
 #endif
         unix_name[pos + 1 + ret] = 0;
         for (p = unix_name + pos ; *p; p++) if (*p == '\\') *p = '/';
 #ifdef __ANDROID__
-        if (root_fd == AT_FDCWD && !is_unix)
+        /* Neither the ASCII cache nor case-insensitive FUSE can rule out
+         * a different canonical spelling of a non-ASCII path component. */
+        ascii_path = !filename_has_non_ascii( name, name_len );
+
+        if (root_fd == AT_FDCWD && !is_unix && ascii_path)
         {
             const char *norm = normalize_android_dosdevices_z_prefix( unix_name );
             if (norm &&
@@ -3803,7 +3862,7 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
 #ifdef __ANDROID__
         {
             int saved_errno = errno;
-            if ((saved_errno == ENOENT || saved_errno == ENOTDIR) &&
+            if (ascii_path && (saved_errno == ENOENT || saved_errno == ENOTDIR) &&
                 (disposition == FILE_OPEN || disposition == FILE_OVERWRITE) &&
                 !open_reparse &&
                 !has_tilde( name, name_len ))

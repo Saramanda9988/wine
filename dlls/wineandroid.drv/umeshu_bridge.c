@@ -181,6 +181,7 @@ enum lifecycle_action
     ACTION_BACKGROUND = WM_WINE_FIRST_DRIVER_MSG + 1,
     ACTION_FOREGROUND,
     ACTION_KEEP_ONSCREEN,
+    ACTION_CLOSE,
 };
 
 struct action
@@ -216,7 +217,7 @@ static struct list windows = LIST_INIT(windows);
 static struct bridge_window *primary;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static int control_fd = -1;
-static BOOL enabled, foreground = TRUE, attached, full_redraw, shutdown_requested;
+static BOOL enabled, foreground = TRUE, attached, full_redraw, close_pending;
 static struct umeshu_handshake_ack_payload display;
 static struct umeshu_surface_delivered_payload delivery;
 static uint64_t frame_number, input_epoch;
@@ -523,6 +524,22 @@ static BOOL compute_onscreen_window_pos( const struct window_rects *rects, int *
     return TRUE;
 }
 
+/* Run on the owning GUI thread, outside the bridge mutex. The application
+ * may veto SC_CLOSE or display a modal confirmation window. */
+static void request_window_close( HWND hwnd )
+{
+    HMENU menu;
+
+    if ((NtUserGetClassLongW( hwnd, GCL_STYLE ) & CS_NOCLOSE) ||
+        (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_DISABLED)) return;
+    if ((menu = NtUserGetSystemMenu( hwnd, FALSE )))
+    {
+        UINT state = NtUserThunkedMenuItemInfo( menu, SC_CLOSE, MF_BYCOMMAND, NtUserGetMenuState, NULL, NULL );
+        if (state == ~0u || (state & (MF_DISABLED | MF_GRAYED))) return;
+    }
+    NtUserPostMessage( hwnd, WM_SYSCOMMAND, SC_CLOSE, 0 );
+}
+
 BOOL umeshu_bridge_process_events(void)
 {
     struct action *a, *next;
@@ -543,7 +560,7 @@ BOOL umeshu_bridge_process_events(void)
         pthread_mutex_lock( &mutex );
         w = find_window( a->hwnd );
         valid = w && (w == primary || (w->popup && !w->minimized)) &&
-                (a->msg || (!w->disabled && a->epoch == input_epoch && foreground && attached && !shutdown_requested));
+                (a->msg || (!w->disabled && a->epoch == input_epoch && foreground && attached));
         minimized = valid && w->minimized;
         if (valid) client = w->rects.client;
         pthread_mutex_unlock( &mutex );
@@ -579,6 +596,8 @@ BOOL umeshu_bridge_process_events(void)
                     }
                 }
             }
+            else if (a->msg == ACTION_CLOSE)
+                request_window_close( a->hwnd );
             else if (a->msg == ACTION_KEEP_ONSCREEN)
             {
                 int nx = 0, ny = 0;
@@ -687,7 +706,12 @@ static void select_window( struct bridge_window *w )
     if (w && !w->minimized)
     {
         send_geometry( w, UMESHU_WINDOW_VISIBLE_PRIMARY, 0 );
-        enqueue_window( w, shutdown_requested ? WM_CLOSE : WM_ANDROID_REFRESH, NULL );
+        enqueue_window( w, WM_ANDROID_REFRESH, NULL );
+        if (close_pending)
+        {
+            close_pending = FALSE;
+            enqueue_window( w, ACTION_CLOSE, NULL );
+        }
     }
     if (switched) update_popups();
 }
@@ -952,13 +976,14 @@ static void *control_reader( void *unused )
                 enqueue( WM_ANDROID_REFRESH, NULL );
                 break;
             case UMESHU_LIFECYCLE_REQUEST_SHUTDOWN:
-                shutdown_requested = TRUE;
-                enqueue( WM_CLOSE, NULL );
+                /* A request can precede creation of the first window. */
+                if (primary) enqueue( ACTION_CLOSE, NULL );
+                else close_pending = TRUE;
                 break;
             }
             break;
         case UMESHU_MSG_INPUT_EVENT:
-            if (attached && foreground && !shutdown_requested)
+            if (attached && foreground)
                 enqueue( 0, &p.input );
             break;
         }
@@ -1259,7 +1284,7 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
     HWND focus = NtUserGetForegroundWindow();
 
     pthread_mutex_lock( &mutex );
-    if (!foreground || !attached || shutdown_requested || !(w = find_window( surface->hwnd )) ||
+    if (!foreground || !attached || !(w = find_window( surface->hwnd )) ||
         w->minimized || (!w->popup && (w != primary || (focus && focus != w->hwnd)))) goto done;
     frame.window_id = window_id( w );
     use_native = !w->popup && native_window;
@@ -2023,7 +2048,7 @@ static BOOL present_vk_slot( struct umeshu_vk_window *win, uint64_t epoch, uint6
     pthread_mutex_lock( &mutex );
     for (;;)
     {
-        if (control_fd < 0 || !foreground || !attached || shutdown_requested || !delivery.surface_generation ||
+        if (control_fd < 0 || !foreground || !attached || !delivery.surface_generation ||
             win->detached || epoch != __atomic_load_n( &win->epoch, __ATOMIC_ACQUIRE ) ||
             !(w = find_window( win->hwnd )) || w->minimized || (w != primary && !w->popup)) goto done;
 
