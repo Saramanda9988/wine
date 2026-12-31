@@ -63,7 +63,7 @@
 #include "unixlib.h"
 
 /* ------------------------------------------------------------------------- */
-/* libumeshu_media.so C11 ABI (synchronized with crates/umeshu-media/include/umeshu_media.h) */
+/* libumeshu_media C11 ABI (synchronized with crates/umeshu-media/include/umeshu_media.h) */
 /* ------------------------------------------------------------------------- */
 
 #define UMESHU_MEDIA_ABI_VERSION 1u
@@ -262,19 +262,29 @@ static pthread_once_t g_media_once = PTHREAD_ONCE_INIT;
 
 static void *try_dlopen_media(void)
 {
-    const char *unix_dir = getenv("WINEUNIXLIBDIR");
-    char path[1024];
-    void *handle = NULL;
-
-    if (unix_dir && unix_dir[0])
+    static const char *const names[] =
     {
-        int n = snprintf(path, sizeof(path), "%s/libumeshu_media.so", unix_dir);
-        if (n > 0 && (size_t)n < sizeof(path))
-            handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#ifdef __APPLE__
+        "libumeshu_media.dylib",
+#endif
+        "libumeshu_media.so",
+    };
+    const char *unix_dir = getenv("WINEUNIXLIBDIR");
+    unsigned int i;
+    char path[1024];
+    void *handle;
+
+    for (i = 0; i < ARRAYSIZE(names); ++i)
+    {
+        if (unix_dir && unix_dir[0])
+        {
+            int n = snprintf(path, sizeof(path), "%s/%s", unix_dir, names[i]);
+            if (n > 0 && (size_t)n < sizeof(path) && (handle = dlopen(path, RTLD_NOW | RTLD_LOCAL)))
+                return handle;
+        }
+        if ((handle = dlopen(names[i], RTLD_NOW | RTLD_LOCAL))) return handle;
     }
-    if (!handle)
-        handle = dlopen("libumeshu_media.so", RTLD_NOW | RTLD_LOCAL);
-    return handle;
+    return NULL;
 }
 
 static void init_umeshu_media_api_once(void)
@@ -761,6 +771,28 @@ static bool read_pixel(const AVFrame *f, int x, int y, unsigned int matrix, bool
     case AV_PIX_FMT_YUV422P: case AV_PIX_FMT_YUVJ422P: sy = 0; break;
     case AV_PIX_FMT_YUV444P: case AV_PIX_FMT_YUVJ444P: sx = sy = 0; break;
     case AV_PIX_FMT_YUV420P: case AV_PIX_FMT_YUVJ420P: break;
+    case AV_PIX_FMT_YUVA420P:
+        p->a = frame_row(f, 3, y)[x];
+        break;
+    case AV_PIX_FMT_YUV420P10LE: case AV_PIX_FMT_YUV420P12LE:
+    {
+        unsigned int shift = f->format == AV_PIX_FMT_YUV420P10LE ? 2 : 4;
+
+        memcpy(&packed, row + 2 * x, 2);
+        p->y = packed >> shift;
+        memcpy(&packed, frame_row(f, 1, y / 2) + 2 * (x / 2), 2);
+        p->u = packed >> shift;
+        memcpy(&packed, frame_row(f, 2, y / 2) + 2 * (x / 2), 2);
+        p->v = packed >> shift;
+        goto convert;
+    }
+    case AV_PIX_FMT_GBRP: case AV_PIX_FMT_GBRAP:
+        p->g = row[x];
+        p->b = frame_row(f, 1, y)[x];
+        p->r = frame_row(f, 2, y)[x];
+        if (f->format == AV_PIX_FMT_GBRAP) p->a = frame_row(f, 3, y)[x];
+        rgb = true;
+        goto convert;
     case AV_PIX_FMT_NV12:
         p->y = row[x];
         row = frame_row(f, 1, y / 2) + (x / 2) * 2;
@@ -862,7 +894,9 @@ static NTSTATUS convert_video(const AVFrame *f, const struct wg_format *fmt, uns
         if (sample_stride == INT32_MIN) return STATUS_INVALID_PARAMETER;
         flip = sample_stride < 0;
         abs_stride = flip ? (uint64_t)(-(int64_t)sample_stride) : (uint64_t)sample_stride;
-        if (abs_stride < (uint64_t)f->width * out->bytes) return STATUS_INVALID_PARAMETER;
+        if (abs_stride < (uint64_t)f->width * out->bytes ||
+            (type == WG_VIDEO_FORMAT_NV12 && abs_stride < ((f->width + 1u) & ~1u)))
+            return STATUS_INVALID_PARAMETER;
         stride = abs_stride;
         uv_stride = type == WG_VIDEO_FORMAT_NV12 ? stride : (stride + 1) / 2;
     }
@@ -2365,6 +2399,7 @@ struct media_stream
     struct wg_parser_buffer buffer;
     uint8_t *mpeg_seq_hdr;
     size_t mpeg_seq_hdr_len;
+    bool decode_for_splitter;
     bool enabled, discontinuity, draining, need_mpeg_seq_hdr;
     int terminal_status, decode_error;
     /* A synchronous reader may request only one track for an entire movie.
@@ -2563,11 +2598,6 @@ static bool init_stream_formats(struct media_stream *s)
         case AV_CODEC_ID_PCM_S32LE: codec->u.audio.format = WG_AUDIO_FORMAT_S32LE; break;
         case AV_CODEC_ID_PCM_F32LE: codec->u.audio.format = WG_AUDIO_FORMAT_F32LE; break;
         case AV_CODEC_ID_PCM_F64LE: codec->u.audio.format = WG_AUDIO_FORMAT_F64LE; break;
-        case AV_CODEC_ID_VORBIS:
-            /* The parser has no Xiph header representation. Advertise the
-             * decoded PCM format, even on an otherwise compressed splitter. */
-            *codec = *raw;
-            break;
         case AV_CODEC_ID_MP1: case AV_CODEC_ID_MP2: case AV_CODEC_ID_MP3:
             codec->major_type = WG_MAJOR_TYPE_AUDIO_MPEG1;
             codec->u.audio.layer = id == AV_CODEC_ID_MP1 ? 1 : id == AV_CODEC_ID_MP2 ? 2 : 3;
@@ -2652,6 +2682,16 @@ static bool init_stream_formats(struct media_stream *s)
         av_bsf_free(&s->bsf);
     }
     else return false;
+    /* Some codecs (including Vorbis with its Xiph headers) have no wg_format
+     * bitstream representation. Keep native PCM and mapped raw video as
+     * pass-through, but decode these streams even on a compressed splitter. */
+    if (codec->major_type == WG_MAJOR_TYPE_UNKNOWN ||
+        (codec->major_type == WG_MAJOR_TYPE_VIDEO && codec->u.video.format == WG_VIDEO_FORMAT_UNKNOWN))
+    {
+        if (!avcodec_find_decoder(id)) return false;
+        *codec = *raw;
+        s->decode_for_splitter = true;
+    }
     if (s->parser->output_compressed) *raw = *codec;
     return true;
 }
@@ -2758,7 +2798,12 @@ static NTSTATUS wg_parser_connect(void *args)
         struct media_stream *s = &p->streams[p->count];
         s->av = p->input.format->streams[i];
         s->parser = p;
-        if (!init_stream_formats(s)) continue;
+        if (!init_stream_formats(s))
+        {
+            /* The next stream will reuse this slot. */
+            memset(s, 0, sizeof(*s));
+            continue;
+        }
         s->number = p->count++;
         s->tail = &s->head;
         p->by_index[i] = s;
@@ -2846,7 +2891,7 @@ static NTSTATUS wg_parser_stream_enable(void *args)
     pthread_mutex_lock(&p->mutex);
     disable_stream(s);
     if (!p->input.format) goto done;
-    if (!p->output_compressed || s->av->codecpar->codec_id == AV_CODEC_ID_VORBIS ||
+    if (!p->output_compressed || s->decode_for_splitter ||
         ((params->format->major_type == WG_MAJOR_TYPE_AUDIO || params->format->major_type == WG_MAJOR_TYPE_VIDEO) &&
          params->format->major_type != s->codec_format.major_type))
     {

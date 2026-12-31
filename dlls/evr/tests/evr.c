@@ -3504,6 +3504,7 @@ static void test_presenter_orientation(const GUID *subtype)
         .biSizeImage = 96 * 96 * 4,
     };
     IDirect3DDeviceManager9 *manager;
+    IMFVideoDisplayControl *display_control;
     IMFVideoPresenter *presenter;
     IMFMediaType *video_type;
     struct test_host host;
@@ -3527,6 +3528,12 @@ static void test_presenter_orientation(const GUID *subtype)
     hr = IMFTopologyServiceLookupClient_InitServicePointers(lookup_client, &host.IMFTopologyServiceLookup_iface);
     ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
     IMFTopologyServiceLookupClient_Release(lookup_client);
+
+    hr = IMFVideoPresenter_QueryInterface(presenter, &IID_IMFVideoDisplayControl, (void **)&display_control);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = IMFVideoDisplayControl_SetVideoWindow(display_control, window);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    IMFVideoDisplayControl_Release(display_control);
 
     /* Configure device and media types. */
 
@@ -3569,6 +3576,9 @@ static void test_presenter_orientation(const GUID *subtype)
     SetRect(&rect, 0, 0, expect_header.biWidth, expect_header.biHeight);
     diff = check_presenter_output(presenter, &expect_header, L"rgb32frame-flip.bmp", &rect);
     ok(diff <= 5, "Unexpected %lu%% diff\n", diff);
+    /* Reading the current image must not consume the presented sample. */
+    diff = check_presenter_output(presenter, &expect_header, L"rgb32frame-flip.bmp", &rect);
+    ok(diff <= 5, "Unexpected %lu%% diff\n", diff);
 
     hr = IMFVideoPresenter_ProcessMessage(presenter, MFVP_MESSAGE_ENDSTREAMING, 0);
     ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
@@ -3607,6 +3617,7 @@ static void test_mixer_video_aperture(void)
     };
     const MFVideoArea aperture = {.Area = {.cx = 34, .cy = 56}};
     IDirect3DDeviceManager9 *manager;
+    IMFVideoDisplayControl *display_control;
     IMFVideoPresenter *presenter;
     IMFMediaType *video_type;
     struct test_host host;
@@ -3630,6 +3641,12 @@ static void test_mixer_video_aperture(void)
     hr = IMFTopologyServiceLookupClient_InitServicePointers(lookup_client, &host.IMFTopologyServiceLookup_iface);
     ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
     IMFTopologyServiceLookupClient_Release(lookup_client);
+
+    hr = IMFVideoPresenter_QueryInterface(presenter, &IID_IMFVideoDisplayControl, (void **)&display_control);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = IMFVideoDisplayControl_SetVideoWindow(display_control, window);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    IMFVideoDisplayControl_Release(display_control);
 
     /* Configure device and media types. */
 

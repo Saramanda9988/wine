@@ -18,6 +18,7 @@
 
 #define COBJMACROS
 
+#include <limits.h>
 #include "evr.h"
 #include "d3d9.h"
 #include "mfapi.h"
@@ -99,6 +100,8 @@ struct video_presenter
     IMediaEventSink *event_sink;
 
     IDirect3DDeviceManager9 *device_manager;
+    /* The streaming thread must not take cs while EndStreaming waits for it. */
+    SRWLOCK present_lock;
     IDirect3DSwapChain9 *swapchain;
     HANDLE hdevice;
 
@@ -120,7 +123,7 @@ struct video_presenter
 
     struct
     {
-        int presented;
+        LONG presented;
         LONGLONG sampletime;
     } frame_stats;
 
@@ -318,7 +321,8 @@ static HRESULT video_presenter_set_media_type(struct video_presenter *presenter,
             ratio.Numerator = 30;
         }
 
-        MFFrameRateToAverageTimePerFrame(ratio.Numerator, ratio.Denominator, &frametime);
+        if (FAILED(MFFrameRateToAverageTimePerFrame(ratio.Numerator, ratio.Denominator, &frametime)))
+            frametime = 10000000 / 30;
         presenter->frame_time_threshold = frametime / 4;
     }
     else
@@ -506,45 +510,67 @@ static HRESULT video_presenter_get_sample_surface(IMFSample *sample, IDirect3DSu
 
 static void video_presenter_sample_present(struct video_presenter *presenter, IMFSample *sample)
 {
-    IDirect3DSurface9 *surface, *backbuffer;
-    IDirect3DDevice9 *device;
     struct sample_queue *queue = &presenter->thread.queue;
+    IDirect3DSurface9 *surface, *backbuffer;
+    IDirect3DSwapChain9 *swapchain;
+    IDirect3DDevice9 *device;
+    IMFSample *previous;
     HRESULT hr;
 
-    if (FAILED(hr = video_presenter_get_sample_surface(sample, &surface)))
+    AcquireSRWLockShared(&presenter->present_lock);
+    if ((swapchain = presenter->swapchain))
+        IDirect3DSwapChain9_AddRef(swapchain);
+    ReleaseSRWLockShared(&presenter->present_lock);
+    if (!swapchain)
     {
-        WARN("Failed to get sample surface, hr %#lx.\n", hr);
+        WARN("No swap chain for sample %p.\n", sample);
         return;
     }
 
-    if (presenter->swapchain)
+    if (FAILED(hr = video_presenter_get_sample_surface(sample, &surface)))
+        WARN("Failed to get sample surface, hr %#lx.\n", hr);
+    else
     {
-        if (SUCCEEDED(hr = IDirect3DSwapChain9_GetBackBuffer(presenter->swapchain, 0, D3DBACKBUFFER_TYPE_MONO, &backbuffer)))
+        if (FAILED(hr = IDirect3DSwapChain9_GetBackBuffer(swapchain, 0, D3DBACKBUFFER_TYPE_MONO, &backbuffer)))
+            WARN("Failed to get a backbuffer, hr %#lx.\n", hr);
+        else
         {
-            IDirect3DSwapChain9_GetDevice(presenter->swapchain, &device);
-            IDirect3DDevice9_StretchRect(device, surface, NULL, backbuffer, NULL, D3DTEXF_POINT);
-
-            IDirect3DSwapChain9_Present(presenter->swapchain, NULL, NULL, NULL, NULL, 0);
-            presenter->frame_stats.presented++;
-
-            IDirect3DDevice9_Release(device);
+            if (FAILED(hr = IDirect3DSwapChain9_GetDevice(swapchain, &device)))
+                WARN("Failed to get device, hr %#lx.\n", hr);
+            else
+            {
+                hr = IDirect3DDevice9_StretchRect(device, surface, NULL, backbuffer, NULL, D3DTEXF_POINT);
+                if (FAILED(hr)) WARN("Failed to copy sample, hr %#lx.\n", hr);
+                IDirect3DDevice9_Release(device);
+            }
             IDirect3DSurface9_Release(backbuffer);
         }
-        else
-            WARN("Failed to get a backbuffer, hr %#lx.\n", hr);
+        IDirect3DSurface9_Release(surface);
     }
 
-    IMFSample_AddRef(sample);
-    if ((sample = InterlockedExchangePointer((void **)&queue->last_presented, sample)))
-        IMFSample_Release(sample);
-
-    IDirect3DSurface9_Release(surface);
+    if (SUCCEEDED(hr))
+    {
+        hr = IDirect3DSwapChain9_Present(swapchain, NULL, NULL, NULL, NULL, 0);
+        if (FAILED(hr)) WARN("Failed to present sample, hr %#lx.\n", hr);
+    }
+    if (SUCCEEDED(hr))
+    {
+        IMFSample_AddRef(sample);
+        AcquireSRWLockExclusive(&presenter->present_lock);
+        previous = queue->last_presented;
+        queue->last_presented = sample;
+        InterlockedIncrement(&presenter->frame_stats.presented);
+        ReleaseSRWLockExclusive(&presenter->present_lock);
+        if (previous) IMFSample_Release(previous);
+    }
+    IDirect3DSwapChain9_Release(swapchain);
 }
 
 static void video_presenter_check_queue(struct video_presenter *presenter,
         unsigned int *next_wait)
 {
-    LONGLONG pts, clocktime, delta;
+    LONGLONG pts, clocktime;
+    ULONGLONG delta;
     unsigned int wait = 0;
     IMFSample *sample;
     MFTIME systime;
@@ -564,12 +590,16 @@ static void video_presenter_check_queue(struct video_presenter *presenter,
             if (SUCCEEDED(hr))
                 hr = IMFClock_GetCorrelatedTime(presenter->clock, 0, &clocktime, &systime);
 
-            delta = pts - clocktime;
-            if (delta > 3 * presenter->frame_time_threshold)
+            if (SUCCEEDED(hr) && pts > clocktime)
             {
-                /* Convert 100ns -> msec */
-                wait = (delta - 3 * presenter->frame_time_threshold) / 10000;
-                present = FALSE;
+                delta = (ULONGLONG)pts - clocktime;
+                if (delta > 3 * (ULONGLONG)presenter->frame_time_threshold)
+                {
+                    /* Round up so a sub-millisecond delay cannot spin the queue. */
+                    delta -= 3 * presenter->frame_time_threshold;
+                    wait = min((delta - 1) / 10000 + 1, INFINITE - 1);
+                    present = FALSE;
+                }
             }
         }
 
@@ -626,6 +656,7 @@ static HRESULT video_presenter_process_input(struct video_presenter *presenter)
     {
         LONGLONG mixing_started, mixing_finished;
         MFTIME systime;
+        BOOL timed;
 
         if (!(presenter->flags & PRESENTER_MIXER_HAS_INPUT))
             break;
@@ -639,23 +670,21 @@ static HRESULT video_presenter_process_input(struct video_presenter *presenter)
         memset(&buffer, 0, sizeof(buffer));
         buffer.pSample = sample;
 
-        if (presenter->clock)
-            IMFClock_GetCorrelatedTime(presenter->clock, 0, &mixing_started, &systime);
+        timed = presenter->clock && SUCCEEDED(IMFClock_GetCorrelatedTime(presenter->clock,
+                0, &mixing_started, &systime));
 
         if (FAILED(hr = IMFTransform_ProcessOutput(presenter->mixer, 0, 1, &buffer, &status)))
         {
-            /* FIXME: failure path probably needs to handle some errors specifically */
             presenter->flags &= ~PRESENTER_MIXER_HAS_INPUT;
             IMFSample_Release(sample);
-            break;
+            return hr == MF_E_TRANSFORM_NEED_MORE_INPUT ? S_OK : hr;
         }
         else
         {
-            if (presenter->clock)
+            if (timed && SUCCEEDED(IMFClock_GetCorrelatedTime(presenter->clock, 0, &mixing_finished, &systime)))
             {
                 LONGLONG latency;
 
-                IMFClock_GetCorrelatedTime(presenter->clock, 0, &mixing_finished, &systime);
                 latency = mixing_finished - mixing_started;
                 video_presenter_notify_renderer(presenter, EC_PROCESSING_LATENCY, (LONG_PTR)&latency, 0);
             }
@@ -939,7 +968,7 @@ static HRESULT WINAPI video_presenter_OnClockStop(IMFVideoPresenter *iface, MFTI
 
     EnterCriticalSection(&presenter->cs);
     presenter->state = PRESENTER_STATE_STOPPED;
-    presenter->frame_stats.presented = 0;
+    InterlockedExchange(&presenter->frame_stats.presented, 0);
     LeaveCriticalSection(&presenter->cs);
 
     return S_OK;
@@ -1409,7 +1438,7 @@ static HRESULT WINAPI video_presenter_control_GetAspectRatioMode(IMFVideoDisplay
     return S_OK;
 }
 
-static HRESULT video_presenter_create_swapchain(struct video_presenter *presenter)
+static HRESULT video_presenter_create_swapchain(struct video_presenter *presenter, IDirect3DSwapChain9 **swapchain)
 {
     D3DPRESENT_PARAMETERS present_params = { 0 };
     IDirect3DDevice9 *d3d_device;
@@ -1422,7 +1451,7 @@ static HRESULT video_presenter_create_swapchain(struct video_presenter *presente
         present_params.SwapEffect = D3DSWAPEFFECT_COPY;
         present_params.Flags = D3DPRESENTFLAG_VIDEO;
         present_params.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-        hr = IDirect3DDevice9_CreateAdditionalSwapChain(d3d_device, &present_params, &presenter->swapchain);
+        hr = IDirect3DDevice9_CreateAdditionalSwapChain(d3d_device, &present_params, swapchain);
 
         IDirect3DDevice9_Release(d3d_device);
         IDirect3DDeviceManager9_UnlockDevice(presenter->device_manager, presenter->hdevice, FALSE);
@@ -1442,13 +1471,17 @@ static HRESULT WINAPI video_presenter_control_SetVideoWindow(IMFVideoDisplayCont
         return E_INVALIDARG;
 
     EnterCriticalSection(&presenter->cs);
-    if (presenter->video_window != window)
+    if (presenter->video_window != window || !presenter->swapchain)
     {
-        if (presenter->swapchain)
-            IDirect3DSwapChain9_Release(presenter->swapchain);
-        presenter->swapchain = NULL;
+        IDirect3DSwapChain9 *previous, *swapchain = NULL;
+
         presenter->video_window = window;
-        hr = video_presenter_create_swapchain(presenter);
+        hr = video_presenter_create_swapchain(presenter, &swapchain);
+        AcquireSRWLockExclusive(&presenter->present_lock);
+        previous = presenter->swapchain;
+        presenter->swapchain = swapchain;
+        ReleaseSRWLockExclusive(&presenter->present_lock);
+        if (previous) IDirect3DSwapChain9_Release(previous);
     }
     LeaveCriticalSection(&presenter->cs);
 
@@ -1495,84 +1528,78 @@ static HRESULT WINAPI video_presenter_control_GetCurrentImage(IMFVideoDisplayCon
 {
     struct video_presenter *presenter = impl_from_IMFVideoDisplayControl(iface);
     struct sample_queue *queue = &presenter->thread.queue;
-    IDirect3DSurface9 *readback = NULL, *surface;
-    D3DSURFACE_DESC surface_desc;
-    D3DLOCKED_RECT mapped_rect;
-    IDirect3DDevice9 *device;
+    IDirect3DSurface9 *readback = NULL, *surface = NULL;
+    IDirect3DDevice9 *device = NULL;
+    D3DSURFACE_DESC desc;
+    D3DLOCKED_RECT mapped;
     IMFSample *sample;
-    LONG stride;
+    DWORD stride, size;
+    BYTE *data = NULL;
     HRESULT hr;
 
     TRACE("%p, %p, %p, %p, %p.\n", iface, header, dib, dib_size, timestamp);
 
+    if (!header || !dib || !dib_size || !timestamp) return E_POINTER;
+    *dib = NULL;
+    *dib_size = 0;
+    *timestamp = 0;
+    if (header->biSize < sizeof(*header)) return E_INVALIDARG;
+
     EnterCriticalSection(&presenter->cs);
-
-    if (!(sample = InterlockedExchangePointer((void **)&queue->last_presented, NULL)))
-    {
-        hr = MF_E_INVALIDREQUEST;
-    }
-    else if (SUCCEEDED(hr = video_presenter_get_sample_surface(sample, &surface)))
-    {
-        IDirect3DSurface9_GetDevice(surface, &device);
-        IDirect3DSurface9_GetDesc(surface, &surface_desc);
-
-        if (surface_desc.Format != D3DFMT_X8R8G8B8)
-        {
-            FIXME("Unexpected surface format %d.\n", surface_desc.Format);
-            hr = E_FAIL;
-        }
-
-        if (SUCCEEDED(hr))
-        {
-            if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, surface_desc.Width,
-                    surface_desc.Height, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &readback, NULL)))
-            {
-                WARN("Failed to create readback surface, hr %#lx.\n", hr);
-            }
-        }
-
-        if (SUCCEEDED(hr))
-            hr = IDirect3DDevice9_GetRenderTargetData(device, surface, readback);
-
-        if (SUCCEEDED(hr))
-        {
-            MFGetStrideForBitmapInfoHeader(D3DFMT_X8R8G8B8, surface_desc.Width, &stride);
-            *dib_size = abs(stride) * surface_desc.Height;
-            if (!(*dib = CoTaskMemAlloc(*dib_size)))
-                hr = E_OUTOFMEMORY;
-        }
-
-        if (SUCCEEDED(hr))
-        {
-            if (SUCCEEDED(hr = IDirect3DSurface9_LockRect(readback, &mapped_rect, NULL, D3DLOCK_READONLY)))
-            {
-                hr = MFCopyImage(stride < 0 ? *dib + *dib_size + stride : *dib, stride,
-                        mapped_rect.pBits, mapped_rect.Pitch, abs(stride), surface_desc.Height);
-                IDirect3DSurface9_UnlockRect(readback);
-            }
-        }
-
-        memset(header, 0, sizeof(*header));
-        header->biSize = sizeof(*header);
-        header->biWidth = surface_desc.Width;
-        header->biHeight = surface_desc.Height;
-        header->biPlanes = 1;
-        header->biBitCount = 32;
-        header->biSizeImage = *dib_size;
-        IMFSample_GetSampleTime(sample, timestamp);
-
-        if (readback)
-            IDirect3DSurface9_Release(readback);
-        IDirect3DSurface9_Release(surface);
-
-        IDirect3DDevice9_Release(device);
-    }
-
-    if (sample)
-        IMFSample_Release(sample);
-
+    AcquireSRWLockShared(&presenter->present_lock);
+    if ((sample = queue->last_presented)) IMFSample_AddRef(sample);
+    ReleaseSRWLockShared(&presenter->present_lock);
     LeaveCriticalSection(&presenter->cs);
+    if (!sample) return MF_E_INVALIDREQUEST;
 
+    if (FAILED(hr = video_presenter_get_sample_surface(sample, &surface))) goto done;
+    if (FAILED(hr = IDirect3DSurface9_GetDesc(surface, &desc))) goto done;
+    if ((desc.Format != D3DFMT_X8R8G8B8 && desc.Format != D3DFMT_A8R8G8B8)
+            || !desc.Width || !desc.Height || desc.Width > INT_MAX / 4
+            || desc.Height > MAXDWORD / (desc.Width * 4))
+    {
+        hr = MF_E_INVALIDMEDIATYPE;
+        goto done;
+    }
+
+    if (FAILED(hr = IDirect3DSurface9_GetDevice(surface, &device))) goto done;
+    if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, desc.Width,
+            desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &readback, NULL))) goto done;
+    if (FAILED(hr = IDirect3DDevice9_GetRenderTargetData(device, surface, readback))) goto done;
+
+    stride = desc.Width * 4;
+    size = stride * desc.Height;
+    if (!(data = CoTaskMemAlloc(size)))
+    {
+        hr = E_OUTOFMEMORY;
+        goto done;
+    }
+    if (FAILED(hr = IDirect3DSurface9_LockRect(readback, &mapped, NULL, D3DLOCK_READONLY))) goto done;
+    if (!mapped.pBits || mapped.Pitch < (LONG)stride || (UINT64)mapped.Pitch * desc.Height > ~(SIZE_T)0)
+        hr = E_FAIL;
+    else
+        hr = MFCopyImage(data + size - stride, -(LONG)stride, mapped.pBits, mapped.Pitch, stride, desc.Height);
+    IDirect3DSurface9_UnlockRect(readback);
+    if (FAILED(hr)) goto done;
+
+    memset(header, 0, sizeof(*header));
+    header->biSize = sizeof(*header);
+    header->biWidth = desc.Width;
+    header->biHeight = desc.Height;
+    header->biPlanes = 1;
+    header->biBitCount = 32;
+    header->biSizeImage = size;
+    IMFSample_GetSampleTime(sample, timestamp);
+    *dib = data;
+    *dib_size = size;
+    data = NULL;
+
+done:
+    CoTaskMemFree(data);
+    if (readback) IDirect3DSurface9_Release(readback);
+    if (device) IDirect3DDevice9_Release(device);
+    if (surface) IDirect3DSurface9_Release(surface);
+    IMFSample_Release(sample);
     return hr;
 }
 
@@ -1736,6 +1763,15 @@ static HRESULT WINAPI video_presenter_getservice_GetService(IMFGetService *iface
     if (IsEqualGUID(&MR_VIDEO_ACCELERATION_SERVICE, service))
         return IDirect3DDeviceManager9_QueryInterface(presenter->device_manager, riid, obj);
 
+    if (IsEqualGUID(&MR_VIDEO_RENDER_SERVICE, service) && IsEqualIID(riid, &IID_IMFClock))
+    {
+        if (!obj) return E_POINTER;
+        EnterCriticalSection(&presenter->cs);
+        if ((*obj = presenter->clock)) IMFClock_AddRef(presenter->clock);
+        LeaveCriticalSection(&presenter->cs);
+        return *obj ? S_OK : E_NOINTERFACE;
+    }
+
     if (IsEqualGUID(&MR_VIDEO_RENDER_SERVICE, service))
         return IMFVideoPresenter_QueryInterface(&presenter->IMFVideoPresenter_iface, riid, obj);
 
@@ -1871,7 +1907,7 @@ static HRESULT WINAPI video_presenter_qualprop_get_FramesDrawn(IQualProp *iface,
     {
         case PRESENTER_STATE_STARTED:
         case PRESENTER_STATE_PAUSED:
-            if (frames) *frames = presenter->frame_stats.presented;
+            if (frames) *frames = InterlockedCompareExchange(&presenter->frame_stats.presented, 0, 0);
             else hr = E_POINTER;
             break;
         default:
@@ -2198,6 +2234,7 @@ HRESULT evr_presenter_create(IUnknown *outer, void **out)
     object->ar_mode = MFVideoARMode_PreservePicture | MFVideoARMode_PreservePixel;
     object->allocator_capacity = 3;
     InitializeCriticalSection(&object->cs);
+    InitializeSRWLock(&object->present_lock);
 
     if (FAILED(hr = DXVA2CreateDirect3DDeviceManager9(&object->reset_token, &object->device_manager)))
         goto failed;

@@ -31,6 +31,7 @@
 #include "dxvahd.h"
 
 #include "wine/debug.h"
+#include "wine/video_rect.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxva2);
 
@@ -258,23 +259,6 @@ static HRESULT WINAPI video_processor_GetFilterPropertyRange(IDirectXVideoProces
     return E_NOTIMPL;
 }
 
-static BOOL intersect_rect(RECT *dest, const RECT *src1, const RECT *src2)
-{
-    if (IsRectEmpty(src1) || IsRectEmpty(src2) ||
-        (src1->left >= src2->right) || (src2->left >= src1->right) ||
-        (src1->top >= src2->bottom) || (src2->top >= src1->bottom))
-    {
-        SetRectEmpty(dest);
-        return FALSE;
-    }
-    dest->left   = max(src1->left, src2->left);
-    dest->right  = min(src1->right, src2->right);
-    dest->top    = max(src1->top, src2->top);
-    dest->bottom = min(src1->bottom, src2->bottom);
-
-    return TRUE;
-}
-
 static D3DCOLOR video_processor_get_background_color(const DXVA2_AYUVSample16 *ayuv)
 {
     float y, cb, cr;
@@ -301,11 +285,11 @@ static HRESULT WINAPI video_processor_VideoProcessBlt(IDirectXVideoProcessor *if
 {
     IDirect3DDevice9 *device;
     unsigned int i;
-    RECT dst_rect;
     HRESULT hr;
 
     TRACE("%p, %p, %p, %p, %u, %p.\n", iface, rt, params, samples, sample_count, complete_handle);
 
+    if (!rt || !params || (sample_count && !samples)) return E_INVALIDARG;
     if (params->BackgroundColor.Alpha != 0xffff)
     {
         WARN("Unexpected background alpha %#x.\n", params->BackgroundColor.Alpha);
@@ -318,25 +302,35 @@ static HRESULT WINAPI video_processor_VideoProcessBlt(IDirectXVideoProcessor *if
         return hr;
     }
 
-    IDirect3DDevice9_ColorFill(device, rt, &params->TargetRect, video_processor_get_background_color(&params->BackgroundColor));
+    hr = IDirect3DDevice9_ColorFill(device, rt, &params->TargetRect,
+            video_processor_get_background_color(&params->BackgroundColor));
+    if (FAILED(hr))
+        WARN("Failed to fill background, hr %#lx.\n", hr);
 
-    for (i = 0; i < sample_count; ++i)
+    for (i = 0; SUCCEEDED(hr) && i < sample_count; ++i)
     {
-        dst_rect = params->TargetRect;
+        RECT src_rect = samples[i].SrcRect, dst_rect = samples[i].DstRect;
 
-        if (!intersect_rect(&dst_rect, &dst_rect, &samples[i].DstRect))
+        if (!video_clip_rect(&src_rect, &dst_rect, &params->TargetRect))
             continue;
 
-        if (FAILED(hr = IDirect3DDevice9_StretchRect(device, samples[i].SrcSurface, &samples[i].SrcRect,
-                rt, &dst_rect, D3DTEXF_POINT)))
+        if (!samples[i].SrcSurface)
         {
-            WARN("Failed to copy sample %u, hr %#lx.\n", i, hr);
+            hr = E_INVALIDARG;
+            break;
+        }
+        if (FAILED(hr = IDirect3DDevice9_StretchRect(device, samples[i].SrcSurface, &src_rect,
+                rt, &dst_rect, D3DTEXF_LINEAR)))
+        {
+            TRACE("Linear filtering failed, hr %#lx, trying point filtering.\n", hr);
+            if (FAILED(hr = IDirect3DDevice9_StretchRect(device, samples[i].SrcSurface, &src_rect,
+                    rt, &dst_rect, D3DTEXF_POINT)))
+                WARN("Failed to copy sample %u, hr %#lx.\n", i, hr);
         }
     }
 
     IDirect3DDevice9_Release(device);
-
-    return S_OK;
+    return hr;
 }
 
 static const IDirectXVideoProcessorVtbl video_processor_vtbl =
@@ -449,7 +443,8 @@ static const D3DFORMAT software_processor_input_formats[] =
 
 static const D3DFORMAT progressive_processor_input_formats[] =
 {
-    D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_YUY2, D3DFMT_NV12, 0
+    D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_YUY2, D3DFMT_NV12,
+    MAKEFOURCC('Y','V','1','2'), MAKEFOURCC('I','4','2','0'), MAKEFOURCC('I','Y','U','V'), 0
 };
 
 static const struct dxva_processor_device_desc processor_devices[] =

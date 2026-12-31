@@ -21,6 +21,7 @@
 #include "quartz_private.h"
 
 #include "wine/debug.h"
+#include "wine/video_rect.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(quartz);
 
@@ -111,11 +112,14 @@ static HRESULT WINAPI image_presenter_PresentImage(IVMRImagePresenter *iface,
         DWORD_PTR cookie, VMRPRESENTATIONINFO *info)
 {
     struct vmr7_presenter *presenter = impl_from_IVMRImagePresenter(iface);
-    POINT point;
+    DDSURFACEDESC2 desc = {.dwSize = sizeof(desc)};
+    RECT src, dst, client, bounds;
+    POINT origin = {0};
     HRESULT hr;
-    RECT rect;
 
     TRACE("iface %p, cookie %#Ix, info %p.\n", iface, cookie, info);
+
+    if (!info || !info->lpSurf) return E_POINTER;
 
     TRACE("flags %#lx, surface %p, start %s, end %s, aspect ratio %ldx%ld,\n",
             info->dwFlags, info->lpSurf, debugstr_time(info->rtStart),
@@ -124,17 +128,38 @@ static HRESULT WINAPI image_presenter_PresentImage(IVMRImagePresenter *iface,
             wine_dbgstr_rect(&info->rcSrc), wine_dbgstr_rect(&info->rcDst),
             info->dwTypeSpecificFlags, info->dwInterlaceFlags);
 
-    if (info->dwFlags & VMRSample_SrcDstRectsValid)
-        FIXME("Ignoring src/dst rects.\n");
+    if (!GetClientRect(presenter->window, &client) || !ClientToScreen(presenter->window, &origin))
+        return E_FAIL;
+    if (FAILED(hr = IDirectDrawSurface7_GetSurfaceDesc(info->lpSurf, &desc)))
+        return hr;
+    SetRect(&bounds, 0, 0, desc.dwWidth, desc.dwHeight);
+    src = bounds;
+    dst = client;
+    if ((info->dwFlags & VMRSample_SrcDstRectsValid)
+            && !IsRectEmpty(&info->rcSrc) && !IsRectEmpty(&info->rcDst))
+    {
+        src = info->rcSrc;
+        dst = info->rcDst;
+        if (!video_clip_rect(&dst, &src, &bounds)) return S_OK;
+    }
 
-    GetClientRect(presenter->window, &rect);
-    point.x = point.y = 0;
-    ClientToScreen(presenter->window, &point);
-    OffsetRect(&rect, point.x, point.y);
-    if (FAILED(hr = IDirectDrawSurface7_Blt(presenter->primary, &rect, info->lpSurf, NULL, DDBLT_WAIT, NULL)))
+    /* Intersect in client coordinates before translating, including when
+     * the window is partly outside the primary surface. */
+    if (FAILED(hr = IDirectDrawSurface7_GetSurfaceDesc(presenter->primary, &desc)))
+        return hr;
+    if ((LONGLONG)origin.x + client.right <= 0 || (LONGLONG)origin.y + client.bottom <= 0
+            || origin.x >= (LONGLONG)desc.dwWidth || origin.y >= (LONGLONG)desc.dwHeight)
+        return S_OK;
+    client.left = max(0, -origin.x);
+    client.top = max(0, -origin.y);
+    client.right = min(client.right, (LONGLONG)desc.dwWidth - origin.x);
+    client.bottom = min(client.bottom, (LONGLONG)desc.dwHeight - origin.y);
+    if (!video_clip_rect(&src, &dst, &client)) return S_OK;
+    OffsetRect(&dst, origin.x, origin.y);
+    if (FAILED(hr = IDirectDrawSurface7_Blt(presenter->primary, &dst, info->lpSurf, &src, DDBLT_WAIT, NULL)))
         ERR("Failed to blit, hr %#lx.\n", hr);
 
-    return S_OK;
+    return hr;
 }
 
 static const IVMRImagePresenterVtbl image_presenter_vtbl =
@@ -188,9 +213,12 @@ static HRESULT WINAPI surface_allocator_AllocateSurface(IVMRSurfaceAllocator *if
         return DDERR_INVALIDPIXELFORMAT;
     }
 
+    if (info->lpHdr->biWidth <= 0 || !info->lpHdr->biHeight || info->lpHdr->biHeight == INT_MIN)
+        return E_INVALIDARG;
+
     surface_desc.dwFlags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT | DDSD_CAPS | DDSD_BACKBUFFERCOUNT;
     surface_desc.dwWidth = info->lpHdr->biWidth;
-    surface_desc.dwHeight = info->lpHdr->biHeight;
+    surface_desc.dwHeight = abs(info->lpHdr->biHeight);
     surface_desc.ddpfPixelFormat.dwSize = sizeof(surface_desc.ddpfPixelFormat);
     surface_desc.ddsCaps.dwCaps = DDSCAPS_FLIP | DDSCAPS_COMPLEX | DDSCAPS_OFFSCREENPLAIN;
     surface_desc.dwBackBufferCount = *count;

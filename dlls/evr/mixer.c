@@ -1298,7 +1298,7 @@ static void video_mixer_correct_aspect_ratio(const RECT *src, RECT *dst)
    }
 }
 
-static void video_mixer_render(struct video_mixer *mixer, IDirect3DSurface9 *rt)
+static HRESULT video_mixer_render(struct video_mixer *mixer, IDirect3DSurface9 *rt)
 {
     DXVA2_VideoSample samples[MAX_MIXER_INPUT_STREAMS] = {{ 0 }};
     DXVA2_VideoProcessBltParams params = { 0 };
@@ -1366,6 +1366,7 @@ static void video_mixer_render(struct video_mixer *mixer, IDirect3DSurface9 *rt)
         if (samples[i].SrcSurface)
             IDirect3DSurface9_Release(samples[i].SrcSurface);
     }
+    return hr;
 }
 
 static HRESULT video_mixer_get_sample_desired_time(IMFSample *sample, LONGLONG *timestamp, LONGLONG *duration)
@@ -1438,8 +1439,12 @@ static HRESULT WINAPI video_mixer_transform_ProcessOutput(IMFTransform *iface, D
 
             if (SUCCEEDED(hr))
             {
-                video_mixer_render(mixer, surface);
+                hr = video_mixer_render(mixer, surface);
+                if (FAILED(hr) && !repaint) video_mixer_flush_input(mixer);
+            }
 
+            if (SUCCEEDED(hr))
+            {
                 timestamp = duration = 0;
                 if (SUCCEEDED(IMFSample_GetSampleTime(mixer->inputs[0].sample, &timestamp)))
                 {

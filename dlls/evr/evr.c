@@ -21,6 +21,7 @@
 #include "wine/debug.h"
 
 #include <stdio.h>
+#include <limits.h>
 
 #include "evr_private.h"
 #include "d3d9.h"
@@ -154,6 +155,10 @@ static HRESULT evr_get_service(void *unk, REFGUID service, REFIID riid, void **o
 {
     IMFGetService *gs;
     HRESULT hr;
+
+    if (IsEqualGUID(service, &MR_VIDEO_RENDER_SERVICE) && IsEqualIID(riid, &IID_IMFClock)
+            && SUCCEEDED(hr = IUnknown_QueryInterface((IUnknown *)unk, riid, obj)))
+        return hr;
 
     if (SUCCEEDED(hr = IUnknown_QueryInterface((IUnknown *)unk, &IID_IMFGetService, (void **)&gs)))
     {
@@ -295,7 +300,7 @@ static HRESULT evr_connect(struct strmbase_renderer *iface, const AM_MEDIA_TYPE 
         if (SUCCEEDED(hr = IMFTransform_SetInputType(filter->mixer, 0, media_type, 0)))
             hr = IMFVideoPresenter_ProcessMessage(filter->presenter, MFVP_MESSAGE_INVALIDATEMEDIATYPE, 0);
 
-        if (SUCCEEDED(hr = MFCreateVideoSampleAllocator(&IID_IMFVideoSampleAllocator, (void **)&allocator)))
+        if (SUCCEEDED(hr) && SUCCEEDED(hr = MFCreateVideoSampleAllocator(&IID_IMFVideoSampleAllocator, (void **)&allocator)))
         {
             if (SUCCEEDED(hr = evr_get_service(filter->presenter, &MR_VIDEO_RENDER_SERVICE,
                     &IID_IDirect3DDeviceManager9, (void **)&device_manager)))
@@ -304,6 +309,7 @@ static HRESULT evr_connect(struct strmbase_renderer *iface, const AM_MEDIA_TYPE 
                 {
                     if (SUCCEEDED(hr = IMFVideoSampleAllocator_InitializeSampleAllocator(allocator, 2, media_type)))
                     {
+                        if (filter->allocator) IMFVideoSampleAllocator_Release(filter->allocator);
                         IMFVideoSampleAllocator_AddRef((filter->allocator = allocator));
                     }
                 }
@@ -344,27 +350,70 @@ static void evr_destroy(struct strmbase_renderer *iface)
     free(filter);
 }
 
+static BOOL evr_is_planar_420(const GUID *subtype)
+{
+    return IsEqualGUID(subtype, &MFVideoFormat_YV12) || IsEqualGUID(subtype, &MFVideoFormat_I420)
+            || IsEqualGUID(subtype, &MFVideoFormat_IYUV);
+}
+
+/* The buffer starts at the lowest address. For bottom-up samples reverse
+ * rows within each plane, keeping the subtype's physical plane order. */
+static HRESULT evr_copy_plane(BYTE *dst, LONG pitch, const BYTE *src, LONG stride, UINT width, UINT lines)
+{
+    if (stride < 0) src += (SIZE_T)-stride * (lines - 1);
+    return MFCopyImage(dst, pitch, src, stride, width, lines);
+}
+
 static HRESULT evr_copy_sample_buffer(struct evr *filter, const GUID *subtype, IMediaSample *input_sample, IMFSample **sample)
 {
     IDirect3DSurface9 *surface;
     D3DLOCKED_RECT locked_rect;
     IMFMediaBuffer *buffer;
     UINT64 frame_size = 0;
-    UINT32 width, lines;
-    LONG src_stride;
+    BOOL planar = evr_is_planar_420(subtype);
+    BOOL yuv420 = planar || IsEqualGUID(subtype, &MFVideoFormat_NV12);
+    UINT32 width, lines, row_bytes, stride;
+    UINT64 required;
+    LONG src_stride, length;
     HRESULT hr;
     BYTE *src;
-    BYTE *dst_uv;
 
     if (FAILED(hr = IMFMediaType_GetUINT32(filter->media_type, &MF_MT_DEFAULT_STRIDE, (UINT32 *)&src_stride)))
     {
         WARN("Unknown input buffer stride.\n");
         return hr;
     }
-    IMFMediaType_GetUINT64(filter->media_type, &MF_MT_FRAME_SIZE, &frame_size);
+    if (FAILED(hr = IMFMediaType_GetUINT64(filter->media_type, &MF_MT_FRAME_SIZE, &frame_size)))
+        return hr;
     width = frame_size >> 32;
     lines = frame_size;
+    if (!width || !lines || width > INT_MAX / 4 || lines > INT_MAX || !src_stride || src_stride == INT_MIN)
+        return MF_E_INVALIDMEDIATYPE;
 
+    stride = abs(src_stride);
+    if (yuv420)
+    {
+        row_bytes = (width + 1) & ~1u;
+        lines = (lines + 1) & ~1u;
+        /* MF derives the default stride from the unpadded bitmap width. */
+        if (stride == width && (width & 1))
+        {
+            stride = row_bytes;
+            src_stride = src_stride < 0 ? -(LONG)stride : (LONG)stride;
+        }
+        if (planar && (stride & 1)) return MF_E_INVALIDMEDIATYPE;
+    }
+    else if (IsEqualGUID(subtype, &MFVideoFormat_YUY2))
+        row_bytes = ((width + 1) & ~1u) * 2;
+    else
+        row_bytes = width * 4;
+
+    if (stride < row_bytes) return MF_E_INVALIDMEDIATYPE;
+    required = (UINT64)stride * lines;
+    if (yuv420) required += required / 2;
+    length = IMediaSample_GetActualDataLength(input_sample);
+    if (length < 0 || length > IMediaSample_GetSize(input_sample) || required > (UINT32)length)
+        return MF_E_BUFFERTOOSMALL;
 
     if (FAILED(hr = IMediaSample_GetPointer(input_sample, &src)))
     {
@@ -372,6 +421,7 @@ static HRESULT evr_copy_sample_buffer(struct evr *filter, const GUID *subtype, I
         return hr;
     }
 
+    if (!src) return E_POINTER;
     if (FAILED(hr = IMFVideoSampleAllocator_AllocateSample(filter->allocator, sample)))
     {
         WARN("Failed to allocate a sample, hr %#lx.\n", hr);
@@ -384,32 +434,38 @@ static HRESULT evr_copy_sample_buffer(struct evr *filter, const GUID *subtype, I
         {
             if (SUCCEEDED(hr = IDirect3DSurface9_LockRect(surface, &locked_rect, NULL, D3DLOCK_DISCARD)))
             {
-                if (src_stride < 0) src += (-src_stride) * (lines - 1);
+                LONG pitch = locked_rect.Pitch;
+                BYTE *dst = locked_rect.pBits;
 
-                if (IsEqualGUID(subtype, &MFVideoFormat_YUY2))
-                {
-                    width = (width + 1) & ~1;
-                    MFCopyImage(locked_rect.pBits, locked_rect.Pitch, src, src_stride, width * 2, lines);
-                }
-                else if (IsEqualGUID(subtype, &MFVideoFormat_NV12))
-                {
-                    /* Width and height must be rounded up to even. */
-                    width = (width + 1) & ~1;
-                    lines = (lines + 1) & ~1;
-
-                    /* Y plane */
-                    MFCopyImage(locked_rect.pBits, locked_rect.Pitch, src, src_stride, width, lines);
-
-                    /* UV plane */
-                    dst_uv = (BYTE *)locked_rect.pBits + (lines * locked_rect.Pitch);
-                    MFCopyImage(dst_uv, locked_rect.Pitch, src + (lines * src_stride), src_stride, width, lines / 2);
-                }
+                if (!dst || pitch < (LONG)row_bytes || (planar && (pitch & 1))
+                        || (UINT64)pitch * lines * (yuv420 ? 3 : 2) / 2 > ~(SIZE_T)0)
+                    hr = MF_E_INVALIDMEDIATYPE;
                 else
+                    hr = evr_copy_plane(dst, pitch, src, src_stride, row_bytes, lines);
+
+                if (SUCCEEDED(hr) && yuv420)
                 {
-                    /* All other formats are 32-bit, single plane. */
-                    MFCopyImage(locked_rect.pBits, locked_rect.Pitch, src, src_stride, width * 4, lines);
+                    src += (SIZE_T)stride * lines;
+                    dst += (SIZE_T)pitch * lines;
+                    lines /= 2;
+                    if (planar)
+                    {
+                        row_bytes /= 2;
+                        src_stride /= 2;
+                        pitch /= 2;
+                    }
+                    hr = evr_copy_plane(dst, pitch, src, src_stride, row_bytes, lines);
+                    if (SUCCEEDED(hr) && planar)
+                    {
+                        src += (SIZE_T)abs(src_stride) * lines;
+                        dst += (SIZE_T)pitch * lines;
+                        hr = evr_copy_plane(dst, pitch, src, src_stride, row_bytes, lines);
+                    }
                 }
-                IDirect3DSurface9_UnlockRect(surface);
+                if (SUCCEEDED(hr))
+                    hr = IDirect3DSurface9_UnlockRect(surface);
+                else
+                    IDirect3DSurface9_UnlockRect(surface);
             }
 
             IDirect3DSurface9_Release(surface);
@@ -430,6 +486,7 @@ static HRESULT evr_render(struct strmbase_renderer *iface, IMediaSample *input_s
 {
     struct evr *filter = impl_from_strmbase_renderer(iface);
     HRESULT hr = E_NOTIMPL;
+    REFERENCE_TIME start, end;
     GUID subtype = { 0 };
     IMFSample *sample;
 
@@ -444,12 +501,18 @@ static HRESULT evr_render(struct strmbase_renderer *iface, IMediaSample *input_s
     if (IsEqualGUID(&subtype, &MFVideoFormat_ARGB32)
             || IsEqualGUID(&subtype, &MFVideoFormat_RGB32)
             || IsEqualGUID(&subtype, &MFVideoFormat_YUY2)
-            || IsEqualGUID(&subtype, &MFVideoFormat_NV12))
+            || IsEqualGUID(&subtype, &MFVideoFormat_NV12) || evr_is_planar_420(&subtype))
     {
         if (SUCCEEDED(hr = evr_copy_sample_buffer(filter, &subtype, input_sample, &sample)))
         {
-            if (SUCCEEDED(IMFTransform_ProcessInput(filter->mixer, 0, sample, 0)))
-                IMFVideoPresenter_ProcessMessage(filter->presenter, MFVP_MESSAGE_PROCESSINPUTNOTIFY, 0);
+            if (SUCCEEDED(hr = IMediaSample_GetTime(input_sample, &start, &end)))
+            {
+                IMFSample_SetSampleTime(sample, start);
+                if (hr == S_OK && end >= start && (UINT64)end - start <= LLONG_MAX)
+                    IMFSample_SetSampleDuration(sample, end - start);
+            }
+            if (SUCCEEDED(hr = IMFTransform_ProcessInput(filter->mixer, 0, sample, 0)))
+                hr = IMFVideoPresenter_ProcessMessage(filter->presenter, MFVP_MESSAGE_PROCESSINPUTNOTIFY, 0);
 
             IMFSample_Release(sample);
         }
@@ -636,34 +699,31 @@ static ULONG WINAPI filter_get_service_Release(IMFGetService *iface)
 static HRESULT WINAPI filter_get_service_GetService(IMFGetService *iface, REFGUID service, REFIID riid, void **obj)
 {
     struct evr *filter = impl_from_IMFGetService(iface);
+    IMFVideoPresenter *presenter = NULL;
     HRESULT hr = E_NOINTERFACE;
-    IMFGetService *gs = NULL;
 
     TRACE("iface %p, service %s, riid %s, obj %p.\n", iface, debugstr_guid(service), debugstr_guid(riid), obj);
 
+    if (!obj) return E_POINTER;
+    *obj = NULL;
+    if (!IsEqualGUID(service, &MR_VIDEO_RENDER_SERVICE)) return E_NOINTERFACE;
+
     EnterCriticalSection(&filter->renderer.filter.filter_cs);
+    if (IsEqualIID(riid, &IID_IMFClock) && filter->renderer.filter.clock)
+        hr = IReferenceClock_QueryInterface(filter->renderer.filter.clock, riid, obj);
 
-    if (IsEqualGUID(service, &MR_VIDEO_RENDER_SERVICE))
+    if (FAILED(hr))
     {
-        if (!filter->presenter)
-            hr = evr_initialize(filter, NULL, NULL);
-
-        if (filter->presenter)
-            hr = IMFVideoPresenter_QueryInterface(filter->presenter, &IID_IMFGetService, (void **)&gs);
+        if (!filter->presenter) hr = evr_initialize(filter, NULL, NULL);
+        if ((presenter = filter->presenter)) IMFVideoPresenter_AddRef(presenter);
     }
-    else
-    {
-        FIXME("Unsupported service %s.\n", debugstr_guid(service));
-    }
-
     LeaveCriticalSection(&filter->renderer.filter.filter_cs);
 
-    if (gs)
+    if (presenter)
     {
-        hr = IMFGetService_GetService(gs, service, riid, obj);
-        IMFGetService_Release(gs);
+        hr = evr_get_service(presenter, service, riid, obj);
+        IMFVideoPresenter_Release(presenter);
     }
-
     return hr;
 }
 
@@ -801,7 +861,12 @@ static HRESULT WINAPI filter_service_lookup_LookupService(IMFTopologyServiceLook
     }
     else if (IsEqualGUID(service, &MR_VIDEO_RENDER_SERVICE))
     {
-        if (IsEqualIID(riid, &IID_IMediaEventSink))
+        if (IsEqualIID(riid, &IID_IMFClock))
+        {
+            hr = filter_get_service_GetService(&filter->IMFGetService_iface, service, riid, objects);
+            if (num_objects) *num_objects = SUCCEEDED(hr) ? 1 : 0;
+        }
+        else if (IsEqualIID(riid, &IID_IMediaEventSink))
         {
             *objects = &filter->IMediaEventSink_iface;
             IUnknown_AddRef((IUnknown *)*objects);

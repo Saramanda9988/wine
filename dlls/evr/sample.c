@@ -566,6 +566,16 @@ static HRESULT sample_allocator_create_samples(struct sample_allocator *allocato
     height = frame_size;
     width = frame_size >> 32;
 
+    /* Allocate full chroma blocks, retaining the visible size in the type. */
+    if (allocator->device_manager && (IsEqualGUID(&subtype, &MFVideoFormat_NV12)
+            || IsEqualGUID(&subtype, &MFVideoFormat_YV12) || IsEqualGUID(&subtype, &MFVideoFormat_I420)
+            || IsEqualGUID(&subtype, &MFVideoFormat_IYUV)))
+    {
+        if (width == MAXDWORD || height == MAXDWORD) return MF_E_INVALIDMEDIATYPE;
+        width = (width + 1) & ~1u;
+        height = (height + 1) & ~1u;
+    }
+
     if (allocator->device_manager)
     {
         if (SUCCEEDED(hr = IDirect3DDeviceManager9_OpenDeviceHandle(allocator->device_manager, &hdevice)))

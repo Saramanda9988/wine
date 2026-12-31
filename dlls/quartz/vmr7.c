@@ -183,19 +183,25 @@ static HRESULT vmr_render(struct strmbase_renderer *iface, IMediaSample *sample)
         return S_FALSE;
     }
 
-    info.dwFlags = VMR9Sample_SrcDstRectsValid;
+    info.dwFlags = VMRSample_SrcDstRectsValid;
+    info.rcSrc = filter->window.src;
+    info.rcDst = filter->window.dst;
 
     if (SUCCEEDED(hr = IMediaSample_GetTime(sample, &start_time, &end_time)))
-        info.dwFlags |= VMR9Sample_TimeValid;
+    {
+        info.dwFlags |= VMRSample_TimeValid;
+        info.rtStart = start_time;
+        info.rtEnd = hr == S_OK ? end_time : start_time;
+    }
 
     if (IMediaSample_IsDiscontinuity(sample) == S_OK)
-        info.dwFlags |= VMR9Sample_Discontinuity;
+        info.dwFlags |= VMRSample_Discontinuity;
 
     if (IMediaSample_IsPreroll(sample) == S_OK)
-        info.dwFlags |= VMR9Sample_Preroll;
+        info.dwFlags |= VMRSample_Preroll;
 
     if (IMediaSample_IsSyncPoint(sample) == S_OK)
-        info.dwFlags |= VMR9Sample_SyncPoint;
+        info.dwFlags |= VMRSample_SyncPoint;
 
     if (FAILED(hr = IMediaSample_GetPointer(sample, &data)))
     {
@@ -215,11 +221,8 @@ static HRESULT vmr_render(struct strmbase_renderer *iface, IMediaSample *sample)
     else /* packed YUV (UYVY or YUY2) or RGB */
         src_pitch = ((width * depth / 8) + 3) & ~3;
 
-    info.dwFlags = VMRSample_TimeValid;
-    info.rtStart = start_time;
-    info.rtEnd = end_time;
     info.szAspectRatio.cx = width;
-    info.szAspectRatio.cy = height;
+    info.szAspectRatio.cy = abs(height);
     info.lpSurf = filter->surfaces[(--filter->surface_index) % filter->surface_count];
 
     hr = IVMRSurfaceAllocator_PrepareSurface(filter->allocator, filter->cookie, info.lpSurf, 0);
@@ -330,6 +333,9 @@ static HRESULT vmr_query_accept(struct strmbase_renderer *iface, const AM_MEDIA_
             && !IsEqualGUID(&mt->formattype, &FORMAT_VideoInfo2))
         return S_FALSE;
 
+    if (bitmap_header->biWidth <= 0 || !bitmap_header->biHeight || bitmap_header->biHeight == INT_MIN)
+        return S_FALSE;
+
     if (bitmap_header->biCompression == BI_RGB || bitmap_header->biCompression == BI_BITFIELDS)
         return S_OK;
 
@@ -409,7 +415,7 @@ static HRESULT allocate_surfaces(struct vmr7 *filter, const AM_MEDIA_TYPE *mt)
     info.lpHdr = &bitmap_header;
     info.dwMinBuffers = info.dwMaxBuffers = count;
     info.szAspectRatio.cx = info.szNativeSize.cx = bitmap_header.biWidth;
-    info.szAspectRatio.cy = info.szNativeSize.cy = bitmap_header.biHeight;
+    info.szAspectRatio.cy = info.szNativeSize.cy = abs(bitmap_header.biHeight);
 
     if (FAILED(hr = initialize_device(filter, &info, count)))
         free(filter->surfaces);
@@ -450,14 +456,17 @@ static HRESULT vmr_connect(struct strmbase_renderer *iface, const AM_MEDIA_TYPE 
     HRESULT hr;
     RECT rect;
 
-    SetRect(&rect, 0, 0, bitmap_header->biWidth, bitmap_header->biHeight);
+    SetRect(&rect, 0, 0, bitmap_header->biWidth, abs(bitmap_header->biHeight));
     filter->window.src = rect;
 
-    AdjustWindowRectEx(&rect, GetWindowLongW(window, GWL_STYLE), FALSE,
-            GetWindowLongW(window, GWL_EXSTYLE));
-    SetWindowPos(window, NULL, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    GetClientRect(window, &filter->window.dst);
+    if (window)
+    {
+        AdjustWindowRectEx(&rect, GetWindowLongW(window, GWL_STYLE), FALSE,
+                GetWindowLongW(window, GWL_EXSTYLE));
+        SetWindowPos(window, NULL, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        GetClientRect(window, &filter->window.dst);
+    }
 
     if (filter->mode
             || SUCCEEDED(hr = IVMRFilterConfig_SetRenderingMode(&filter->IVMRFilterConfig_iface, VMRMode_Windowed)))
@@ -568,7 +577,7 @@ static void vmr_get_default_rect(struct video_window *iface, RECT *rect)
     struct vmr7 *filter = impl_from_video_window(iface);
     const BITMAPINFOHEADER *bitmap_header = get_filter_bitmap_header(filter);
 
-    SetRect(rect, 0, 0, bitmap_header->biWidth, bitmap_header->biHeight);
+    SetRect(rect, 0, 0, bitmap_header->biWidth, abs(bitmap_header->biHeight));
 }
 
 static HRESULT vmr_get_current_image(struct video_window *iface, LONG *size, LONG *image)
