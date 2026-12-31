@@ -111,6 +111,16 @@ enum umeshu_lifecycle_command {
 #define UMESHU_FEATURE_BUSY_WAIT_THROTTLE (1u << 0)
 #define UMESHU_FEATURE_PRESENT_PACER      (1u << 1)
 
+/* Optional macOS frame release, active only if the client sets the role bit
+ * AND the host grants the feature in HandshakeAck. Only participating hosts
+ * mask the role bit before role dispatch. Other v2 sessions keep digest semantics.
+ * Each FramePresent uses frame_digest as a serial. After reading, the host
+ * returns SurfaceAck(FRAME_PRESENTED) with matching window_id, surface_generation
+ * = generation and frame_number = frame_digest. status_code is zero on success
+ * and nonzero on failure. */
+#define UMESHU_ROLE_FLAG_FRAME_RELEASE    0x80000000u
+#define UMESHU_FEATURE_FRAME_RELEASE      (1u << 2)
+
 struct umeshu_packet_header {
     uint32_t magic;
     uint32_t version;
