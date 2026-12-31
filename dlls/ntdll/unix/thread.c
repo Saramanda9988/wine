@@ -75,6 +75,7 @@
 #include "ddk/wdm.h"
 #include "wine/server.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_unix.h"
 #include "unix_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(thread);
@@ -1647,6 +1648,7 @@ NTSTATUS send_debug_event( struct thread_data *data, EXCEPTION_RECORD *rec,
 
     if (!data->teb)
     {
+        umeshu_diagnostic_send( UMESHU_DIAG_UNHANDLED_EXCEPTION, rec->ExceptionCode, 0, NULL, "system_thread" );
         ERR_(seh)( "Exception %x in system thread at %p\n", rec->ExceptionCode, rec->ExceptionAddress );
         NtTerminateProcess( NtCurrentProcess(), rec->ExceptionCode );
     }
@@ -1719,6 +1721,15 @@ NTSTATUS WINAPI NtRaiseException( EXCEPTION_RECORD *rec, CONTEXT *context, BOOL 
         ERR_(seh)("Unhandled exception code %x flags %x addr %p\n",
                   rec->ExceptionCode, rec->ExceptionFlags, rec->ExceptionAddress );
 
+    {
+        struct umeshu_diagnostic event = {0};
+        event.kind = UMESHU_DIAG_UNHANDLED_EXCEPTION;
+        event.guest_pid = HandleToULong( data->teb->ClientId.UniqueProcess );
+        event.guest_tid = HandleToULong( data->teb->ClientId.UniqueThread );
+        event.status = rec->ExceptionCode;
+        event.address = (ULONG_PTR)rec->ExceptionAddress;
+        umeshu_diagnostic_emit( &event );
+    }
     NtTerminateProcess( NtCurrentProcess(), rec->ExceptionCode );
     return STATUS_SUCCESS;
 }

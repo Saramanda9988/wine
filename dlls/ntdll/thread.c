@@ -26,6 +26,7 @@
 #include "ntstatus.h"
 #include "winternl.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_pe.h"
 #include "ntdll_misc.h"
 #include "ddk/wdm.h"
 #include "wine/exception.h"
@@ -46,6 +47,21 @@ struct debug_info
 };
 
 C_ASSERT( sizeof(struct debug_info) == 0x800 );
+
+void __cdecl __wine_umeshu_diagnostic( struct umeshu_diagnostic *event )
+{
+    if (!__wine_unixlib_handle) return;
+    event->guest_pid = GetCurrentProcessId();
+    event->guest_tid = GetCurrentThreadId();
+    WINE_UNIX_CALL( unix_umeshu_diagnostic, event );
+}
+
+/* Optional FEX export, resolved before entering the translator. */
+void __cdecl __wine_umeshu_fex_diagnostic( const char *function )
+{
+    umeshu_report( function ? UMESHU_DIAG_FEX_UNIMPLEMENTED : UMESHU_DIAG_FEX_ASSERT,
+                   function ? 0 : 0x42, 0, "FEX", function );
+}
 
 static int nb_debug_options;
 static struct __wine_debug_channel *debug_options;

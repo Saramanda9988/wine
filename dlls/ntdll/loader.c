@@ -32,6 +32,7 @@
 
 #include "wine/exception.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_pe.h"
 #include "wine/list.h"
 #include "ntdll_misc.h"
 #include "ddk/ntddk.h"
@@ -398,6 +399,8 @@ static void WINAPI stub_entry_point( const char *dll, const char *name, void *re
 {
     EXCEPTION_RECORD rec;
 
+    umeshu_report( UMESHU_DIAG_MISSING_EXPORT_CALLED, EXCEPTION_WINE_STUB, (ULONG_PTR)ret_addr,
+                   dll, (ULONG_PTR)name > 65535 ? name : "ordinal" );
     rec.ExceptionCode           = EXCEPTION_WINE_STUB;
     rec.ExceptionFlags          = EXCEPTION_NONCONTINUABLE;
     rec.ExceptionRecord         = NULL;
@@ -1234,6 +1237,11 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
 
     if (status)
     {
+        char importer[120] = {0};
+        DWORD len;
+        RtlUnicodeToUTF8N( importer, sizeof(importer) - 1, &len,
+                           wm->ldr.BaseDllName.Buffer, wm->ldr.BaseDllName.Length );
+        umeshu_report( UMESHU_DIAG_DLL_LOAD_FAILED, status, 0, name, importer );
         if (status == STATUS_DLL_NOT_FOUND)
             ERR("Library %s (which is needed by %s) not found\n",
                 name, debugstr_w(wm->ldr.FullDllName.Buffer));
@@ -3097,6 +3105,7 @@ static WINE_MODREF *build_main_module(void)
     if (info.ImageCharacteristics & IMAGE_FILE_DLL)
     {
         MESSAGE( "wine: %s is a dll, not an executable\n", debugstr_us(&params->ImagePathName) );
+        umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, STATUS_INVALID_IMAGE_FORMAT, 0, NULL, "invalid_image" );
         NtTerminateProcess( GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT );
     }
 #ifdef _WIN64
@@ -3117,6 +3126,7 @@ static WINE_MODREF *build_main_module(void)
 failed:
     MESSAGE( "wine: failed to create main module for %s, status %lx\n",
              debugstr_us(&params->ImagePathName), status );
+    umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "main_module" );
     NtTerminateProcess( GetCurrentProcess(), status );
     return NULL;  /* unreached */
 }
@@ -4509,6 +4519,7 @@ static void load_arm64ec_module(void)
         (status = arm64ec_process_init( wm->ldr.DllBase )))
     {
         ERR( "could not load %s, status %lx\n", debugstr_w(module), status );
+        umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "arm64ec_init" );
         NtTerminateProcess( GetCurrentProcess(), status );
     }
 }
@@ -4551,6 +4562,7 @@ static void init_wow64( CONTEXT *context )
         if ((status = load_dll( NULL, wow64_path, 0, &wm, FALSE, NULL )))
         {
             ERR( "could not load %s, status %lx\n", debugstr_w(wow64_path), status );
+            umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "wow64_init" );
             NtTerminateProcess( GetCurrentProcess(), status );
         }
         wow64 = wm->ldr.DllBase;
@@ -4681,7 +4693,10 @@ void loader_init( CONTEXT *context, void **entry )
         RtlSetBits( peb->TlsBitmap, NTDLL_TLS_ERRNO, 1 );
 
         if (!(tls_dirs = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, tls_module_count * sizeof(*tls_dirs) )))
+        {
+            umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, STATUS_NO_MEMORY, 0, NULL, "tls_allocation" );
             NtTerminateProcess( GetCurrentProcess(), STATUS_NO_MEMORY );
+        }
 
         for (i = 0; i < HASH_MAP_SIZE; i++)
             InitializeListHead( &hash_table[i] );
@@ -4711,6 +4726,7 @@ void loader_init( CONTEXT *context, void **entry )
         if ((status = load_dll( NULL, L"kernel32.dll", 0, &kernel32, FALSE, NULL )) != STATUS_SUCCESS)
         {
             MESSAGE( "wine: could not load kernel32.dll, status %lx\n", status );
+            umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "kernel32.dll" );
             NtTerminateProcess( GetCurrentProcess(), status );
         }
         node_kernel32 = kernel32->ldr.DdagNode;
@@ -4730,6 +4746,7 @@ void loader_init( CONTEXT *context, void **entry )
         {
             ERR( "Importing dlls for %s failed, status %lx\n",
                  debugstr_w(NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer), status );
+            umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "imports" );
             NtTerminateProcess( GetCurrentProcess(), status );
         }
         imports_fixup_done = TRUE;
@@ -4761,6 +4778,7 @@ void loader_init( CONTEXT *context, void **entry )
         {
             ERR( "TLS init  failed when loading %s, status %lx\n",
                  debugstr_w(NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer), status );
+            umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "tls_init" );
             NtTerminateProcess( GetCurrentProcess(), status );
         }
         wm->ldr.Flags |= LDR_PROCESS_ATTACHED;  /* don't try to attach again */
@@ -4772,16 +4790,23 @@ void loader_init( CONTEXT *context, void **entry )
         {
             ERR( "Initializing system dll for %s failed, status %lx\n",
                  debugstr_w(NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer), status );
+            umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "system_dll_init" );
             NtTerminateProcess( GetCurrentProcess(), status );
         }
 
         if ((status = walk_node_dependencies( wm->ldr.DdagNode, context, process_attach )))
         {
+            char failed[96] = {0};
+            DWORD len;
+            if (last_failed_modref)
+                RtlUnicodeToUTF8N( failed, sizeof(failed) - 1, &len, last_failed_modref->ldr.BaseDllName.Buffer,
+                                   last_failed_modref->ldr.BaseDllName.Length );
             if (last_failed_modref)
                 ERR( "%s failed to initialize, aborting\n",
                      debugstr_w(last_failed_modref->ldr.BaseDllName.Buffer) + 1 );
             ERR( "Initializing dlls for %s failed, status %lx\n",
                  debugstr_w(NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer), status );
+            umeshu_report( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, failed, "dll_init" );
             NtTerminateProcess( GetCurrentProcess(), status );
         }
         release_address_space();

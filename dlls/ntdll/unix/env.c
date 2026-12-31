@@ -57,6 +57,7 @@
 #include "winnls.h"
 #include "wine/condrv.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_unix.h"
 #include "unix_private.h"
 #include "locale_private.h"
 #include "error.h"
@@ -2003,6 +2004,7 @@ static RTL_USER_PROCESS_PARAMETERS *build_initial_params(void)
         (strpbrk( main_argv[1], "/\\" ) || (main_argv[1][0] && main_argv[1][1] == ':')))
     {
         MESSAGE( "wine: failed to open %s\n", debugstr_a(main_argv[1]) );
+        umeshu_diagnostic_send( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "load_main_exe" );
         NtTerminateProcess( GetCurrentProcess(), status );
     }
 
@@ -2137,6 +2139,7 @@ void init_startup_info(void)
     if (!NT_SUCCESS(status))
     {
         MESSAGE( "wine: failed to start %s: %x\n", debugstr_us(&nt_name), status );
+        umeshu_diagnostic_send( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "load_main_exe" );
         NtTerminateProcess( GetCurrentProcess(), status );
     }
 

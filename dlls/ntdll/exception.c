@@ -31,6 +31,7 @@
 #include "wine/exception.h"
 #include "wine/list.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_pe.h"
 #include "excpt.h"
 #include "ntdll_misc.h"
 
@@ -459,8 +460,15 @@ void WINAPI RtlSetUnhandledExceptionFilter( PRTL_EXCEPTION_FILTER filter )
  */
 LONG WINAPI call_unhandled_exception_filter( PEXCEPTION_POINTERS eptr )
 {
+    LONG result;
     if (!unhandled_exception_filter) return EXCEPTION_CONTINUE_SEARCH;
-    return unhandled_exception_filter( eptr );
+    result = unhandled_exception_filter( eptr );
+    /* All callers terminate the process only for EXCEPTION_EXECUTE_HANDLER.
+     * Continue-search reaches the Unix second-chance dispatcher instead. */
+    if (result == EXCEPTION_EXECUTE_HANDLER)
+        umeshu_report( UMESHU_DIAG_UNHANDLED_EXCEPTION, eptr->ExceptionRecord->ExceptionCode,
+                       (ULONG_PTR)eptr->ExceptionRecord->ExceptionAddress, NULL, NULL );
+    return result;
 }
 
 /*******************************************************************

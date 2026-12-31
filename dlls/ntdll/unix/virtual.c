@@ -90,6 +90,7 @@
 #include "wine/rbtree.h"
 #include "unix_private.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_unix.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(virtual);
 WINE_DECLARE_DEBUG_CHANNEL(module);
@@ -4389,6 +4390,11 @@ struct thread_data *virtual_alloc_first_thread_data(void)
     status = map_view( &view, user_shared_data, page_size, 0, VPROT_READ | VPROT_COMMITTED, 0, 0, 0 );
     if (status)
     {
+        struct umeshu_diagnostic event = {0};
+        event.kind = UMESHU_DIAG_GUEST_ADDRESS_SPACE_UNAVAILABLE;
+        event.status = status;
+        event.address = (ULONG_PTR)user_shared_data;
+        umeshu_diagnostic_emit( &event );
         ERR( "wine: failed to map the shared user data: %08x\n", status );
         exit(1);
     }

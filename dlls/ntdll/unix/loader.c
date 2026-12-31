@@ -88,6 +88,7 @@
 #include "unix_private.h"
 #include "wine/list.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_unix.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(module);
 
@@ -1050,6 +1051,14 @@ static NTSTATUS unwind_builtin_dll( void *args )
 #endif /* SO_DLLS_SUPPORTED */
 
 
+static NTSTATUS unixcall_umeshu_diagnostic( void *args )
+{
+    struct umeshu_diagnostic event = *(struct umeshu_diagnostic *)args;
+    event.pid = getpid();
+    umeshu_diagnostic_emit( &event );
+    return STATUS_SUCCESS;
+}
+
 static const unixlib_entry_t unix_call_funcs[] =
 {
     load_so_dll,
@@ -1060,6 +1069,7 @@ static const unixlib_entry_t unix_call_funcs[] =
     unixcall_wine_server_handle_to_fd,
     unixcall_wine_spawnvp,
     system_time_precise,
+    unixcall_umeshu_diagnostic,
 };
 
 
@@ -1078,6 +1088,7 @@ const unixlib_entry_t unix_call_wow64_funcs[] =
     wow64_wine_server_handle_to_fd,
     wow64_wine_spawnvp,
     system_time_precise,
+    unixcall_umeshu_diagnostic,
 };
 
 #endif  /* _WIN64 */
@@ -1517,7 +1528,11 @@ NTSTATUS load_main_exe( UNICODE_STRING *nt_name, USHORT load_machine )
     BOOL is_system_dir = is_system_dir_path( nt_name, &search_machine );
     enum loadorder loadorder = get_load_order( nt_name, is_system_dir, NULL );
 
-    if (loadorder == LO_DISABLED) NtTerminateProcess( GetCurrentProcess(), status );
+    if (loadorder == LO_DISABLED)
+    {
+        umeshu_diagnostic_send( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, NULL, "disabled_image" );
+        NtTerminateProcess( GetCurrentProcess(), status );
+    }
 
     InitializeObjectAttributes( &attr, nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );
     if (!get_nt_and_unix_names( &attr, &true_nt_name, &unix_name, FILE_OPEN, FALSE ))
@@ -1574,6 +1589,7 @@ NTSTATUS load_start_exe( UNICODE_STRING *nt_name )
                                &main_image_info, 0, 0, current_machine, 0, FALSE, 0 );
     if (!NT_SUCCESS(status))
     {
+        umeshu_diagnostic_send( UMESHU_DIAG_LOADER_INIT_FAILED, status, 0, "start.exe", "load_start_exe" );
         MESSAGE( "wine: failed to load start.exe: %x\n", status );
         NtTerminateProcess( GetCurrentProcess(), status );
     }

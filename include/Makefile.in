@@ -1150,6 +1150,10 @@ SOURCES = \
 	wine/strmbase.h \
 	wine/svcctl.idl \
 	wine/test.h \
+	wine/umeshu_audio_metrics.h \
+	wine/umeshu_diagnostic.h \
+	wine/umeshu_diagnostic_pe.h \
+	wine/umeshu_diagnostic_unix.h \
 	wine/unixlib.h \
 	wine/video_rect.h \
 	wine/vulkan.h \
