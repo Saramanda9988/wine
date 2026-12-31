@@ -3774,6 +3774,17 @@ void macdrv_view_release_metal_view(WineMetalView *view)
     }
 
     offscreen_layer.device = (id<MTLDevice>)device;
+    if (!hwnd)
+    {
+        /* A host-owned window consumes the completed drawable offscreen.
+         * The offscreen driver never starts AppKit's main-thread event loop. */
+        offscreen_layer.framebufferOnly = NO;
+        offscreen_layer.contentsScale = 1;
+        offscreen_layer.bounds = bounds;
+        offscreen_layer.drawableSize = bounds.size;
+        offscreen_layer.displaySyncEnabled = NO;
+        return self;
+    }
     offscreen_layer.framebufferOnly = YES;
     offscreen_layer.magnificationFilter = kCAFilterNearest;
     offscreen_layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
@@ -3807,6 +3818,13 @@ void macdrv_view_release_metal_view(WineMetalView *view)
 
 - (void) dealloc
 {
+    if (!hwnd)
+    {
+        [offscreen_layer release];
+        if (device) macdrv_release_metal_device(device);
+        [super dealloc];
+        return;
+    }
     if (context_id) macdrv_release_remote_layer(hwnd, context_id);
     CAContext *context = remote_context;
     CAMetalLayer *layer = offscreen_layer;
@@ -3851,6 +3869,18 @@ CAMetalLayer *macdrv_swapchain_get_layer(id<WineMetalSwapChain> swapchain)
 bool macdrv_resize_swapchain(id<WineMetalSwapChain> swapchain, CGSize size)
 {
     __block bool success = false;
+
+    if (umeshu_bridge_is_active())
+    {
+        CAMetalLayer *layer = [swapchain layer];
+        if (!layer) return false;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.bounds = CGRectMake(0, 0, size.width, size.height);
+        layer.drawableSize = size;
+        [CATransaction commit];
+        return CGSizeEqualToSize(layer.drawableSize, size);
+    }
 
     OnMainThread(^{
         CAMetalLayer *layer = [swapchain layer];

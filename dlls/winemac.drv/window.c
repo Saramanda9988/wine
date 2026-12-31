@@ -1114,7 +1114,7 @@ static void macdrv_client_surface_update(struct client_surface *client)
 
     TRACE("%s\n", debugstr_client_surface(client));
 
-    if (!(data = get_win_data(toplevel))) return;
+    if (!surface->cocoa_view || !(data = get_win_data(toplevel))) return;
     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
     macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
     release_win_data(data);
@@ -1127,7 +1127,7 @@ static void macdrv_client_surface_present(struct client_surface *client, HDC hdc
 
     TRACE("%s\n", debugstr_client_surface(client));
 
-    if (!(data = get_win_data(surface->client.hwnd))) return;
+    if (!surface->cocoa_view || !(data = get_win_data(surface->client.hwnd))) return;
     if (data->client_view != surface->cocoa_view)
     {
         if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
@@ -1157,6 +1157,7 @@ static struct macdrv_client_surface *create_client_surface(HWND hwnd, int pixel_
     struct macdrv_client_surface *surface;
 
     if (!(surface = client_surface_create(&macdrv_client_surface_funcs, hwnd, pixel_format, raw))) return NULL;
+    if (umeshu_bridge_is_active()) return surface;
     if (!(surface->cocoa_view = macdrv_create_view(cgrect_from_rect(surface->client.monitor_rect))))
     {
         client_surface_release(&surface->client);
@@ -1182,7 +1183,15 @@ static bool acquire_metal_swapchain(struct macdrv_client_surface *surface, MTLDe
 
     if (surface->metal_swapchain) return true;
 
-    if ((data = get_win_data(hwnd)))
+    if (umeshu_bridge_is_active())
+    {
+        RECT rect;
+        if (!NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI))) return false;
+        /* A NULL destination creates a standalone layer without a CAContext
+         * or a Cocoa window. The graphics producer forwards completed frames. */
+        surface->metal_swapchain = macdrv_create_offscreen_swapchain(NULL, cgrect_from_rect(rect), device);
+    }
+    else if ((data = get_win_data(hwnd)))
     {
         release_win_data(data);
         surface->metal_swapchain = macdrv_create_view_swapchain(surface->cocoa_view, device);
@@ -1237,7 +1246,7 @@ static void *metal_acquire_surface(void *hwnd, void *device, void **out_layer)
     if (!(toplevel = NtUserGetAncestor(hwnd, GA_ROOT))) return NULL;
     if (process == GetCurrentProcessId())
     {
-        if (!macdrv_get_cocoa_window(toplevel, FALSE)) return NULL;
+        if (!umeshu_bridge_is_active() && !macdrv_get_cocoa_window(toplevel, FALSE)) return NULL;
     }
     else if (toplevel != hwnd) return NULL;
 
