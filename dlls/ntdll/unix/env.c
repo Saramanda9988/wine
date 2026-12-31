@@ -358,6 +358,9 @@ static BOOL is_ignored_env_var( const char *var )
             STARTS_WITH( var, "SDL_VIDEODRIVER=" ) ||
             STARTS_WITH( var, "SDL_VIDEO_DRIVER=" ) ||
             STARTS_WITH( var, "WAYLAND_DISPLAY=" ) ||
+            /* Only the Unix DXVK bridge implements this driver. Keep it in
+             * environ for WoW64 children, never select it in Windows DXVK. */
+            !strcmp( var, "DXVK_WSI_DRIVER=Umeshu" ) ||
             STARTS_WITH( var, "VK_" ));
 }
 
