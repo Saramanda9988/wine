@@ -30,6 +30,7 @@
 #include "user_private.h"
 #include "resources.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_pe.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dialog);
 WINE_DECLARE_DEBUG_CHANNEL(msgbox);
@@ -541,6 +542,9 @@ INT WINAPI MessageBoxIndirectW( LPMSGBOXPARAMSW msgbox )
     }
 
     NtUserModifyUserStartupInfoFlags( STARTF_USESHOWWINDOW, 0 );
+    /* Do not transmit the title or body, which can contain user data. */
+    if ((msgbox->dwStyle & MB_ICONMASK) == MB_ICONERROR)
+        umeshu_report( UMESHU_DIAG_ERROR_DIALOG, msgbox->dwStyle, 0, "user32.dll", "MessageBox" );
     ret=DialogBoxIndirectParamW(msgbox->hInstance, tmplate,
                                 msgbox->hwndOwner, MSGBOX_DlgProc, (LPARAM)msgbox);
 

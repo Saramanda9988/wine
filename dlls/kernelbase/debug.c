@@ -37,6 +37,7 @@
 #include "wine/asm.h"
 #include "kernelbase.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_pe.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(seh);
 WINE_DECLARE_DEBUG_CHANNEL(winedbg);
@@ -351,7 +352,10 @@ void WINAPI DECLSPEC_HOTPATCH RaiseFailFastException( EXCEPTION_RECORD *record, 
     WARN( "(%p, %p, %lx)\n", record, context, flags );
 
     if (flags & FAIL_FAST_NO_HARD_ERROR_DLG)
+    {
+        umeshu_report( UMESHU_DIAG_FAIL_FAST, STATUS_FAIL_FAST_EXCEPTION, 0, NULL, NULL );
         TerminateProcess( GetCurrentProcess(), STATUS_FAIL_FAST_EXCEPTION );
+    }
 
     if (!context)
     {
