@@ -27,6 +27,7 @@
 
 #include "config.h"
 #include "macdrv.h"
+#include "umeshu_macdrv_metal.h"
 
 #include <IOKit/pwr_mgt/IOPMLib.h>
 
@@ -1151,24 +1152,30 @@ struct macdrv_client_surface *impl_from_client_surface(struct client_surface *cl
     return CONTAINING_RECORD(client, struct macdrv_client_surface, client);
 }
 
-struct client_surface *macdrv_CreateClientSurface(HWND hwnd, int pixel_format, BOOL raw)
+static struct macdrv_client_surface *create_client_surface(HWND hwnd, int pixel_format, BOOL raw)
 {
     struct macdrv_client_surface *surface;
 
-    surface = client_surface_create(&macdrv_client_surface_funcs, hwnd, pixel_format, raw);
-    surface->cocoa_view = macdrv_create_view(cgrect_from_rect(surface->client.monitor_rect));
-    macdrv_set_view_hidden(surface->cocoa_view, TRUE);
-
-    if (surface)
+    if (!(surface = client_surface_create(&macdrv_client_surface_funcs, hwnd, pixel_format, raw))) return NULL;
+    if (!(surface->cocoa_view = macdrv_create_view(cgrect_from_rect(surface->client.monitor_rect))))
     {
-        macdrv_client_surface_update(&surface->client);
-        macdrv_client_surface_present(&surface->client, 0);
+        client_surface_release(&surface->client);
+        return NULL;
     }
+    macdrv_client_surface_update(&surface->client);
+    return surface;
+}
 
+struct client_surface *macdrv_CreateClientSurface(HWND hwnd, int pixel_format, BOOL raw)
+{
+    struct macdrv_client_surface *surface = create_client_surface(hwnd, pixel_format, raw);
+
+    if (!surface) return NULL;
+    macdrv_client_surface_present(&surface->client, 0);
     return &surface->client;
 }
 
-bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface *surface)
+static bool acquire_metal_swapchain(struct macdrv_client_surface *surface, MTLDevice_id device)
 {
     HWND hwnd = surface->client.hwnd;
     struct macdrv_win_data *data;
@@ -1178,7 +1185,7 @@ bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface 
     if ((data = get_win_data(hwnd)))
     {
         release_win_data(data);
-        surface->metal_swapchain = macdrv_create_view_swapchain(surface->cocoa_view);
+        surface->metal_swapchain = macdrv_create_view_swapchain(surface->cocoa_view, device);
     }
     else
     {
@@ -1191,11 +1198,94 @@ bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface 
         }
 
         if (!NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI))) return false;
-        surface->metal_swapchain = macdrv_create_offscreen_swapchain(hwnd, cgrect_from_rect(rect));
+        surface->metal_swapchain = macdrv_create_offscreen_swapchain(hwnd, cgrect_from_rect(rect), device);
     }
 
     return surface->metal_swapchain != NULL;
 }
+
+bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface *surface)
+{
+    return acquire_metal_swapchain(surface, NULL);
+}
+
+/* The opaque handle is the driver surface itself. Its client owns the HWND
+ * association and its destroy callback releases the swapchain. */
+static void *metal_get_layer(void *handle)
+{
+    struct macdrv_client_surface *surface = handle;
+
+    return surface ? macdrv_swapchain_get_layer(surface->metal_swapchain) : NULL;
+}
+
+static void metal_release_surface(void *handle)
+{
+    struct macdrv_client_surface *surface = handle;
+
+    if (surface) client_surface_release(&surface->client);
+}
+
+static void *metal_acquire_surface(void *hwnd, void *device, void **out_layer)
+{
+    struct macdrv_client_surface *surface;
+    HWND toplevel;
+    DWORD process;
+
+    if (!out_layer) return NULL;
+    *out_layer = NULL;
+    if (!hwnd || !device || !NtUserGetWindowThread(hwnd, &process)) return NULL;
+    if (!(toplevel = NtUserGetAncestor(hwnd, GA_ROOT))) return NULL;
+    if (process == GetCurrentProcessId())
+    {
+        if (!macdrv_get_cocoa_window(toplevel, FALSE)) return NULL;
+    }
+    else if (toplevel != hwnd) return NULL;
+
+    if (!(surface = create_client_surface(hwnd, 0, TRUE))) return NULL;
+    if (!acquire_metal_swapchain(surface, device) || !(*out_layer = metal_get_layer(surface)))
+    {
+        metal_release_surface(surface);
+        return NULL;
+    }
+
+    /* Leave the previous client visible until the new layer is ready. */
+    macdrv_client_surface_present(&surface->client, 0);
+    return surface;
+}
+
+static int metal_resize_surface(void *handle, uint32_t width, uint32_t height)
+{
+    struct macdrv_client_surface *surface = handle;
+
+    if (!surface || !width || !height || !NtUserIsWindow(surface->client.hwnd)) return -1;
+
+    /* Refresh the view's monitor rect before setting the drawable size. */
+    client_surface_present(&surface->client);
+    return macdrv_resize_swapchain(surface->metal_swapchain, CGSizeMake(width, height)) ? 0 : -1;
+}
+
+static int metal_get_client_size(void *hwnd, uint32_t *width, uint32_t *height)
+{
+    RECT rect;
+
+    if (!hwnd || !width || !height) return -1;
+    if (!NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI))) return -1;
+    if (rect.right < rect.left || rect.bottom < rect.top) return -1;
+    *width = (uint32_t)rect.right - rect.left;
+    *height = (uint32_t)rect.bottom - rect.top;
+    return 0;
+}
+
+__attribute__((visibility("default"))) const struct umeshu_macdrv_metal_api_v1 umeshu_macdrv_metal_v1 =
+{
+    .version = UMESHU_MACDRV_METAL_ABI_VERSION,
+    .struct_size = sizeof(struct umeshu_macdrv_metal_api_v1),
+    .acquire_surface = metal_acquire_surface,
+    .release_surface = metal_release_surface,
+    .get_metal_layer = metal_get_layer,
+    .resize_surface = metal_resize_surface,
+    .get_client_size = metal_get_client_size,
+};
 
 /**********************************************************************
  *              SetDesktopWindow   (MACDRV.@)
@@ -1586,9 +1676,9 @@ LRESULT macdrv_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 
-void macdrv_create_remote_layer(void* hwnd_ptr, unsigned int context_id)
+bool macdrv_create_remote_layer(void* hwnd_ptr, unsigned int context_id)
 {
-    NtUserPostMessage((HWND)hwnd_ptr, WM_MACDRV_CREATE_REMOTE_LAYER, 0, context_id);
+    return NtUserPostMessage((HWND)hwnd_ptr, WM_MACDRV_CREATE_REMOTE_LAYER, 0, context_id);
 }
 
 

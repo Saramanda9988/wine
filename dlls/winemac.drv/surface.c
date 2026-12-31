@@ -48,6 +48,10 @@ struct macdrv_window_surface
     IOSurfaceRef            front_buffer;
     IOSurfaceRef            back_buffer;
     vImage_Buffer           shape_mask;
+    RECT                    prev_dirty;
+    BOOL                    full_dirty;
+    bool                    use_alpha;
+    bool                    use_mask;
 };
 
 static struct macdrv_window_surface *get_mac_surface(struct window_surface *surface);
@@ -115,6 +119,44 @@ static void update_shape(vImage_Buffer *shape_mask, const BITMAPINFO *shape_info
     }
 }
 
+static vImage_Buffer pixel_region(void *base, size_t stride, const RECT *area)
+{
+    vImage_Buffer region;
+
+    region.data = (BYTE *)base + area->top * stride + area->left * sizeof(DWORD);
+    region.rowBytes = stride;
+    region.width = area->right - area->left;
+    region.height = area->bottom - area->top;
+    return region;
+}
+
+static vImage_Error copy_pixels(struct macdrv_window_surface *surface, IOSurfaceRef buffer,
+                               const RECT *area, const BITMAPINFO *info, const void *bits,
+                               bool use_alpha, bool use_mask)
+{
+    size_t stride = info->bmiHeader.biSizeImage / abs(info->bmiHeader.biHeight);
+    vImage_Buffer src = pixel_region((void *)bits, stride, area);
+    vImage_Buffer dst = pixel_region(IOSurfaceGetBaseAddress(buffer), IOSurfaceGetBytesPerRow(buffer), area);
+    vImage_Buffer mask;
+    vImage_Error err;
+
+    /* update_shape expands each bit to a DWORD, with its own padded stride. */
+    if (use_mask) mask = pixel_region(surface->shape_mask.data, surface->shape_mask.rowBytes, area);
+    if (use_alpha)
+    {
+        err = vImageClipToAlpha_BGRA8888(&src, &dst, kvImageNoFlags);
+        if (err || !use_mask) return err;
+
+        /* The mask repeats 0 or 255 across BGRA, so bytewise clipping clears whole pixels. */
+        dst.width *= 4;
+        mask.width *= 4;
+        return vImageClipToAlpha_Planar8(&dst, &mask, &dst, kvImageNoFlags);
+    }
+    if (!use_mask) return vImageOverwriteChannelsWithScalar_ARGB8888(255, &src, &dst, 0x1, kvImageNoFlags);
+    if ((err = vImageSelectChannels_ARGB8888(&mask, &src, &dst, 0x1, kvImageNoFlags))) return err;
+    return vImageClipToAlpha_BGRA8888(&dst, &dst, kvImageNoFlags);
+}
+
 /***********************************************************************
  *              macdrv_surface_flush
  */
@@ -123,53 +165,62 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
                                  const BITMAPINFO *shape_info, const void *shape_bits)
 {
     struct macdrv_window_surface *surface = get_mac_surface(window_surface);
-    IOSurfaceRef io_surface = surface->back_buffer;
+    IOSurfaceRef io_surface = surface->back_buffer ? surface->back_buffer : surface->front_buffer;
     bool use_alpha = !!window_surface->alpha_mask;
+    bool use_mask = shape_bits && (!use_alpha || window_surface->shape_region ||
+                                   window_surface->color_key != CLR_INVALID);
+    bool double_buffered = surface->front_buffer && surface->front_buffer != io_surface;
     struct macdrv_win_data *data;
-    vImage_Buffer src = {
-        .data = (void *)color_bits,
-        .height = IOSurfaceGetHeight(io_surface),
-        .width = IOSurfaceGetWidth(io_surface),
-        .rowBytes = color_info->bmiHeader.biSizeImage / abs(color_info->bmiHeader.biHeight),
-    };
-    vImage_Buffer dst = {
-        .data = IOSurfaceGetBaseAddress(io_surface),
-        .height = src.height,
-        .width = src.width,
-        .rowBytes = IOSurfaceGetBytesPerRow(io_surface),
-    };
+    RECT bounds, current, area;
+    vImage_Error err;
 
-    if (shape_changed && shape_bits) update_shape(&surface->shape_mask, shape_info, shape_bits);
-
-    IOSurfaceLock(io_surface, 0, NULL);
-    if (use_alpha)
+    /* On creation or retry, also restore the window's shape notification. */
+    if (surface->full_dirty) shape_changed = TRUE;
+    if (!dirty || shape_changed || use_alpha != surface->use_alpha || use_mask != surface->use_mask)
+        surface->full_dirty = TRUE;
+    if (!io_surface)
     {
-        vImageClipToAlpha_BGRA8888(&src, &dst, kvImageNoFlags);
-        if (shape_bits &&
-            (window_surface->shape_region || window_surface->color_key != CLR_INVALID))
-        {
-            vImage_Buffer bytes = dst, mask = surface->shape_mask;
+        surface->full_dirty = TRUE;
+        return FALSE;
+    }
+    SetRect(&bounds, 0, 0, IOSurfaceGetWidth(io_surface), IOSurfaceGetHeight(io_surface));
+    if (surface->full_dirty && use_mask) update_shape(&surface->shape_mask, shape_info, shape_bits);
 
-            /* The mask repeats 0 or 255 across BGRA, so bytewise clipping clears whole pixels. */
-            bytes.width *= 4;
-            mask.width *= 4;
-            vImageClipToAlpha_Planar8(&bytes, &mask, &bytes, kvImageNoFlags);
+    if (surface->full_dirty) current = bounds;
+    else if (!intersect_rect(&current, dirty, &bounds)) SetRectEmpty(&current);
+
+    /* The back buffer is one presentation behind the front. Only this
+     * frame's damage (including a forced full refresh) carries over. */
+    area = current;
+    if (double_buffered && !IsRectEmpty(&surface->prev_dirty))
+    {
+        if (IsRectEmpty(&current)) area = surface->prev_dirty;
+        else
+        {
+            area.left = min(area.left, surface->prev_dirty.left);
+            area.top = min(area.top, surface->prev_dirty.top);
+            area.right = max(area.right, surface->prev_dirty.right);
+            area.bottom = max(area.bottom, surface->prev_dirty.bottom);
         }
     }
-    else if (!shape_bits)
+    if (intersect_rect(&area, &area, &bounds))
     {
-        vImageOverwriteChannelsWithScalar_ARGB8888(255, &src, &dst, 0x1, kvImageNoFlags);
+        /* A failed copy must be retried in full before publishing this buffer. */
+        surface->full_dirty = TRUE;
+        if (IOSurfaceLock(io_surface, 0, NULL)) return FALSE;
+        err = copy_pixels(surface, io_surface, &area, color_info, color_bits, use_alpha, use_mask);
+        if (IOSurfaceUnlock(io_surface, 0, NULL) || err) return FALSE;
     }
-    else
-    {
-        vImageSelectChannels_ARGB8888(&surface->shape_mask, &src, &dst, 0x1, kvImageNoFlags);
-        vImageClipToAlpha_BGRA8888(&dst, &dst, kvImageNoFlags);
-    }
-    IOSurfaceUnlock(io_surface, 0, NULL);
 
-    surface->back_buffer = surface->front_buffer;
+    surface->prev_dirty = current;
+    surface->full_dirty = FALSE;
+    surface->use_alpha = use_alpha;
+    surface->use_mask = use_mask;
+    if (IsRectEmpty(&current)) return TRUE;
+
+    if (io_surface != surface->front_buffer) surface->back_buffer = surface->front_buffer;
     surface->front_buffer = io_surface;
-    macdrv_window_set_io_surface(surface->window, io_surface, cgrect_from_rect(*rect), cgrect_from_rect(*dirty));
+    macdrv_window_set_io_surface(surface->window, io_surface, cgrect_from_rect(*rect), cgrect_from_rect(current));
 
     if (shape_changed) macdrv_window_shape_changed(surface->window, !!shape_bits);
 
@@ -198,7 +249,7 @@ static void macdrv_surface_destroy(struct window_surface *window_surface)
 
     TRACE("freeing %p\n", surface);
     free(surface->shape_mask.data);
-    if (surface->back_buffer) CFRelease(surface->back_buffer);
+    if (surface->back_buffer && surface->back_buffer != surface->front_buffer) CFRelease(surface->back_buffer);
     if (surface->front_buffer) CFRelease(surface->front_buffer);
 }
 
@@ -268,6 +319,7 @@ static struct window_surface *create_surface(HWND hwnd, WineWindow *window, cons
         surface->window = window;
         surface->front_buffer = io_surface1;
         surface->back_buffer = io_surface2;
+        surface->full_dirty = TRUE;
         if (vImageBuffer_Init(&surface->shape_mask, height, width, 32, kvImageNoFlags))
         {
             window_surface_release(window_surface);
@@ -291,7 +343,8 @@ BOOL macdrv_CreateWindowSurface(HWND hwnd, BOOL layered, const RECT *surface_rec
 
     TRACE("hwnd %p, layered %u, surface_rect %s, surface %p\n", hwnd, layered, wine_dbgstr_rect(surface_rect), surface);
 
-    if ((previous = *surface) && previous->funcs == &macdrv_surface_funcs) return TRUE;
+    if ((previous = *surface) && previous->funcs == &macdrv_surface_funcs &&
+        EqualRect(&previous->rect, surface_rect)) return TRUE;
     if (!(data = get_win_data(hwnd))) return TRUE; /* use default surface */
     if (previous) window_surface_release(previous);
 

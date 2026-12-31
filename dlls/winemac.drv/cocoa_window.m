@@ -567,6 +567,7 @@ static inline BOOL stage_manager_enabled(void)
         if (_metalView) return _metalView;
 
         WineMetalView* view = [[WineMetalView alloc] initWithFrame:[self bounds] device:device];
+        if (!view) return nil;
         [view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
         [self setAutoresizesSubviews:YES];
         [self addSubview:view positioned:NSWindowBelow relativeTo:nil];
@@ -3465,6 +3466,7 @@ WineContentView *macdrv_create_view(CGRect rect)
         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
 
         view = [[WineContentView alloc] initWithFrame:NSRectFromCGRect(cgrect_mac_from_win(rect))];
+        if (!view) return;
         [view setAutoresizingMask:NSViewNotSizable];
         [view setHidden:YES];
 #pragma clang diagnostic push
@@ -3693,18 +3695,19 @@ void macdrv_view_release_metal_view(WineMetalView *view)
     WineMetalView *metal_view;
 }
 
-- (instancetype) initWithView:(WineContentView *)view;
+- (instancetype) initWithView:(WineContentView *)view device:(id<MTLDevice>)newDevice;
 
 @end
 
 @implementation WineMetalViewSwapChain
 
-- (instancetype) initWithView:(WineContentView *)view
+- (instancetype) initWithView:(WineContentView *)view device:(id<MTLDevice>)newDevice
 {
     self = [super init];
     if (!self) return nil;
 
-    if (!(device = macdrv_create_metal_device()))
+    device = newDevice ? [newDevice retain] : macdrv_create_metal_device();
+    if (!device)
     {
         [self release];
         return nil;
@@ -3742,19 +3745,20 @@ void macdrv_view_release_metal_view(WineMetalView *view)
     CAContextID context_id;
 }
 
-- (instancetype) initWithHwnd:(void*)hwnd bounds:(CGRect)bounds;
+- (instancetype) initWithHwnd:(void*)hwnd bounds:(CGRect)bounds device:(id<MTLDevice>)newDevice;
 
 @end
 
 @implementation WineCAContextSwapChain
 
-- (instancetype) initWithHwnd:(void*)newHwnd bounds:(CGRect)bounds
+- (instancetype) initWithHwnd:(void*)newHwnd bounds:(CGRect)bounds device:(id<MTLDevice>)newDevice
 {
     self = [super init];
     if (!self) return nil;
 
     hwnd = newHwnd;
-    if (!(device = macdrv_create_metal_device()))
+    device = newDevice ? [newDevice retain] : macdrv_create_metal_device();
+    if (!device)
     {
         [self release];
         return nil;
@@ -3786,13 +3790,13 @@ void macdrv_view_release_metal_view(WineMetalView *view)
         context_id = [remote_context contextId];
     });
 
-    if (!remote_context || !context_id)
+    if (!context_id || !macdrv_create_remote_layer(hwnd, context_id))
     {
+        context_id = 0;
         [self release];
         return nil;
     }
 
-    macdrv_create_remote_layer(hwnd, context_id);
     return self;
 }
 
@@ -3820,19 +3824,19 @@ void macdrv_view_release_metal_view(WineMetalView *view)
 
 @end
 
-id<WineMetalSwapChain> macdrv_create_view_swapchain(WineContentView *view)
+id<WineMetalSwapChain> macdrv_create_view_swapchain(WineContentView *view, id<MTLDevice> device)
 {
 @autoreleasepool
 {
-    return [[WineMetalViewSwapChain alloc] initWithView:view];
+    return [[WineMetalViewSwapChain alloc] initWithView:view device:device];
 }
 }
 
-id<WineMetalSwapChain> macdrv_create_offscreen_swapchain(void* hwnd, CGRect bounds)
+id<WineMetalSwapChain> macdrv_create_offscreen_swapchain(void* hwnd, CGRect bounds, id<MTLDevice> device)
 {
 @autoreleasepool
 {
-    return [[WineCAContextSwapChain alloc] initWithHwnd:hwnd bounds:bounds];
+    return [[WineCAContextSwapChain alloc] initWithHwnd:hwnd bounds:bounds device:device];
 }
 }
 
@@ -3842,6 +3846,26 @@ CAMetalLayer *macdrv_swapchain_get_layer(id<WineMetalSwapChain> swapchain)
 {
     return [swapchain layer];
 }
+}
+
+bool macdrv_resize_swapchain(id<WineMetalSwapChain> swapchain, CGSize size)
+{
+    __block bool success = false;
+
+    OnMainThread(^{
+        CAMetalLayer *layer = [swapchain layer];
+        if (!layer) return;
+
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        /* AppKit sizes view-backed layers. The remote layer has no view. */
+        if ([swapchain isKindOfClass:[WineCAContextSwapChain class]])
+            layer.bounds = cgrect_mac_from_win(CGRectMake(0, 0, size.width, size.height));
+        layer.drawableSize = size;
+        [CATransaction commit];
+        success = CGSizeEqualToSize(layer.drawableSize, size);
+    });
+    return success;
 }
 
 void macdrv_destroy_swapchain(id<WineMetalSwapChain> swapchain)

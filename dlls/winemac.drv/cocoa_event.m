@@ -446,6 +446,12 @@ void OnMainThread(dispatch_block_t block)
     dispatch_semaphore_t semaphore = NULL;
     __block BOOL finished;
 
+    if ([NSThread isMainThread])
+    {
+        block();
+        return;
+    }
+
     if (!queue)
     {
         semaphore = dispatch_semaphore_create(0);
