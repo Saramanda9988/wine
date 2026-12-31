@@ -23,11 +23,14 @@
 
 #include "ddraw_private.h"
 #include "ddrawi.h"
+#include "winternl.h"
 #include "d3dhal.h"
 
 #include "wine/exception.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(ddraw);
+
+static void ddraw_resize_fullscreen_window(struct ddraw *ddraw, HWND window);
 
 static const struct ddraw *exclusive_ddraw;
 static HWND exclusive_window;
@@ -1090,6 +1093,7 @@ static HRESULT WINAPI ddraw7_SetDisplayMode(IDirectDraw7 *iface, DWORD width, DW
     struct ddraw *ddraw = impl_from_IDirectDraw7(iface);
     struct wined3d_display_mode mode;
     enum wined3d_format_id format;
+    HWND device_window = NULL;
     RECT clip_rect;
     HRESULT hr;
 
@@ -1149,6 +1153,9 @@ static HRESULT WINAPI ddraw7_SetDisplayMode(IDirectDraw7 *iface, DWORD width, DW
             else
                 ddrawformat_from_wined3dformat(&ddraw->primary->surface_desc.ddpfPixelFormat, mode.format_id);
         }
+        else if ((ddraw->cooperative_level & (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | DDSCL_NOWINDOWCHANGES))
+                == (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN))
+            device_window = ddraw->swapchain_window;
         ddraw->flags |= DDRAW_RESTORE_MODE;
 
         if (ddraw->cooperative_level & DDSCL_EXCLUSIVE)
@@ -1161,6 +1168,10 @@ static HRESULT WINAPI ddraw7_SetDisplayMode(IDirectDraw7 *iface, DWORD width, DW
     InterlockedCompareExchange(&ddraw->device_state, DDRAW_DEVICE_STATE_NOT_RESTORED, DDRAW_DEVICE_STATE_OK);
 
     wined3d_mutex_unlock();
+
+    /* An unchanged mode generates no WM_DISPLAYCHANGE. Window messages
+     * can re-enter DirectDraw, so finish changing state and unlock first. */
+    if (device_window) ddraw_resize_fullscreen_window(ddraw, device_window);
 
     return hr_ddraw_from_wined3d(hr);
 }
@@ -2194,35 +2205,57 @@ static HRESULT WINAPI ddraw1_FlipToGDISurface(IDirectDraw *iface)
  *
  * This method allows applications to get in sync with the vertical blank
  * interval.
- * The wormhole demo in the DirectX 7 sdk uses this call, and it doesn't
- * redraw the screen, most likely because of this stub
- *
- * Parameters:
- *  Flags: one of DDWAITVB_BLOCKBEGIN, DDWAITVB_BLOCKBEGINEVENT
- *         or DDWAITVB_BLOCKEND
- *  h: Not used, according to MSDN
- *
- * Returns:
- *  Always returns DD_OK
- *
  *****************************************************************************/
-static HRESULT WINAPI ddraw7_WaitForVerticalBlank(IDirectDraw7 *iface, DWORD Flags, HANDLE event)
+static HRESULT WINAPI ddraw7_WaitForVerticalBlank(IDirectDraw7 *iface, DWORD flags, HANDLE event)
 {
-    static BOOL hide;
+    struct ddraw *ddraw = impl_from_IDirectDraw7(iface);
+    struct wined3d_raster_status raster;
+    struct wined3d_display_mode mode;
+    LARGE_INTEGER freq, start, now, delay;
+    LONGLONG frame, phase, blank, ticks;
+    HRESULT hr;
 
-    TRACE("iface %p, flags %#lx, event %p.\n", iface, Flags, event);
+    TRACE("iface %p, flags %#lx, event %p.\n", iface, flags, event);
 
-    /* This function is called often, so print the fixme only once */
-    if(!hide)
+    if (flags == DDWAITVB_BLOCKBEGINEVENT)
+        return !event || event == INVALID_HANDLE_VALUE ? DDERR_INVALIDPARAMS : DDERR_UNSUPPORTED;
+    if (flags != DDWAITVB_BLOCKBEGIN && flags != DDWAITVB_BLOCKEND)
+        return DDERR_INVALIDPARAMS;
+
+    if (!QueryPerformanceFrequency(&freq) || !QueryPerformanceCounter(&start))
+        return DDERR_GENERIC;
+
+    wined3d_mutex_lock();
+    hr = wined3d_output_get_display_mode(ddraw->wined3d_output, &mode, NULL);
+    if (SUCCEEDED(hr))
+        hr = wined3d_output_get_raster_status(ddraw->wined3d_output, &raster);
+    wined3d_mutex_unlock();
+    if (FAILED(hr)) return hr_ddraw_from_wined3d(hr);
+
+    /* Match wined3d_output_get_raster_status(): QPC frames with 20 blank
+     * scan lines. Wait for the next edge even if already in that phase. */
+    frame = freq.QuadPart / (mode.refresh_rate ? mode.refresh_rate : 60);
+    if (!frame) return DDERR_GENERIC;
+    phase = start.QuadPart % frame;
+    blank = frame / (mode.height + 20LL) * mode.height;
+    ticks = frame - phase;
+    if (flags == DDWAITVB_BLOCKBEGIN)
     {
-        FIXME("iface %p, flags %#lx, event %p stub!\n", iface, Flags, event);
-        hide = TRUE;
+        if (phase < blank)
+            ticks = raster.in_vblank ? 0 : blank - phase;
+        else
+            ticks += blank;
     }
 
-    /* MSDN says DDWAITVB_BLOCKBEGINEVENT is not supported */
-    if(Flags & DDWAITVB_BLOCKBEGINEVENT)
-        return DDERR_UNSUPPORTED; /* unchecked */
-
+    /* Account for time spent querying the driver. Never poll a stalled
+     * raster, or sleep with the wined3d mutex held. */
+    if (!QueryPerformanceCounter(&now)) return DDERR_GENERIC;
+    ticks -= now.QuadPart - start.QuadPart;
+    if (ticks > 0)
+    {
+        delay.QuadPart = -max(1, ticks * 10000000 / freq.QuadPart);
+        NtDelayExecution(FALSE, &delay);
+    }
     return DD_OK;
 }
 
@@ -5006,6 +5039,24 @@ static void CDECL device_parent_wined3d_device_created(struct wined3d_device_par
     TRACE("device_parent %p, device %p.\n", device_parent, device);
 }
 
+static void ddraw_resize_fullscreen_window(struct ddraw *ddraw, HWND window)
+{
+    struct wined3d_output_desc output_desc;
+    RECT current, *r = &output_desc.desktop_rect;
+
+    if (InterlockedExchange(&ddraw->resizing_window, TRUE)) return;
+    if (FAILED(wined3d_output_get_desc(ddraw->wined3d_output, &output_desc)))
+        ERR("Failed to get output description.\n");
+    else if (!GetWindowRect(window, &current) || !EqualRect(&current, r))
+    {
+        TRACE("Resizing window %p to %s.\n", window, wine_dbgstr_rect(r));
+        if (!SetWindowPos(window, HWND_TOP, r->left, r->top,
+                r->right - r->left, r->bottom - r->top, SWP_SHOWWINDOW | SWP_NOACTIVATE))
+            ERR("Failed to resize window.\n");
+    }
+    InterlockedExchange(&ddraw->resizing_window, FALSE);
+}
+
 /* This is run from device_process_message() in wined3d, we can't take the
  * wined3d mutex. */
 /* FIXME: We only get mode change notifications in exclusive mode, but we
@@ -5013,29 +5064,14 @@ static void CDECL device_parent_wined3d_device_created(struct wined3d_device_par
 static void CDECL device_parent_mode_changed(struct wined3d_device_parent *device_parent)
 {
     struct ddraw *ddraw = ddraw_from_device_parent(device_parent);
-    struct wined3d_output_desc output_desc;
-    RECT *r;
 
     TRACE("device_parent %p.\n", device_parent);
 
     if (!(ddraw->cooperative_level & DDSCL_EXCLUSIVE) || !ddraw->swapchain_window)
-    {
-        TRACE("Nothing to resize.\n");
         return;
-    }
 
-    if (FAILED(wined3d_output_get_desc(ddraw->wined3d_output, &output_desc)))
-    {
-        ERR("Failed to get output description.\n");
-        return;
-    }
-
-    r = &output_desc.desktop_rect;
-    TRACE("Resizing window %p to %s.\n", ddraw->swapchain_window, wine_dbgstr_rect(r));
-
-    if (!SetWindowPos(ddraw->swapchain_window, HWND_TOP, r->left, r->top,
-                      r->right - r->left, r->bottom - r->top, SWP_SHOWWINDOW | SWP_NOACTIVATE))
-        ERR("Failed to resize window.\n");
+    if (!(ddraw->cooperative_level & DDSCL_NOWINDOWCHANGES))
+        ddraw_resize_fullscreen_window(ddraw, ddraw->swapchain_window);
 
     InterlockedCompareExchange(&ddraw->device_state, DDRAW_DEVICE_STATE_NOT_RESTORED, DDRAW_DEVICE_STATE_OK);
 }

@@ -99,6 +99,7 @@ struct ddraw
     struct wined3d_device_context *immediate_context;
     DWORD flags;
     LONG device_state;
+    LONG resizing_window;
 
     struct ddraw_surface *primary;
     RECT primary_lock;
