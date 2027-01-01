@@ -480,7 +480,7 @@ sub generate_unix_thunk($$$$)
             }
             elsif ($arg_type =~ /(sizei|int)ptr/)
             {
-                $call_args .= " (" . $arg_type . ")ULongToPtr(params->$pname),";
+                $call_args .= " (" . $arg_type . ")(ULONG_PTR)(params->$pname),";
             }
             elsif ($arg_type =~ /GLsync/)
             {
@@ -2114,6 +2114,7 @@ print OUT "extern NTSTATUS wow64_process_detach( void *args );\n";
 print OUT "extern NTSTATUS wow64_thread_detach( void *args );\n";
 print OUT "extern NTSTATUS wow64_set_root_context( void *args );\n\n";
 print OUT "extern NTSTATUS wow64_get_pixel_formats( void *args );\n\n";
+print OUT "#include \"unix_guest_wow64_begin.h\"\n\n";
 
 foreach (sort keys %wgl_functions)
 {
@@ -2132,6 +2133,7 @@ foreach (sort keys %ext_functions)
     print OUT generate_unix_thunk($_, $ext_functions{$_}, 1, "ext");
 }
 
+print OUT "\n#include \"unix_guest_wow64_end.h\"\n";
 print OUT "\nconst unixlib_entry_t __wine_unix_call_wow64_funcs[] =\n";
 print OUT "{\n";
 print OUT "    process_attach,\n";

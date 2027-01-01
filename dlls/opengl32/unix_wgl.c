@@ -26,6 +26,7 @@
 
 #include <stdarg.h>
 #include <stdlib.h>
+#include <string.h>
 #include <assert.h>
 
 #include <pthread.h>
@@ -61,10 +62,14 @@ struct buffer
     size_t size;
     void *host_ptr;
     void *map_ptr;
+    PTR32 map_guest_ptr;
+    size_t map_length;
     size_t copy_length;
     void *vm_ptr;
     SIZE_T vm_size;
     BOOL pinned;
+    uint64_t guest_instance_id;
+    uint64_t guest_generation;
 
     /* members of Vulkan-backed buffer storages */
     struct vk_device *vk_device;
@@ -1179,13 +1184,18 @@ NTSTATUS process_attach( void *args )
 {
     struct process_attach_params *params = args;
     call_gl_debug_message_callback = params->call_gl_debug_message_callback;
+#ifdef _WIN64
     if (is_win64 && is_wow64())
     {
+        umeshu_guest_layout_v1 layout;
         SYSTEM_BASIC_INFORMATION info;
+        NTSTATUS status;
 
+        if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS) return status;
         NtQuerySystemInformation( SystemEmulationBasicInformation, &info, sizeof(info), NULL );
         zero_bits = (ULONG_PTR)info.HighestUserAddress | 0x7fffffff;
     }
+#endif
 
     return STATUS_SUCCESS;
 }
@@ -1239,12 +1249,630 @@ NTSTATUS get_pixel_formats( void *args )
 
 #ifdef _WIN64
 
+static const struct opengl_funcs umeshu_empty_opengl_funcs;
+TEB umeshu_invalid_teb = { .glTable = (void *)&umeshu_empty_opengl_funcs };
+
+NTSTATUS opengl_guest_get_layout( umeshu_guest_layout_v1 *out )
+{
+    enum umeshu_guest_status gs;
+    NTSTATUS status;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    /* ntdll.so is already a required dependency on both supported hosts.
+     * Its published snapshot is authoritative even during a nested call. */
+    status = __wine_umeshu_guest_layout( out, sizeof(*out), UMESHU_GUEST_ABI_VERSION );
+    if (status != STATUS_SUCCESS) return status;
+
+    gs = umeshu_guest_validate( out );
+    if (gs == UMESHU_GUEST_BAD_ABI) return STATUS_REVISION_MISMATCH;
+    if (gs != UMESHU_GUEST_OK || out->guest_bits != 32) return STATUS_INVALID_PARAMETER;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS opengl_guest_get_teb64( const umeshu_guest_layout_v1 *layout, PTR32 teb32, TEB **out )
+{
+    uint64_t host = 0;
+    TEB32 *teb32_ptr;
+
+    if (!out || !teb32) return STATUS_ACCESS_VIOLATION;
+    if (umeshu_guest_decode_span32( layout, teb32, sizeof(TEB32), &host ) != UMESHU_GUEST_OK)
+        return STATUS_ACCESS_VIOLATION;
+    teb32_ptr = (TEB32 *)(uintptr_t)host;
+    *out = (TEB *)((char *)teb32_ptr + teb32_ptr->WowTebOffset);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS opengl_guest_decode_optional( const umeshu_guest_layout_v1 *layout, PTR32 guest, uint64_t len, void **out )
+{
+    uint64_t host = 0;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    if (!guest)
+    {
+        *out = NULL;
+        return STATUS_SUCCESS;
+    }
+    if (!len) len = 1;
+    if (umeshu_guest_decode_span32( layout, guest, len, &host ) != UMESHU_GUEST_OK)
+    {
+        *out = NULL;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    *out = (void *)(uintptr_t)host;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS opengl_guest_decode_required( const umeshu_guest_layout_v1 *layout, PTR32 guest, uint64_t len, void **out )
+{
+    if (!guest)
+    {
+        if (out) *out = NULL;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    return opengl_guest_decode_optional( layout, guest, len, out );
+}
+
+NTSTATUS opengl_guest_decode_cstring( const umeshu_guest_layout_v1 *layout, PTR32 guest, const char **out )
+{
+    uint64_t host = 0;
+    uint64_t max_len;
+    const char *str;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    if (!guest)
+    {
+        *out = NULL;
+        return STATUS_SUCCESS;
+    }
+    if (umeshu_guest_decode_span32( layout, guest, 1, &host ) != UMESHU_GUEST_OK)
+    {
+        *out = NULL;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    max_len = layout->guest_end - guest;
+    str = (const char *)(uintptr_t)host;
+    if (!memchr( str, '\0', (size_t)max_len ))
+    {
+        *out = NULL;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    *out = str;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS opengl_guest_encode_span( const umeshu_guest_layout_v1 *layout, const void *host, uint64_t len, PTR32 *out )
+{
+    uint32_t guest = 0;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    if (!host)
+    {
+        *out = 0;
+        return STATUS_SUCCESS;
+    }
+    if (!len) len = 1;
+    if (umeshu_guest_encode_span32( layout, (uintptr_t)host, len, &guest ) != UMESHU_GUEST_OK)
+    {
+        *out = 0;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    *out = guest;
+    return STATUS_SUCCESS;
+}
+
+static BOOL opengl_buffer_is_bound( TEB *teb, GLenum binding_pname )
+{
+    const struct opengl_funcs *funcs = teb ? teb->glTable : NULL;
+    GLint binding = 0;
+
+    if (!funcs || !funcs->p_glGetIntegerv) return FALSE;
+    funcs->p_glGetIntegerv( binding_pname, &binding );
+    return binding != 0;
+}
+
+NTSTATUS opengl_guest_decode_buffer_or_ptr( const umeshu_guest_layout_v1 *layout, TEB *teb,
+                                            GLenum binding_pname, PTR32 guest_or_offset,
+                                            uint64_t min_len, const void **out )
+{
+    if (!out) return STATUS_INVALID_PARAMETER;
+    if (!guest_or_offset)
+    {
+        *out = NULL;
+        return STATUS_SUCCESS;
+    }
+    if (opengl_buffer_is_bound( teb, binding_pname ))
+    {
+        *out = (const void *)(uintptr_t)guest_or_offset;
+        return STATUS_SUCCESS;
+    }
+    return opengl_guest_decode_optional( layout, guest_or_offset, min_len, (void **)out );
+}
+
+NTSTATUS opengl_guest_decode_ptr32_array( const umeshu_guest_layout_v1 *layout, TEB *teb,
+                                          PTR32 array_guest, GLsizei count,
+                                          BOOL elements_are_ptrs, BOOL check_ebo, void ***out )
+{
+    uint64_t host = 0;
+    uint64_t byte_len;
+    const PTR32 *ptrs;
+    void **tmp;
+    BOOL ebo_bound = FALSE;
+    GLsizei i;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    *out = NULL;
+    if (!array_guest || count <= 0) return STATUS_SUCCESS;
+    if ((uint64_t)count > UINT64_MAX / sizeof(PTR32)) return STATUS_ACCESS_VIOLATION;
+    byte_len = (uint64_t)count * sizeof(PTR32);
+    if (umeshu_guest_decode_span32( layout, array_guest, byte_len, &host ) != UMESHU_GUEST_OK)
+        return STATUS_ACCESS_VIOLATION;
+    ptrs = (const PTR32 *)(uintptr_t)host;
+    if (!(tmp = calloc( (size_t)count, sizeof(*tmp) ))) return STATUS_NO_MEMORY;
+    if (check_ebo) ebo_bound = opengl_buffer_is_bound( teb, GL_ELEMENT_ARRAY_BUFFER_BINDING );
+    for (i = 0; i < count; i++)
+    {
+        if (!ptrs[i])
+        {
+            tmp[i] = NULL;
+        }
+        else if (!elements_are_ptrs || ebo_bound)
+        {
+            tmp[i] = (void *)(uintptr_t)ptrs[i];
+        }
+        else
+        {
+            uint64_t elem_host = 0;
+            if (umeshu_guest_decode_span32( layout, ptrs[i], 1, &elem_host ) != UMESHU_GUEST_OK)
+            {
+                free( tmp );
+                return STATUS_ACCESS_VIOLATION;
+            }
+            tmp[i] = (void *)(uintptr_t)elem_host;
+        }
+    }
+    *out = tmp;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS opengl_guest_encode_gl_pointer( const umeshu_guest_layout_v1 *layout, TEB *teb,
+                                         GLenum pname, GLint attrib_index,
+                                         const void *val, PTR32 *out )
+{
+    const struct opengl_funcs *funcs = teb ? teb->glTable : NULL;
+    GLint binding = 0;
+    BOOL is_offset = FALSE;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    if (!val)
+    {
+        *out = 0;
+        return STATUS_SUCCESS;
+    }
+
+    if (attrib_index >= 0)
+    {
+        if (pname == GL_VERTEX_ATTRIB_ARRAY_POINTER && funcs && funcs->p_glGetVertexAttribiv)
+        {
+            funcs->p_glGetVertexAttribiv( (GLuint)attrib_index, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &binding );
+            is_offset = binding != 0;
+        }
+    }
+    else
+    {
+        GLenum binding_pname = 0;
+        switch (pname)
+        {
+        case GL_VERTEX_ARRAY_POINTER: binding_pname = GL_VERTEX_ARRAY_BUFFER_BINDING; break;
+        case GL_NORMAL_ARRAY_POINTER: binding_pname = GL_NORMAL_ARRAY_BUFFER_BINDING; break;
+        case GL_COLOR_ARRAY_POINTER: binding_pname = GL_COLOR_ARRAY_BUFFER_BINDING; break;
+        case GL_INDEX_ARRAY_POINTER: binding_pname = GL_INDEX_ARRAY_BUFFER_BINDING; break;
+        case GL_TEXTURE_COORD_ARRAY_POINTER: binding_pname = GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING; break;
+        case GL_EDGE_FLAG_ARRAY_POINTER: binding_pname = GL_EDGE_FLAG_ARRAY_BUFFER_BINDING; break;
+        case GL_SECONDARY_COLOR_ARRAY_POINTER: binding_pname = GL_SECONDARY_COLOR_ARRAY_BUFFER_BINDING; break;
+        case GL_FOG_COORD_ARRAY_POINTER: binding_pname = GL_FOG_COORD_ARRAY_BUFFER_BINDING; break;
+        default: break;
+        }
+        if (binding_pname) is_offset = opengl_buffer_is_bound( teb, binding_pname );
+    }
+
+    if (is_offset)
+    {
+        if ((uintptr_t)val > UINT32_MAX) return STATUS_ACCESS_VIOLATION;
+        *out = (PTR32)(uintptr_t)val;
+        return STATUS_SUCCESS;
+    }
+
+    return opengl_guest_encode_span( layout, val, 1, out );
+}
+
+struct opengl_guest_tls
+{
+    umeshu_guest_layout_v1 layout;
+    TEB *teb;
+    GLenum buffer_binding;
+    BOOL active;
+    BOOL window_mode;
+    BOOL ptr_array_elements_are_ptrs;
+    BOOL ptr_array_check_ebo;
+    NTSTATUS error;
+};
+
+static _Thread_local struct opengl_guest_tls opengl_tls;
+
+TEB *opengl_guest_enter_teb64( PTR32 teb32 )
+{
+    TEB *teb = NULL;
+    NTSTATUS status;
+
+    if (opengl_tls.active)
+    {
+        if (opengl_tls.teb) return opengl_tls.teb;
+        if ((status = opengl_guest_get_teb64( &opengl_tls.layout, teb32, &teb )) != STATUS_SUCCESS)
+        {
+            opengl_tls.error = status;
+            return &umeshu_invalid_teb;
+        }
+        opengl_tls.teb = teb;
+        return teb;
+    }
+
+    if ((status = opengl_guest_get_layout( &opengl_tls.layout )) != STATUS_SUCCESS)
+    {
+        opengl_tls.window_mode = FALSE;
+        opengl_tls.teb = NULL;
+        opengl_tls.buffer_binding = 0;
+        opengl_tls.error = status;
+        return &umeshu_invalid_teb;
+    }
+    opengl_tls.window_mode = opengl_guest_is_window( &opengl_tls.layout );
+    opengl_tls.buffer_binding = 0;
+    opengl_tls.error = STATUS_SUCCESS;
+    if ((status = opengl_guest_get_teb64( &opengl_tls.layout, teb32, &teb )) != STATUS_SUCCESS)
+    {
+        opengl_tls.teb = NULL;
+        opengl_tls.error = status;
+        return &umeshu_invalid_teb;
+    }
+    opengl_tls.teb = teb;
+    return teb;
+}
+
+void *opengl_guest_decode_tls( PTR32 guest )
+{
+    uint64_t host = 0;
+
+    if (!guest) return NULL;
+    if (!opengl_tls.window_mode) return (void *)(uintptr_t)guest;
+    if (opengl_tls.buffer_binding && opengl_buffer_is_bound( opengl_tls.teb, opengl_tls.buffer_binding ))
+        return (void *)(uintptr_t)guest;
+    if (umeshu_guest_decode_span32( &opengl_tls.layout, guest, 1, &host ) != UMESHU_GUEST_OK)
+    {
+        opengl_tls.error = STATUS_ACCESS_VIOLATION;
+        return NULL;
+    }
+    return (void *)(uintptr_t)host;
+}
+
+void *opengl_guest_copy_wow64_ptr32s( UINT_PTR address, ULONG count )
+{
+    void **tmp = NULL;
+    NTSTATUS status;
+
+    if (!opengl_tls.window_mode) return copy_wow64_ptr32s( address, count );
+    if (!address || !count) return NULL;
+    if (count > INT_MAX)
+    {
+        opengl_tls.error = STATUS_ACCESS_VIOLATION;
+        return NULL;
+    }
+    status = opengl_guest_decode_ptr32_array( &opengl_tls.layout, opengl_tls.teb,
+                                              (PTR32)address, (GLsizei)count,
+                                              opengl_tls.ptr_array_elements_are_ptrs,
+                                              opengl_tls.ptr_array_check_ebo, &tmp );
+    if (status != STATUS_SUCCESS)
+    {
+        opengl_tls.error = status;
+        return NULL;
+    }
+    return tmp;
+}
+
+NTSTATUS opengl_guest_call_raw_identity( const umeshu_guest_layout_v1 *layout, unixlib_entry_t fn, void *args )
+{
+    struct opengl_guest_tls prev = opengl_tls;
+    NTSTATUS status, err;
+
+    if (opengl_guest_is_window( layout )) return STATUS_NOT_SUPPORTED;
+    /* get_teb64 still decodes the PE32 TEB in identity mode. A zeroed
+     * layout would fail the ABI check and return an empty dispatch table. */
+    memset( &opengl_tls, 0, sizeof(opengl_tls) );
+    opengl_tls.layout = *layout;
+    opengl_tls.active = TRUE;
+    status = fn( args );
+    err = opengl_tls.error;
+    opengl_tls = prev;
+    return err != STATUS_SUCCESS ? err : status;
+}
+
+NTSTATUS opengl_guest_call_unadapted( unixlib_entry_t fn, void *args )
+{
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS) return status;
+    return opengl_guest_call_raw_identity( &layout, fn, args );
+}
+
+NTSTATUS opengl_guest_call_ptrs( unixlib_entry_t fn, void *args,
+                                 uint32_t req_mask, const uint8_t *ptr_offsets, unsigned int ptr_count )
+{
+    struct opengl_guest_tls prev = opengl_tls;
+    umeshu_guest_layout_v1 layout;
+    TEB *teb = NULL;
+    NTSTATUS status, err;
+    unsigned int i;
+
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS)
+        return status;
+
+    if (!opengl_guest_is_window( &layout )) return opengl_guest_call_raw_identity( &layout, fn, args );
+    memset( &opengl_tls, 0, sizeof(opengl_tls) );
+    opengl_tls.layout = layout;
+    opengl_tls.active = TRUE;
+    opengl_tls.window_mode = TRUE;
+
+    if ((status = opengl_guest_get_teb64( &layout, *(const PTR32 *)args, &teb )) != STATUS_SUCCESS)
+    {
+        opengl_tls = prev;
+        return status;
+    }
+    opengl_tls.teb = teb;
+
+    for (i = 0; i < ptr_count; i++)
+    {
+        PTR32 guest = *(const PTR32 *)((const char *)args + ptr_offsets[i]);
+        uint64_t host = 0;
+        if (!guest)
+        {
+            if (req_mask & (1u << i))
+            {
+                opengl_tls = prev;
+                return STATUS_ACCESS_VIOLATION;
+            }
+            continue;
+        }
+        if (umeshu_guest_decode_span32( &layout, guest, 1, &host ) != UMESHU_GUEST_OK)
+        {
+            opengl_tls = prev;
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
+
+    status = fn( args );
+    err = opengl_tls.error;
+    opengl_tls = prev;
+    return err != STATUS_SUCCESS ? err : status;
+}
+
+NTSTATUS opengl_guest_call_with_binding( unixlib_entry_t fn, void *args, GLenum binding_pname,
+                                         const uint8_t *ptr_offsets, unsigned int ptr_count )
+{
+    struct opengl_guest_tls prev = opengl_tls;
+    umeshu_guest_layout_v1 layout;
+    TEB *teb = NULL;
+    NTSTATUS status, err;
+    unsigned int i;
+
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS)
+        return status;
+
+    if (!opengl_guest_is_window( &layout )) return opengl_guest_call_raw_identity( &layout, fn, args );
+    memset( &opengl_tls, 0, sizeof(opengl_tls) );
+    opengl_tls.layout = layout;
+    opengl_tls.active = TRUE;
+    opengl_tls.window_mode = TRUE;
+
+    if ((status = opengl_guest_get_teb64( &layout, *(const PTR32 *)args, &teb )) != STATUS_SUCCESS)
+    {
+        opengl_tls = prev;
+        return status;
+    }
+    opengl_tls.teb = teb;
+    opengl_tls.buffer_binding = binding_pname;
+
+    if (!opengl_buffer_is_bound( teb, binding_pname ))
+    {
+        for (i = 0; i < ptr_count; i++)
+        {
+            PTR32 guest = *(const PTR32 *)((const char *)args + ptr_offsets[i]);
+            uint64_t host = 0;
+            if (guest && umeshu_guest_decode_span32( &layout, guest, 1, &host ) != UMESHU_GUEST_OK)
+            {
+                opengl_tls = prev;
+                return STATUS_ACCESS_VIOLATION;
+            }
+        }
+    }
+
+    status = fn( args );
+    err = opengl_tls.error;
+    opengl_tls = prev;
+    return err != STATUS_SUCCESS ? err : status;
+}
+
+NTSTATUS opengl_guest_call_buffer_data( unixlib_entry_t fn, void *args,
+                                        unsigned int size_offset, unsigned int data_offset )
+{
+    struct opengl_guest_tls prev = opengl_tls;
+    umeshu_guest_layout_v1 layout;
+    TEB *teb = NULL;
+    PTR32 size_raw, data_guest;
+    uint64_t host = 0, span_len;
+    NTSTATUS status, err;
+
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS)
+        return status;
+
+    if (!opengl_guest_is_window( &layout )) return opengl_guest_call_raw_identity( &layout, fn, args );
+    memset( &opengl_tls, 0, sizeof(opengl_tls) );
+    opengl_tls.layout = layout;
+    opengl_tls.active = TRUE;
+    opengl_tls.window_mode = TRUE;
+
+    if ((status = opengl_guest_get_teb64( &layout, *(const PTR32 *)args, &teb )) != STATUS_SUCCESS)
+    {
+        opengl_tls = prev;
+        return status;
+    }
+    opengl_tls.teb = teb;
+
+    size_raw = *(const PTR32 *)((const char *)args + size_offset);
+    data_guest = *(const PTR32 *)((const char *)args + data_offset);
+    if (data_guest)
+    {
+        span_len = (size_raw && size_raw < 0x80000000u) ? (uint64_t)size_raw : 1;
+        if (umeshu_guest_decode_span32( &layout, data_guest, span_len, &host ) != UMESHU_GUEST_OK)
+        {
+            opengl_tls = prev;
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
+
+    status = fn( args );
+    err = opengl_tls.error;
+    opengl_tls = prev;
+    return err != STATUS_SUCCESS ? err : status;
+}
+
+NTSTATUS opengl_guest_call_ptr_array( unixlib_entry_t fn, void *args,
+                                      BOOL elements_are_ptrs, BOOL check_ebo,
+                                      const uint8_t *ptr_offsets, unsigned int ptr_count )
+{
+    struct opengl_guest_tls prev = opengl_tls;
+    umeshu_guest_layout_v1 layout;
+    TEB *teb = NULL;
+    NTSTATUS status, err;
+    unsigned int i;
+
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS)
+        return status;
+
+    if (!opengl_guest_is_window( &layout )) return opengl_guest_call_raw_identity( &layout, fn, args );
+    memset( &opengl_tls, 0, sizeof(opengl_tls) );
+    opengl_tls.layout = layout;
+    opengl_tls.active = TRUE;
+    opengl_tls.window_mode = TRUE;
+
+    if ((status = opengl_guest_get_teb64( &layout, *(const PTR32 *)args, &teb )) != STATUS_SUCCESS)
+    {
+        opengl_tls = prev;
+        return status;
+    }
+    opengl_tls.teb = teb;
+    opengl_tls.ptr_array_elements_are_ptrs = elements_are_ptrs;
+    opengl_tls.ptr_array_check_ebo = check_ebo;
+
+    /* ptr_offsets encodes: pairs (array_offset, count_offset) first, followed by trailing plain PTR32 offsets
+     * when encoded with bit 0x80 set on the array_offset byte. */
+    for (i = 0; i < ptr_count; i++)
+    {
+        uint8_t off = ptr_offsets[i];
+        if (off & 0x80u)
+        {
+            PTR32 arr_guest = *(const PTR32 *)((const char *)args + (off & 0x7fu));
+            GLsizei cnt = *(const GLsizei *)((const char *)args + ptr_offsets[++i]);
+            void **probe = NULL;
+            status = opengl_guest_decode_ptr32_array( &layout, teb, arr_guest, cnt,
+                                                      elements_are_ptrs, check_ebo, &probe );
+            free( probe );
+            if (status != STATUS_SUCCESS)
+            {
+                opengl_tls = prev;
+                return status;
+            }
+        }
+        else
+        {
+            PTR32 guest = *(const PTR32 *)((const char *)args + off);
+            uint64_t host = 0;
+            if (guest && umeshu_guest_decode_span32( &layout, guest, 1, &host ) != UMESHU_GUEST_OK)
+            {
+                opengl_tls = prev;
+                return STATUS_ACCESS_VIOLATION;
+            }
+        }
+    }
+
+    status = fn( args );
+    err = opengl_tls.error;
+    opengl_tls = prev;
+    return err != STATUS_SUCCESS ? err : status;
+}
+
+static NTSTATUS opengl_guest_vm_alloc( const umeshu_guest_layout_v1 *layout, void **ptr_out, SIZE_T *size_io )
+{
+    void *ptr = NULL;
+    SIZE_T alloc_size = *size_io;
+    NTSTATUS status;
+    uint32_t guest_ptr = 0;
+
+    if (!opengl_guest_is_window( layout ))
+    {
+        status = NtAllocateVirtualMemory( GetCurrentProcess(), &ptr, zero_bits, &alloc_size,
+                                          MEM_COMMIT, PAGE_READWRITE );
+        if (status) return status;
+        *ptr_out = ptr;
+        *size_io = alloc_size;
+        return STATUS_SUCCESS;
+    }
+
+    {
+        MEM_ADDRESS_REQUIREMENTS req;
+        MEM_EXTENDED_PARAMETER ext;
+        memset( &req, 0, sizeof(req) );
+        memset( &ext, 0, sizeof(ext) );
+        /* The allocation bounds are Windows addresses. Wine returns a
+         * native pointer, checked against this instance before publication. */
+        req.LowestStartingAddress = (void *)(uintptr_t)layout->allocation_granularity;
+        req.HighestEndingAddress = (void *)(uintptr_t)(layout->guest_end - 1);
+        ext.Type = MemExtendedParameterAddressRequirements;
+        ext.Pointer = &req;
+        status = NtAllocateVirtualMemoryEx( GetCurrentProcess(), &ptr, &alloc_size,
+                                            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, &ext, 1 );
+        if (status) return status;
+    }
+
+    if (umeshu_guest_encode_span32( layout, (uintptr_t)ptr, alloc_size, &guest_ptr ) != UMESHU_GUEST_OK)
+    {
+        SIZE_T free_size = 0;
+        NtFreeVirtualMemory( GetCurrentProcess(), &ptr, &free_size, MEM_RELEASE );
+        return STATUS_NO_MEMORY;
+    }
+
+    *ptr_out = ptr;
+    *size_io = alloc_size;
+    return STATUS_SUCCESS;
+}
+
 static pthread_mutex_t wgl_lock = PTHREAD_MUTEX_INITIALIZER;
 
 NTSTATUS return_wow64_string( const void *str, PTR32 *wow64_str )
 {
-    struct opengl_wow64_str *ret = CONTAINING_RECORD( UlongToPtr( *wow64_str ), struct opengl_wow64_str, ptr );
-    SIZE_T max = ret->len;
+    umeshu_guest_layout_v1 layout;
+    struct opengl_wow64_str *ret;
+    uint64_t hdr_host = 0, dst_host = 0;
+    SIZE_T max, needed;
+    PTR32 guest_ptr;
+    NTSTATUS status;
+
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS) return status;
+    guest_ptr = *wow64_str;
+    if (guest_ptr < offsetof( struct opengl_wow64_str, ptr )) return STATUS_ACCESS_VIOLATION;
+    if (umeshu_guest_decode_span32( &layout, guest_ptr - offsetof( struct opengl_wow64_str, ptr ),
+                                    sizeof(*ret), &hdr_host ) != UMESHU_GUEST_OK)
+        return STATUS_ACCESS_VIOLATION;
+    ret = (struct opengl_wow64_str *)(uintptr_t)hdr_host;
+    max = ret->len;
 
     if (!str)
     {
@@ -1252,10 +1880,13 @@ NTSTATUS return_wow64_string( const void *str, PTR32 *wow64_str )
         return STATUS_SUCCESS;
     }
 
-    ret->len = strlen( str ) + 1;
-    if (ret->len > max) return STATUS_BUFFER_TOO_SMALL;
+    needed = strlen( str ) + 1;
+    ret->len = (UINT)needed;
+    if (needed > max) return STATUS_BUFFER_TOO_SMALL;
 
-    memcpy( ret->ptr, str, ret->len );
+    if (umeshu_guest_decode_span32( &layout, guest_ptr, needed, &dst_host ) != UMESHU_GUEST_OK)
+        return STATUS_ACCESS_VIOLATION;
+    memcpy( (void *)(uintptr_t)dst_host, str, needed );
     return STATUS_SUCCESS;
 }
 
@@ -1337,21 +1968,30 @@ static BOOL use_driver_buffer_map( struct buffer *buffer )
 
 static BOOL buffer_vm_alloc( TEB *teb, struct buffer *buffer, SIZE_T size )
 {
+    umeshu_guest_layout_v1 layout;
+    void *vm_ptr = NULL;
+    SIZE_T alloc_size = size;
+
     if (buffer->vm_size >= size) return TRUE;
+    if (opengl_guest_get_layout( &layout ) != STATUS_SUCCESS)
+    {
+        set_gl_error( teb, GL_OUT_OF_MEMORY );
+        return FALSE;
+    }
     if (buffer->vm_ptr)
     {
         NtFreeVirtualMemory( GetCurrentProcess(), &buffer->vm_ptr, &buffer->vm_size, MEM_RELEASE );
         buffer->vm_ptr = NULL;
         buffer->vm_size = 0;
     }
-    if (NtAllocateVirtualMemory( GetCurrentProcess(), &buffer->vm_ptr, zero_bits, &size,
-                                 MEM_COMMIT, PAGE_READWRITE ))
+    if (opengl_guest_vm_alloc( &layout, &vm_ptr, &alloc_size ))
     {
         ERR("NtAllocateVirtualMemory failed\n");
         set_gl_error( teb, GL_OUT_OF_MEMORY );
         return FALSE;
     }
-    buffer->vm_size = size;
+    buffer->vm_ptr = vm_ptr;
+    buffer->vm_size = alloc_size;
     return TRUE;
 }
 
@@ -1526,10 +2166,18 @@ static void *map_buffer_client_pointer( TEB *teb, GLenum target, GLuint name, GL
                                         size_t length, GLbitfield access )
 {
     const struct opengl_funcs *funcs = teb->glTable;
+    umeshu_guest_layout_v1 layout;
     SIZE_T alloc_size;
     GLsizeiptr size;
     GLenum err;
+    PTR32 guest_ptr = 0;
     void *ptr;
+
+    if (opengl_guest_get_layout( &layout ) != STATUS_SUCCESS)
+    {
+        set_gl_error( teb, GL_INVALID_OPERATION );
+        return NULL;
+    }
 
     /* save the error in the wrapper so we can check for success */
     set_gl_error( teb, funcs->p_glGetError() );
@@ -1543,7 +2191,15 @@ static void *map_buffer_client_pointer( TEB *teb, GLenum target, GLuint name, GL
     if ((err = funcs->p_glGetError()) != GL_OUT_OF_MEMORY)
     {
         set_gl_error( teb, err );
-        return ptr;
+        if (!ptr) return NULL;
+        if (umeshu_guest_encode_span32( &layout, (uintptr_t)ptr, length ? (uint64_t)length : 1, &guest_ptr ) != UMESHU_GUEST_OK)
+        {
+            if (name) funcs->p_glUnmapNamedBuffer( name );
+            else funcs->p_glUnmapBuffer( target );
+            set_gl_error( teb, GL_OUT_OF_MEMORY );
+            return NULL;
+        }
+        return (void *)(uintptr_t)guest_ptr;
     }
 
     size = name ? get_named_buffer_param( teb, name, GL_BUFFER_CLIENT_POINTER_SIZE_MESA )
@@ -1555,20 +2211,19 @@ static void *map_buffer_client_pointer( TEB *teb, GLenum target, GLuint name, GL
     }
 
     alloc_size = size;
-    if (NtAllocateVirtualMemory( GetCurrentProcess(), &ptr, zero_bits, &alloc_size,
-                                 MEM_COMMIT, PAGE_READWRITE ))
+    if (opengl_guest_vm_alloc( &layout, &ptr, &alloc_size ))
     {
         WARN( "NtAllocateVirtualMemory failed, freeing client pointer ranges and trying again\n" );
         free_client_pointer_ranges( teb, 0 );
 
-        if (NtAllocateVirtualMemory( GetCurrentProcess(), &ptr, zero_bits, &alloc_size,
-                                     MEM_COMMIT, PAGE_READWRITE ))
+        alloc_size = size;
+        if (opengl_guest_vm_alloc( &layout, &ptr, &alloc_size ))
         {
             WARN( "NtAllocateVirtualMemory failed, freeing all client pointer ranges and trying again\n" );
             free_client_pointer_ranges( teb, GL_CLIENT_POINTER_RELEASE_ALL_MESA );
 
-            if (NtAllocateVirtualMemory( GetCurrentProcess(), &ptr, zero_bits, &alloc_size,
-                                         MEM_COMMIT, PAGE_READWRITE ))
+            alloc_size = size;
+            if (opengl_guest_vm_alloc( &layout, &ptr, &alloc_size ))
             {
                 ERR( "NtAllocateVirtualMemory failed\n" );
                 set_gl_error( teb, GL_OUT_OF_MEMORY );
@@ -1587,13 +2242,35 @@ static void *map_buffer_client_pointer( TEB *teb, GLenum target, GLuint name, GL
 
     /* the mapping could have failed or gotten client memory from another thread */
     free_client_pointer_ranges( teb, 0 );
-    return ptr;
+    if (!ptr) return NULL;
+    if (umeshu_guest_encode_span32( &layout, (uintptr_t)ptr, length ? (uint64_t)length : 1, &guest_ptr ) != UMESHU_GUEST_OK)
+    {
+        if (name) funcs->p_glUnmapNamedBuffer( name );
+        else funcs->p_glUnmapBuffer( target );
+        set_gl_error( teb, GL_OUT_OF_MEMORY );
+        return NULL;
+    }
+    return (void *)(uintptr_t)guest_ptr;
 }
 
 static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, GLuint name, GLintptr offset,
                                size_t length, GLbitfield access, void *ptr )
 {
     const struct opengl_funcs *funcs = teb->glTable;
+    umeshu_guest_layout_v1 layout;
+    PTR32 guest_ptr = 0;
+    size_t span_len;
+
+    if (opengl_guest_get_layout( &layout ) != STATUS_SUCCESS)
+    {
+        if (ptr)
+        {
+            if (name) funcs->p_glUnmapNamedBuffer( name );
+            else funcs->p_glUnmapBuffer( target );
+        }
+        set_gl_error( teb, GL_INVALID_OPERATION );
+        return NULL;
+    }
 
     if (buffer && buffer->map_ptr)
     {
@@ -1617,7 +2294,14 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
         };
         VkResult vr;
         struct vk_device *vk_device = buffers.vk_device;
+        void *mapped_host;
 
+        if (!offset && !length) length = buffer->size;
+        if (offset < 0 || (size_t)offset > buffer->size || length > buffer->size - (size_t)offset)
+        {
+            set_gl_error( teb, GL_INVALID_VALUE );
+            return NULL;
+        }
         if (!buffer_vm_alloc( teb, buffer, buffer->size )) return NULL;
         placed_info.pPlacedAddress = buffer->vm_ptr;
         vr = vk_device->p_vkMapMemory2KHR( vk_device->vk_device, &map_info, &buffer->host_ptr );
@@ -1627,16 +2311,48 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
             return NULL;
         }
         assert( buffer->host_ptr == buffer->vm_ptr );
-        buffer->map_ptr = (char *)buffer->vm_ptr + offset;
-        TRACE( "returning vk mapping %p\n", buffer->map_ptr );
-        return buffer->map_ptr;
+        mapped_host = (char *)buffer->vm_ptr + offset;
+        span_len = length ? length : 1;
+        if (umeshu_guest_encode_span32( &layout, (uintptr_t)mapped_host, span_len, &guest_ptr ) != UMESHU_GUEST_OK)
+        {
+            unmap_vk_buffer( buffer );
+            buffer->host_ptr = NULL;
+            set_gl_error( teb, GL_OUT_OF_MEMORY );
+            return NULL;
+        }
+        buffer->map_ptr = mapped_host;
+        buffer->map_guest_ptr = guest_ptr;
+        buffer->map_length = length;
+        buffer->guest_instance_id = layout.instance_id;
+        buffer->guest_generation = layout.generation;
+        TRACE( "returning vk mapping %p (guest %#x)\n", buffer->map_ptr, guest_ptr );
+        return (void *)(uintptr_t)guest_ptr;
     }
 
     if (buffer && buffer->pinned)
     {
-        buffer->map_ptr = (char *)buffer->vm_ptr + offset;
-        TRACE( "returning pinned ptr %p\n", buffer->map_ptr );
-        return buffer->map_ptr;
+        void *mapped_host;
+
+        if (!offset && !length) length = buffer->size;
+        if (offset < 0 || (size_t)offset > buffer->size || length > buffer->size - (size_t)offset)
+        {
+            set_gl_error( teb, GL_INVALID_VALUE );
+            return NULL;
+        }
+        mapped_host = (char *)buffer->vm_ptr + offset;
+        span_len = length ? length : 1;
+        if (umeshu_guest_encode_span32( &layout, (uintptr_t)mapped_host, span_len, &guest_ptr ) != UMESHU_GUEST_OK)
+        {
+            set_gl_error( teb, GL_OUT_OF_MEMORY );
+            return NULL;
+        }
+        buffer->map_ptr = mapped_host;
+        buffer->map_guest_ptr = guest_ptr;
+        buffer->map_length = length;
+        buffer->guest_instance_id = layout.instance_id;
+        buffer->guest_generation = layout.generation;
+        TRACE( "returning pinned ptr %p (guest %#x)\n", buffer->map_ptr, guest_ptr );
+        return (void *)(uintptr_t)guest_ptr;
     }
 
     if (!ptr) return NULL;
@@ -1644,14 +2360,14 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
     if (!buffer)
     {
         struct buffer *previous;
-        GLint size;
+        GLint size = 0;
 
         if (name) funcs->p_glGetNamedBufferParameteriv( name, GL_BUFFER_SIZE, &size );
         else funcs->p_glGetBufferParameteriv( target, GL_BUFFER_SIZE, &size );
 
-        if (!(buffer = calloc( 1, sizeof(*buffer) ))) return NULL;
+        if (!(buffer = calloc( 1, sizeof(*buffer) ))) goto unmap;
         buffer->name = name ? name : get_target_name( teb, target );
-        buffer->size = size;
+        buffer->size = size > 0 ? (size_t)size : 0;
         previous = set_named_buffer_storage( teb, buffer->name, buffer );
         assert( !previous );
         TRACE( "allocated buffer %p for %u\n", buffer, buffer->name );
@@ -1659,11 +2375,16 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
 
     buffer->host_ptr = ptr;
     if (!offset && !length) length = buffer->size;
-    if (ULongToPtr(PtrToUlong(ptr)) == ptr) /* we're lucky */
+    span_len = length ? length : 1;
+    if (umeshu_guest_encode_span32( &layout, (uintptr_t)ptr, span_len, &guest_ptr ) == UMESHU_GUEST_OK)
     {
         buffer->map_ptr = ptr;
-        TRACE( "returning %p\n", buffer->map_ptr );
-        return buffer->map_ptr;
+        buffer->map_guest_ptr = guest_ptr;
+        buffer->map_length = length;
+        buffer->guest_instance_id = layout.instance_id;
+        buffer->guest_generation = layout.generation;
+        TRACE( "returning %p (guest %#x)\n", buffer->map_ptr, guest_ptr );
+        return (void *)(uintptr_t)guest_ptr;
     }
 
     if (access & GL_MAP_PERSISTENT_BIT)
@@ -1674,6 +2395,16 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
 
     if (!buffer_vm_alloc( teb, buffer, length + (offset & 0xf) )) goto unmap;
     buffer->map_ptr = (char *)buffer->vm_ptr + (offset & 0xf);
+    if (umeshu_guest_encode_span32( &layout, (uintptr_t)buffer->map_ptr, span_len, &guest_ptr ) != UMESHU_GUEST_OK)
+    {
+        buffer->map_ptr = NULL;
+        set_gl_error( teb, GL_OUT_OF_MEMORY );
+        goto unmap;
+    }
+    buffer->map_guest_ptr = guest_ptr;
+    buffer->map_length = length;
+    buffer->guest_instance_id = layout.instance_id;
+    buffer->guest_generation = layout.generation;
     buffer->copy_length = (access & GL_MAP_WRITE_BIT) ? length : 0;
     if (!(access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT)))
     {
@@ -1685,10 +2416,20 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
                buffer->map_ptr );
         memcpy( buffer->map_ptr, buffer->host_ptr, length );
     }
-    TRACE( "returning copy buffer %p\n", buffer->map_ptr );
-    return buffer->map_ptr;
+    TRACE( "returning copy buffer %p (guest %#x)\n", buffer->map_ptr, guest_ptr );
+    return (void *)(uintptr_t)guest_ptr;
 
 unmap:
+    if (buffer)
+    {
+        buffer->host_ptr = NULL;
+        buffer->map_ptr = NULL;
+        buffer->map_guest_ptr = 0;
+        buffer->map_length = 0;
+        buffer->copy_length = 0;
+        buffer->guest_instance_id = 0;
+        buffer->guest_generation = 0;
+    }
     if (name) funcs->p_glUnmapNamedBuffer( name );
     else funcs->p_glUnmapBuffer( target );
     return 0;
@@ -1757,32 +2498,76 @@ void wow64_glNamedBufferStorage( TEB *teb, GLuint name, GLsizeiptr size, const v
 static BOOL wow64_gl_get_buffer_pointer_v( TEB *teb, GLenum target, GLuint name, GLenum pname, PTR32 *wow_ptr )
 {
     struct buffer *buffer;
+    umeshu_guest_layout_v1 layout;
     BOOL ret = FALSE;
 
     if (pname != GL_BUFFER_MAP_POINTER) return FALSE;
     if ((buffer = name ? get_named_buffer_storage( teb, name ) : get_target_buffer_storage( teb, target )))
     {
-        *wow_ptr = PtrToUlong( buffer->map_ptr );
+        if (!buffer->map_ptr)
+        {
+            *wow_ptr = 0;
+            return TRUE;
+        }
+        if (opengl_guest_get_layout( &layout ) != STATUS_SUCCESS ||
+            umeshu_guest_check_instance( &layout, buffer->guest_instance_id, buffer->guest_generation ) != UMESHU_GUEST_OK)
+        {
+            *wow_ptr = 0;
+            set_gl_error( teb, GL_INVALID_OPERATION );
+            return TRUE;
+        }
+        *wow_ptr = buffer->map_guest_ptr;
         ret = TRUE;
     }
     return ret;
 }
 
+static void wow64_encode_driver_buffer_ptr( TEB *teb, GLenum target, GLuint buffer_name, void *ptr, PTR32 *params )
+{
+    umeshu_guest_layout_v1 layout;
+    GLint map_len;
+    PTR32 guest_ptr = 0;
+
+    if (!ptr)
+    {
+        *params = 0;
+        return;
+    }
+    if (opengl_guest_get_layout( &layout ) != STATUS_SUCCESS)
+    {
+        *params = 0;
+        set_gl_error( teb, GL_INVALID_OPERATION );
+        return;
+    }
+    map_len = buffer_name ? get_named_buffer_param( teb, buffer_name, GL_BUFFER_MAP_LENGTH )
+                          : get_buffer_param( teb, target, GL_BUFFER_MAP_LENGTH );
+    if (map_len <= 0)
+        map_len = buffer_name ? get_named_buffer_param( teb, buffer_name, GL_BUFFER_SIZE )
+                              : get_buffer_param( teb, target, GL_BUFFER_SIZE );
+    if (umeshu_guest_encode_span32( &layout, (uintptr_t)ptr, map_len > 0 ? (uint64_t)map_len : 1, &guest_ptr ) != UMESHU_GUEST_OK)
+    {
+        *params = 0;
+        set_gl_error( teb, GL_INVALID_OPERATION );
+        return;
+    }
+    *params = guest_ptr;
+}
+
 void wow64_glGetBufferPointerv( TEB *teb, GLenum target, GLenum pname, PTR32 *params, PFN_glGetBufferPointerv p_glGetBufferPointerv )
 {
-    void *ptr;
+    void *ptr = NULL;
     if (wow64_gl_get_buffer_pointer_v( teb, target, 0, pname, params )) return;
     p_glGetBufferPointerv( target, pname, &ptr );
-    *params = PtrToUlong(ptr);
+    wow64_encode_driver_buffer_ptr( teb, target, 0, ptr, params );
 }
 
 void wow64_glGetNamedBufferPointerv( TEB *teb, GLuint buffer, GLenum pname, PTR32 *params,
                                      PFN_glGetNamedBufferPointerv p_glGetNamedBufferPointerv )
 {
-    void *ptr;
+    void *ptr = NULL;
     if (buffer && wow64_gl_get_buffer_pointer_v( teb, 0, buffer, pname, params )) return;
     p_glGetNamedBufferPointerv( buffer, pname, &ptr );
-    *params = PtrToUlong(ptr);
+    wow64_encode_driver_buffer_ptr( teb, 0, buffer, ptr, params );
 }
 
 void *wow64_glMapBuffer( TEB *teb, GLenum target, GLenum access, PFN_glMapBuffer p_glMapBuffer )
@@ -1843,6 +2628,19 @@ void *wow64_glMapNamedBufferRange( TEB *teb, GLuint name, GLintptr offset, GLsiz
 
 static BOOL wow64_unmap_buffer( TEB *teb, struct buffer *buffer )
 {
+    umeshu_guest_layout_v1 layout;
+    BOOL instance_ok = TRUE;
+
+    if (buffer->map_ptr)
+    {
+        if (opengl_guest_get_layout( &layout ) != STATUS_SUCCESS ||
+            umeshu_guest_check_instance( &layout, buffer->guest_instance_id, buffer->guest_generation ) != UMESHU_GUEST_OK)
+        {
+            instance_ok = FALSE;
+            set_gl_error( teb, GL_INVALID_OPERATION );
+        }
+    }
+
     if (buffer->vk_memory)
     {
         if (!buffer->map_ptr)
@@ -1855,14 +2653,21 @@ static BOOL wow64_unmap_buffer( TEB *teb, struct buffer *buffer )
 
     if (buffer->copy_length)
     {
-        TRACE( "Copying %#zx from wow64 buffer %p to buffer %p\n", buffer->copy_length,
-               buffer->map_ptr, buffer->host_ptr );
-        memcpy( buffer->host_ptr, buffer->map_ptr, buffer->copy_length );
+        if (instance_ok)
+        {
+            TRACE( "Copying %#zx from wow64 buffer %p to buffer %p\n", buffer->copy_length,
+                   buffer->map_ptr, buffer->host_ptr );
+            memcpy( buffer->host_ptr, buffer->map_ptr, buffer->copy_length );
+        }
         buffer->copy_length = 0;
     }
 
     buffer->host_ptr = buffer->map_ptr = NULL;
-    return TRUE;
+    buffer->map_guest_ptr = 0;
+    buffer->map_length = 0;
+    buffer->guest_instance_id = 0;
+    buffer->guest_generation = 0;
+    return instance_ok;
 }
 
 GLboolean wow64_glUnmapBuffer( TEB *teb, GLenum target, PFN_glUnmapBuffer p_glUnmapBuffer )
@@ -1971,7 +2776,12 @@ void wow64_glNamedBufferStorageMemEXT( TEB *teb, GLuint name, GLsizeiptr size, G
 
 NTSTATUS wow64_thread_attach( void *args )
 {
-    return thread_attach( get_teb64( (ULONG_PTR)args ));
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    (void)args;
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS) return status;
+    return thread_attach( NULL );
 }
 
 NTSTATUS wow64_process_detach( void *args )
@@ -1997,11 +2807,13 @@ NTSTATUS wow64_set_root_context( void *args )
         PTR32 teb;
         UINT64 root_context;
     } *params32 = args;
-    struct set_root_context_params params =
-    {
-        .teb = get_teb64(params32->teb),
-        .root_context = params32->root_context,
-    };
+    umeshu_guest_layout_v1 layout;
+    struct set_root_context_params params;
+    NTSTATUS status;
+
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS) return status;
+    if ((status = opengl_guest_get_teb64( &layout, params32->teb, &params.teb )) != STATUS_SUCCESS) return status;
+    params.root_context = params32->root_context;
     return set_root_context( &params );
 }
 
@@ -2016,14 +2828,27 @@ NTSTATUS wow64_get_pixel_formats( void *args )
         UINT num_formats;
         UINT num_onscreen_formats;
     } *params32 = args;
-    struct get_pixel_formats_params params =
-    {
-        .teb = get_teb64(params32->teb),
-        .hdc = ULongToPtr(params32->hdc),
-        .formats = ULongToPtr(params32->formats),
-        .max_formats = params32->max_formats,
-    };
+    umeshu_guest_layout_v1 layout;
+    struct get_pixel_formats_params params;
+    void *formats_host = NULL;
+    uint64_t formats_bytes = 0;
     NTSTATUS status;
+
+    if ((status = opengl_guest_get_layout( &layout )) != STATUS_SUCCESS) return status;
+    if ((status = opengl_guest_get_teb64( &layout, params32->teb, &params.teb )) != STATUS_SUCCESS) return status;
+    if (params32->formats)
+    {
+        if ((uint64_t)params32->max_formats > UMESHU_GUEST_WINDOW_SIZE / sizeof(struct wgl_pixel_format))
+            return STATUS_ACCESS_VIOLATION;
+        formats_bytes = params32->max_formats ? (uint64_t)params32->max_formats * sizeof(struct wgl_pixel_format) : 1;
+        if ((status = opengl_guest_decode_optional( &layout, params32->formats, formats_bytes, &formats_host )) != STATUS_SUCCESS)
+            return status;
+    }
+    params.hdc = ULongToPtr(params32->hdc);
+    params.formats = formats_host;
+    params.max_formats = params32->max_formats;
+    params.num_formats = 0;
+    params.num_onscreen_formats = 0;
     status = get_pixel_formats( &params );
     params32->num_formats = params.num_formats;
     params32->num_onscreen_formats = params.num_onscreen_formats;

@@ -31038,6 +31038,8 @@ extern NTSTATUS wow64_set_root_context( void *args );
 
 extern NTSTATUS wow64_get_pixel_formats( void *args );
 
+#include "unix_guest_wow64_begin.h"
+
 static NTSTATUS wow64_wgl_wglDeleteContext( void *args )
 {
     struct
@@ -36609,7 +36611,7 @@ static NTSTATUS wow64_ext_glAsyncCopyBufferSubDataNVX( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glAsyncCopyBufferSubDataNVX) return STATUS_NOT_IMPLEMENTED;
-    params->ret = funcs->p_glAsyncCopyBufferSubDataNVX( params->waitSemaphoreCount, ULongToPtr(params->waitSemaphoreArray), ULongToPtr(params->fenceValueArray), params->readGpu, params->writeGpuMask, params->readBuffer, params->writeBuffer, (GLintptr)ULongToPtr(params->readOffset), (GLintptr)ULongToPtr(params->writeOffset), (GLsizeiptr)ULongToPtr(params->size), params->signalSemaphoreCount, ULongToPtr(params->signalSemaphoreArray), ULongToPtr(params->signalValueArray) );
+    params->ret = funcs->p_glAsyncCopyBufferSubDataNVX( params->waitSemaphoreCount, ULongToPtr(params->waitSemaphoreArray), ULongToPtr(params->fenceValueArray), params->readGpu, params->writeGpuMask, params->readBuffer, params->writeBuffer, (GLintptr)(ULONG_PTR)(params->readOffset), (GLintptr)(ULONG_PTR)(params->writeOffset), (GLsizeiptr)(ULONG_PTR)(params->size), params->signalSemaphoreCount, ULongToPtr(params->signalSemaphoreArray), ULongToPtr(params->signalValueArray) );
     return STATUS_SUCCESS;
 }
 
@@ -37031,7 +37033,7 @@ static NTSTATUS wow64_ext_glBindBufferOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBindBufferOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBindBufferOffsetEXT( params->target, params->index, params->buffer, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glBindBufferOffsetEXT( params->target, params->index, params->buffer, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -37048,7 +37050,7 @@ static NTSTATUS wow64_ext_glBindBufferOffsetNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBindBufferOffsetNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBindBufferOffsetNV( params->target, params->index, params->buffer, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glBindBufferOffsetNV( params->target, params->index, params->buffer, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -37066,7 +37068,7 @@ static NTSTATUS wow64_ext_glBindBufferRange( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBindBufferRange) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBindBufferRange( params->target, params->index, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glBindBufferRange( params->target, params->index, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -37084,7 +37086,7 @@ static NTSTATUS wow64_ext_glBindBufferRangeEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBindBufferRangeEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBindBufferRangeEXT( params->target, params->index, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glBindBufferRangeEXT( params->target, params->index, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -37102,7 +37104,7 @@ static NTSTATUS wow64_ext_glBindBufferRangeNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBindBufferRangeNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBindBufferRangeNV( params->target, params->index, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glBindBufferRangeNV( params->target, params->index, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -37635,7 +37637,7 @@ static NTSTATUS wow64_ext_glBindVertexBuffer( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBindVertexBuffer) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBindVertexBuffer( params->bindingindex, params->buffer, (GLintptr)ULongToPtr(params->offset), params->stride );
+    funcs->p_glBindVertexBuffer( params->bindingindex, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -37687,7 +37689,7 @@ static NTSTATUS wow64_ext_glBindVideoCaptureStreamBufferNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBindVideoCaptureStreamBufferNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBindVideoCaptureStreamBufferNV( params->video_capture_slot, params->stream, params->frame_region, (GLintptrARB)ULongToPtr(params->offset) );
+    funcs->p_glBindVideoCaptureStreamBufferNV( params->video_capture_slot, params->stream, params->frame_region, (GLintptrARB)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -38440,7 +38442,7 @@ static NTSTATUS wow64_ext_glBufferAddressRangeNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferAddressRangeNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBufferAddressRangeNV( params->pname, params->index, params->address, (GLsizeiptr)ULongToPtr(params->length) );
+    funcs->p_glBufferAddressRangeNV( params->pname, params->index, params->address, (GLsizeiptr)(ULONG_PTR)(params->length) );
     return STATUS_SUCCESS;
 }
 
@@ -38473,7 +38475,7 @@ static NTSTATUS wow64_ext_glBufferData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferData) return STATUS_NOT_IMPLEMENTED;
-    wow64_glBufferData( teb, params->target, (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data), params->usage, funcs->p_glBufferData );
+    wow64_glBufferData( teb, params->target, (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data), params->usage, funcs->p_glBufferData );
     return STATUS_SUCCESS;
 }
 
@@ -38490,7 +38492,7 @@ static NTSTATUS wow64_ext_glBufferDataARB( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferDataARB) return STATUS_NOT_IMPLEMENTED;
-    wow64_glBufferData( teb, params->target, (GLsizeiptrARB)ULongToPtr(params->size), ULongToPtr(params->data), params->usage, funcs->p_glBufferDataARB );
+    wow64_glBufferData( teb, params->target, (GLsizeiptrARB)(ULONG_PTR)(params->size), ULongToPtr(params->data), params->usage, funcs->p_glBufferDataARB );
     return STATUS_SUCCESS;
 }
 
@@ -38507,7 +38509,7 @@ static NTSTATUS wow64_ext_glBufferPageCommitmentARB( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferPageCommitmentARB) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBufferPageCommitmentARB( params->target, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), params->commit );
+    funcs->p_glBufferPageCommitmentARB( params->target, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), params->commit );
     return STATUS_SUCCESS;
 }
 
@@ -38526,7 +38528,7 @@ static NTSTATUS wow64_ext_glBufferPageCommitmentMemNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferPageCommitmentMemNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBufferPageCommitmentMemNV( params->target, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), params->memory, params->memOffset, params->commit );
+    funcs->p_glBufferPageCommitmentMemNV( params->target, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), params->memory, params->memOffset, params->commit );
     return STATUS_SUCCESS;
 }
 
@@ -38573,7 +38575,7 @@ static NTSTATUS wow64_ext_glBufferStorage( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferStorage) return STATUS_NOT_IMPLEMENTED;
-    wow64_glBufferStorage( teb, params->target, (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data), params->flags, funcs->p_glBufferStorage );
+    wow64_glBufferStorage( teb, params->target, (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data), params->flags, funcs->p_glBufferStorage );
     return STATUS_SUCCESS;
 }
 
@@ -38590,7 +38592,7 @@ static NTSTATUS wow64_ext_glBufferStorageMemEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferStorageMemEXT) return STATUS_NOT_IMPLEMENTED;
-    wow64_glBufferStorageMemEXT( teb, params->target, (GLsizeiptr)ULongToPtr(params->size), params->memory, params->offset, funcs->p_glBufferStorageMemEXT );
+    wow64_glBufferStorageMemEXT( teb, params->target, (GLsizeiptr)(ULONG_PTR)(params->size), params->memory, params->offset, funcs->p_glBufferStorageMemEXT );
     return STATUS_SUCCESS;
 }
 
@@ -38607,7 +38609,7 @@ static NTSTATUS wow64_ext_glBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBufferSubData( params->target, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glBufferSubData( params->target, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -38624,7 +38626,7 @@ static NTSTATUS wow64_ext_glBufferSubDataARB( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glBufferSubDataARB) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glBufferSubDataARB( params->target, (GLintptrARB)ULongToPtr(params->offset), (GLsizeiptrARB)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glBufferSubDataARB( params->target, (GLintptrARB)(ULONG_PTR)(params->offset), (GLsizeiptrARB)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -38789,7 +38791,7 @@ static NTSTATUS wow64_ext_glClearBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glClearBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glClearBufferSubData( params->target, params->internalformat, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), params->format, params->type, ULongToPtr(params->data) );
+    funcs->p_glClearBufferSubData( params->target, params->internalformat, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), params->format, params->type, ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -39048,7 +39050,7 @@ static NTSTATUS wow64_ext_glClearNamedBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glClearNamedBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glClearNamedBufferSubData( params->buffer, params->internalformat, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), params->format, params->type, ULongToPtr(params->data) );
+    funcs->p_glClearNamedBufferSubData( params->buffer, params->internalformat, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), params->format, params->type, ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -39068,7 +39070,7 @@ static NTSTATUS wow64_ext_glClearNamedBufferSubDataEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glClearNamedBufferSubDataEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glClearNamedBufferSubDataEXT( params->buffer, params->internalformat, (GLsizeiptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), params->format, params->type, ULongToPtr(params->data) );
+    funcs->p_glClearNamedBufferSubDataEXT( params->buffer, params->internalformat, (GLsizeiptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), params->format, params->type, ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -41093,7 +41095,7 @@ static NTSTATUS wow64_ext_glCopyBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glCopyBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glCopyBufferSubData( params->readTarget, params->writeTarget, (GLintptr)ULongToPtr(params->readOffset), (GLintptr)ULongToPtr(params->writeOffset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glCopyBufferSubData( params->readTarget, params->writeTarget, (GLintptr)(ULONG_PTR)(params->readOffset), (GLintptr)(ULONG_PTR)(params->writeOffset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -41423,7 +41425,7 @@ static NTSTATUS wow64_ext_glCopyNamedBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glCopyNamedBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glCopyNamedBufferSubData( params->readBuffer, params->writeBuffer, (GLintptr)ULongToPtr(params->readOffset), (GLintptr)ULongToPtr(params->writeOffset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glCopyNamedBufferSubData( params->readBuffer, params->writeBuffer, (GLintptr)(ULONG_PTR)(params->readOffset), (GLintptr)(ULONG_PTR)(params->writeOffset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -43453,7 +43455,7 @@ static NTSTATUS wow64_ext_glDispatchComputeIndirect( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glDispatchComputeIndirect) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glDispatchComputeIndirect( (GLintptr)ULongToPtr(params->indirect) );
+    funcs->p_glDispatchComputeIndirect( (GLintptr)(ULONG_PTR)(params->indirect) );
     return STATUS_SUCCESS;
 }
 
@@ -43920,7 +43922,7 @@ static NTSTATUS wow64_ext_glDrawMeshTasksIndirectEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glDrawMeshTasksIndirectEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glDrawMeshTasksIndirectEXT( (GLintptr)ULongToPtr(params->indirect) );
+    funcs->p_glDrawMeshTasksIndirectEXT( (GLintptr)(ULONG_PTR)(params->indirect) );
     return STATUS_SUCCESS;
 }
 
@@ -43934,7 +43936,7 @@ static NTSTATUS wow64_ext_glDrawMeshTasksIndirectNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glDrawMeshTasksIndirectNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glDrawMeshTasksIndirectNV( (GLintptr)ULongToPtr(params->indirect) );
+    funcs->p_glDrawMeshTasksIndirectNV( (GLintptr)(ULONG_PTR)(params->indirect) );
     return STATUS_SUCCESS;
 }
 
@@ -44891,7 +44893,7 @@ static NTSTATUS wow64_ext_glFlushMappedBufferRange( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glFlushMappedBufferRange) return STATUS_NOT_IMPLEMENTED;
-    wow64_glFlushMappedBufferRange( teb, params->target, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->length), funcs->p_glFlushMappedBufferRange );
+    wow64_glFlushMappedBufferRange( teb, params->target, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->length), funcs->p_glFlushMappedBufferRange );
     return STATUS_SUCCESS;
 }
 
@@ -44907,7 +44909,7 @@ static NTSTATUS wow64_ext_glFlushMappedBufferRangeAPPLE( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glFlushMappedBufferRangeAPPLE) return STATUS_NOT_IMPLEMENTED;
-    wow64_glFlushMappedBufferRange( teb, params->target, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), funcs->p_glFlushMappedBufferRangeAPPLE );
+    wow64_glFlushMappedBufferRange( teb, params->target, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), funcs->p_glFlushMappedBufferRangeAPPLE );
     return STATUS_SUCCESS;
 }
 
@@ -44923,7 +44925,7 @@ static NTSTATUS wow64_ext_glFlushMappedNamedBufferRange( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glFlushMappedNamedBufferRange) return STATUS_NOT_IMPLEMENTED;
-    wow64_glFlushMappedNamedBufferRange( teb, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->length), funcs->p_glFlushMappedNamedBufferRange );
+    wow64_glFlushMappedNamedBufferRange( teb, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->length), funcs->p_glFlushMappedNamedBufferRange );
     return STATUS_SUCCESS;
 }
 
@@ -44939,7 +44941,7 @@ static NTSTATUS wow64_ext_glFlushMappedNamedBufferRangeEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glFlushMappedNamedBufferRangeEXT) return STATUS_NOT_IMPLEMENTED;
-    wow64_glFlushMappedNamedBufferRange( teb, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->length), funcs->p_glFlushMappedNamedBufferRangeEXT );
+    wow64_glFlushMappedNamedBufferRange( teb, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->length), funcs->p_glFlushMappedNamedBufferRangeEXT );
     return STATUS_SUCCESS;
 }
 
@@ -47116,7 +47118,7 @@ static NTSTATUS wow64_ext_glGetBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glGetBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glGetBufferSubData( params->target, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glGetBufferSubData( params->target, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -47133,7 +47135,7 @@ static NTSTATUS wow64_ext_glGetBufferSubDataARB( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glGetBufferSubDataARB) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glGetBufferSubDataARB( params->target, (GLintptrARB)ULongToPtr(params->offset), (GLsizeiptrARB)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glGetBufferSubDataARB( params->target, (GLintptrARB)(ULONG_PTR)(params->offset), (GLsizeiptrARB)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -49383,7 +49385,7 @@ static NTSTATUS wow64_ext_glGetNamedBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glGetNamedBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glGetNamedBufferSubData( params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glGetNamedBufferSubData( params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -49400,7 +49402,7 @@ static NTSTATUS wow64_ext_glGetNamedBufferSubDataEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glGetNamedBufferSubDataEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glGetNamedBufferSubDataEXT( params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glGetNamedBufferSubDataEXT( params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -50888,7 +50890,7 @@ static NTSTATUS wow64_ext_glGetQueryBufferObjecti64v( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glGetQueryBufferObjecti64v) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glGetQueryBufferObjecti64v( params->id, params->buffer, params->pname, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glGetQueryBufferObjecti64v( params->id, params->buffer, params->pname, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -50905,7 +50907,7 @@ static NTSTATUS wow64_ext_glGetQueryBufferObjectiv( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glGetQueryBufferObjectiv) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glGetQueryBufferObjectiv( params->id, params->buffer, params->pname, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glGetQueryBufferObjectiv( params->id, params->buffer, params->pname, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -50922,7 +50924,7 @@ static NTSTATUS wow64_ext_glGetQueryBufferObjectui64v( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glGetQueryBufferObjectui64v) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glGetQueryBufferObjectui64v( params->id, params->buffer, params->pname, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glGetQueryBufferObjectui64v( params->id, params->buffer, params->pname, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -50939,7 +50941,7 @@ static NTSTATUS wow64_ext_glGetQueryBufferObjectuiv( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glGetQueryBufferObjectuiv) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glGetQueryBufferObjectuiv( params->id, params->buffer, params->pname, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glGetQueryBufferObjectuiv( params->id, params->buffer, params->pname, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -54202,7 +54204,7 @@ static NTSTATUS wow64_ext_glImportSyncEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glImportSyncEXT) return STATUS_NOT_IMPLEMENTED;
-    params->ret = (UINT_PTR)wrap_glImportSyncEXT( teb, params->external_sync_type, (GLintptr)ULongToPtr(params->external_sync), params->flags, UlongToHandle( params->ret ), funcs->p_glImportSyncEXT );
+    params->ret = (UINT_PTR)wrap_glImportSyncEXT( teb, params->external_sync_type, (GLintptr)(ULONG_PTR)(params->external_sync), params->flags, UlongToHandle( params->ret ), funcs->p_glImportSyncEXT );
     return STATUS_SUCCESS;
 }
 
@@ -54399,7 +54401,7 @@ static NTSTATUS wow64_ext_glInvalidateBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glInvalidateBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glInvalidateBufferSubData( params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->length) );
+    funcs->p_glInvalidateBufferSubData( params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->length) );
     return STATUS_SUCCESS;
 }
 
@@ -55243,7 +55245,7 @@ static NTSTATUS wow64_ext_glLGPUNamedBufferSubDataNVX( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glLGPUNamedBufferSubDataNVX) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glLGPUNamedBufferSubDataNVX( params->gpuMask, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glLGPUNamedBufferSubDataNVX( params->gpuMask, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -55981,7 +55983,7 @@ static NTSTATUS wow64_ext_glMapBufferRange( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMapBufferRange) return STATUS_NOT_IMPLEMENTED;
-    params->ret = (UINT_PTR)wow64_glMapBufferRange( teb, params->target, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->length), params->access, funcs->p_glMapBufferRange );
+    params->ret = (UINT_PTR)wow64_glMapBufferRange( teb, params->target, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->length), params->access, funcs->p_glMapBufferRange );
     return STATUS_SUCCESS;
 }
 
@@ -56087,7 +56089,7 @@ static NTSTATUS wow64_ext_glMapNamedBufferRange( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMapNamedBufferRange) return STATUS_NOT_IMPLEMENTED;
-    params->ret = (UINT_PTR)wow64_glMapNamedBufferRange( teb, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->length), params->access, funcs->p_glMapNamedBufferRange );
+    params->ret = (UINT_PTR)wow64_glMapNamedBufferRange( teb, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->length), params->access, funcs->p_glMapNamedBufferRange );
     return STATUS_SUCCESS;
 }
 
@@ -56105,7 +56107,7 @@ static NTSTATUS wow64_ext_glMapNamedBufferRangeEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMapNamedBufferRangeEXT) return STATUS_NOT_IMPLEMENTED;
-    params->ret = (UINT_PTR)wow64_glMapNamedBufferRange( teb, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->length), params->access, funcs->p_glMapNamedBufferRangeEXT );
+    params->ret = (UINT_PTR)wow64_glMapNamedBufferRange( teb, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->length), params->access, funcs->p_glMapNamedBufferRangeEXT );
     return STATUS_SUCCESS;
 }
 
@@ -57142,7 +57144,7 @@ static NTSTATUS wow64_ext_glMultiDrawArraysIndirectCount( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMultiDrawArraysIndirectCount) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMultiDrawArraysIndirectCount( params->mode, ULongToPtr(params->indirect), (GLintptr)ULongToPtr(params->drawcount), params->maxdrawcount, params->stride );
+    funcs->p_glMultiDrawArraysIndirectCount( params->mode, ULongToPtr(params->indirect), (GLintptr)(ULONG_PTR)(params->drawcount), params->maxdrawcount, params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -57160,7 +57162,7 @@ static NTSTATUS wow64_ext_glMultiDrawArraysIndirectCountARB( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMultiDrawArraysIndirectCountARB) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMultiDrawArraysIndirectCountARB( params->mode, ULongToPtr(params->indirect), (GLintptr)ULongToPtr(params->drawcount), params->maxdrawcount, params->stride );
+    funcs->p_glMultiDrawArraysIndirectCountARB( params->mode, ULongToPtr(params->indirect), (GLintptr)(ULONG_PTR)(params->drawcount), params->maxdrawcount, params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -57335,7 +57337,7 @@ static NTSTATUS wow64_ext_glMultiDrawElementsIndirectCount( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMultiDrawElementsIndirectCount) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMultiDrawElementsIndirectCount( params->mode, params->type, ULongToPtr(params->indirect), (GLintptr)ULongToPtr(params->drawcount), params->maxdrawcount, params->stride );
+    funcs->p_glMultiDrawElementsIndirectCount( params->mode, params->type, ULongToPtr(params->indirect), (GLintptr)(ULONG_PTR)(params->drawcount), params->maxdrawcount, params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -57354,7 +57356,7 @@ static NTSTATUS wow64_ext_glMultiDrawElementsIndirectCountARB( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMultiDrawElementsIndirectCountARB) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMultiDrawElementsIndirectCountARB( params->mode, params->type, ULongToPtr(params->indirect), (GLintptr)ULongToPtr(params->drawcount), params->maxdrawcount, params->stride );
+    funcs->p_glMultiDrawElementsIndirectCountARB( params->mode, params->type, ULongToPtr(params->indirect), (GLintptr)(ULONG_PTR)(params->drawcount), params->maxdrawcount, params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -57371,7 +57373,7 @@ static NTSTATUS wow64_ext_glMultiDrawMeshTasksIndirectCountEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMultiDrawMeshTasksIndirectCountEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMultiDrawMeshTasksIndirectCountEXT( (GLintptr)ULongToPtr(params->indirect), (GLintptr)ULongToPtr(params->drawcount), params->maxdrawcount, params->stride );
+    funcs->p_glMultiDrawMeshTasksIndirectCountEXT( (GLintptr)(ULONG_PTR)(params->indirect), (GLintptr)(ULONG_PTR)(params->drawcount), params->maxdrawcount, params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -57388,7 +57390,7 @@ static NTSTATUS wow64_ext_glMultiDrawMeshTasksIndirectCountNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMultiDrawMeshTasksIndirectCountNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMultiDrawMeshTasksIndirectCountNV( (GLintptr)ULongToPtr(params->indirect), (GLintptr)ULongToPtr(params->drawcount), params->maxdrawcount, params->stride );
+    funcs->p_glMultiDrawMeshTasksIndirectCountNV( (GLintptr)(ULONG_PTR)(params->indirect), (GLintptr)(ULONG_PTR)(params->drawcount), params->maxdrawcount, params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -57404,7 +57406,7 @@ static NTSTATUS wow64_ext_glMultiDrawMeshTasksIndirectEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMultiDrawMeshTasksIndirectEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMultiDrawMeshTasksIndirectEXT( (GLintptr)ULongToPtr(params->indirect), params->drawcount, params->stride );
+    funcs->p_glMultiDrawMeshTasksIndirectEXT( (GLintptr)(ULONG_PTR)(params->indirect), params->drawcount, params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -57420,7 +57422,7 @@ static NTSTATUS wow64_ext_glMultiDrawMeshTasksIndirectNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMultiDrawMeshTasksIndirectNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMultiDrawMeshTasksIndirectNV( (GLintptr)ULongToPtr(params->indirect), params->drawcount, params->stride );
+    funcs->p_glMultiDrawMeshTasksIndirectNV( (GLintptr)(ULONG_PTR)(params->indirect), params->drawcount, params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -60050,7 +60052,7 @@ static NTSTATUS wow64_ext_glMulticastBufferSubDataNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMulticastBufferSubDataNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMulticastBufferSubDataNV( params->gpuMask, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glMulticastBufferSubDataNV( params->gpuMask, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -60070,7 +60072,7 @@ static NTSTATUS wow64_ext_glMulticastCopyBufferSubDataNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glMulticastCopyBufferSubDataNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glMulticastCopyBufferSubDataNV( params->readGpu, params->writeGpuMask, params->readBuffer, params->writeBuffer, (GLintptr)ULongToPtr(params->readOffset), (GLintptr)ULongToPtr(params->writeOffset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glMulticastCopyBufferSubDataNV( params->readGpu, params->writeGpuMask, params->readBuffer, params->writeBuffer, (GLintptr)(ULONG_PTR)(params->readOffset), (GLintptr)(ULONG_PTR)(params->writeOffset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -60285,7 +60287,7 @@ static NTSTATUS wow64_ext_glNamedBufferData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferData) return STATUS_NOT_IMPLEMENTED;
-    wow64_glNamedBufferData( teb, params->buffer, (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data), params->usage, funcs->p_glNamedBufferData );
+    wow64_glNamedBufferData( teb, params->buffer, (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data), params->usage, funcs->p_glNamedBufferData );
     return STATUS_SUCCESS;
 }
 
@@ -60302,7 +60304,7 @@ static NTSTATUS wow64_ext_glNamedBufferDataEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferDataEXT) return STATUS_NOT_IMPLEMENTED;
-    wow64_glNamedBufferData( teb, params->buffer, (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data), params->usage, funcs->p_glNamedBufferDataEXT );
+    wow64_glNamedBufferData( teb, params->buffer, (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data), params->usage, funcs->p_glNamedBufferDataEXT );
     return STATUS_SUCCESS;
 }
 
@@ -60319,7 +60321,7 @@ static NTSTATUS wow64_ext_glNamedBufferPageCommitmentARB( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferPageCommitmentARB) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glNamedBufferPageCommitmentARB( params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), params->commit );
+    funcs->p_glNamedBufferPageCommitmentARB( params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), params->commit );
     return STATUS_SUCCESS;
 }
 
@@ -60336,7 +60338,7 @@ static NTSTATUS wow64_ext_glNamedBufferPageCommitmentEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferPageCommitmentEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glNamedBufferPageCommitmentEXT( params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), params->commit );
+    funcs->p_glNamedBufferPageCommitmentEXT( params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), params->commit );
     return STATUS_SUCCESS;
 }
 
@@ -60355,7 +60357,7 @@ static NTSTATUS wow64_ext_glNamedBufferPageCommitmentMemNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferPageCommitmentMemNV) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glNamedBufferPageCommitmentMemNV( params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), params->memory, params->memOffset, params->commit );
+    funcs->p_glNamedBufferPageCommitmentMemNV( params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), params->memory, params->memOffset, params->commit );
     return STATUS_SUCCESS;
 }
 
@@ -60372,7 +60374,7 @@ static NTSTATUS wow64_ext_glNamedBufferStorage( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferStorage) return STATUS_NOT_IMPLEMENTED;
-    wow64_glNamedBufferStorage( teb, params->buffer, (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data), params->flags, funcs->p_glNamedBufferStorage );
+    wow64_glNamedBufferStorage( teb, params->buffer, (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data), params->flags, funcs->p_glNamedBufferStorage );
     return STATUS_SUCCESS;
 }
 
@@ -60389,7 +60391,7 @@ static NTSTATUS wow64_ext_glNamedBufferStorageEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferStorageEXT) return STATUS_NOT_IMPLEMENTED;
-    wow64_glNamedBufferStorage( teb, params->buffer, (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data), params->flags, funcs->p_glNamedBufferStorageEXT );
+    wow64_glNamedBufferStorage( teb, params->buffer, (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data), params->flags, funcs->p_glNamedBufferStorageEXT );
     return STATUS_SUCCESS;
 }
 
@@ -60406,7 +60408,7 @@ static NTSTATUS wow64_ext_glNamedBufferStorageMemEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferStorageMemEXT) return STATUS_NOT_IMPLEMENTED;
-    wow64_glNamedBufferStorageMemEXT( teb, params->buffer, (GLsizeiptr)ULongToPtr(params->size), params->memory, params->offset, funcs->p_glNamedBufferStorageMemEXT );
+    wow64_glNamedBufferStorageMemEXT( teb, params->buffer, (GLsizeiptr)(ULONG_PTR)(params->size), params->memory, params->offset, funcs->p_glNamedBufferStorageMemEXT );
     return STATUS_SUCCESS;
 }
 
@@ -60423,7 +60425,7 @@ static NTSTATUS wow64_ext_glNamedBufferSubData( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferSubData) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glNamedBufferSubData( params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glNamedBufferSubData( params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -60440,7 +60442,7 @@ static NTSTATUS wow64_ext_glNamedBufferSubDataEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedBufferSubDataEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glNamedBufferSubDataEXT( params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size), ULongToPtr(params->data) );
+    funcs->p_glNamedBufferSubDataEXT( params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size), ULongToPtr(params->data) );
     return STATUS_SUCCESS;
 }
 
@@ -60458,7 +60460,7 @@ static NTSTATUS wow64_ext_glNamedCopyBufferSubDataEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glNamedCopyBufferSubDataEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glNamedCopyBufferSubDataEXT( params->readBuffer, params->writeBuffer, (GLintptr)ULongToPtr(params->readOffset), (GLintptr)ULongToPtr(params->writeOffset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glNamedCopyBufferSubDataEXT( params->readBuffer, params->writeBuffer, (GLintptr)(ULONG_PTR)(params->readOffset), (GLintptr)(ULONG_PTR)(params->writeOffset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -61971,7 +61973,7 @@ static NTSTATUS wow64_ext_glPathMemoryGlyphIndexArrayNV( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glPathMemoryGlyphIndexArrayNV) return STATUS_NOT_IMPLEMENTED;
-    params->ret = funcs->p_glPathMemoryGlyphIndexArrayNV( params->firstPathName, params->fontTarget, (GLsizeiptr)ULongToPtr(params->fontSize), ULongToPtr(params->fontData), params->faceIndex, params->firstGlyphIndex, params->numGlyphs, params->pathParameterTemplate, params->emScale );
+    params->ret = funcs->p_glPathMemoryGlyphIndexArrayNV( params->firstPathName, params->fontTarget, (GLsizeiptr)(ULONG_PTR)(params->fontSize), ULongToPtr(params->fontData), params->faceIndex, params->firstGlyphIndex, params->numGlyphs, params->pathParameterTemplate, params->emScale );
     return STATUS_SUCCESS;
 }
 
@@ -69489,7 +69491,7 @@ static NTSTATUS wow64_ext_glTexBufferRange( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glTexBufferRange) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glTexBufferRange( params->target, params->internalformat, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glTexBufferRange( params->target, params->internalformat, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -71255,7 +71257,7 @@ static NTSTATUS wow64_ext_glTextureBufferRange( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glTextureBufferRange) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glTextureBufferRange( params->texture, params->internalformat, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glTextureBufferRange( params->texture, params->internalformat, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -71274,7 +71276,7 @@ static NTSTATUS wow64_ext_glTextureBufferRangeEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glTextureBufferRangeEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glTextureBufferRangeEXT( params->texture, params->target, params->internalformat, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glTextureBufferRangeEXT( params->texture, params->target, params->internalformat, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -72302,7 +72304,7 @@ static NTSTATUS wow64_ext_glTransformFeedbackBufferRange( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glTransformFeedbackBufferRange) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glTransformFeedbackBufferRange( params->xfb, params->index, params->buffer, (GLintptr)ULongToPtr(params->offset), (GLsizeiptr)ULongToPtr(params->size) );
+    funcs->p_glTransformFeedbackBufferRange( params->xfb, params->index, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), (GLsizeiptr)(ULONG_PTR)(params->size) );
     return STATUS_SUCCESS;
 }
 
@@ -75275,7 +75277,7 @@ static NTSTATUS wow64_ext_glVertexArrayBindVertexBufferEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayBindVertexBufferEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayBindVertexBufferEXT( params->vaobj, params->bindingindex, params->buffer, (GLintptr)ULongToPtr(params->offset), params->stride );
+    funcs->p_glVertexArrayBindVertexBufferEXT( params->vaobj, params->bindingindex, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -75310,7 +75312,7 @@ static NTSTATUS wow64_ext_glVertexArrayColorOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayColorOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayColorOffsetEXT( params->vaobj, params->buffer, params->size, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayColorOffsetEXT( params->vaobj, params->buffer, params->size, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75327,7 +75329,7 @@ static NTSTATUS wow64_ext_glVertexArrayEdgeFlagOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayEdgeFlagOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayEdgeFlagOffsetEXT( params->vaobj, params->buffer, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayEdgeFlagOffsetEXT( params->vaobj, params->buffer, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75360,7 +75362,7 @@ static NTSTATUS wow64_ext_glVertexArrayFogCoordOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayFogCoordOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayFogCoordOffsetEXT( params->vaobj, params->buffer, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayFogCoordOffsetEXT( params->vaobj, params->buffer, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75378,7 +75380,7 @@ static NTSTATUS wow64_ext_glVertexArrayIndexOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayIndexOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayIndexOffsetEXT( params->vaobj, params->buffer, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayIndexOffsetEXT( params->vaobj, params->buffer, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75398,7 +75400,7 @@ static NTSTATUS wow64_ext_glVertexArrayMultiTexCoordOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayMultiTexCoordOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayMultiTexCoordOffsetEXT( params->vaobj, params->buffer, params->texunit, params->size, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayMultiTexCoordOffsetEXT( params->vaobj, params->buffer, params->texunit, params->size, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75416,7 +75418,7 @@ static NTSTATUS wow64_ext_glVertexArrayNormalOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayNormalOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayNormalOffsetEXT( params->vaobj, params->buffer, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayNormalOffsetEXT( params->vaobj, params->buffer, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75480,7 +75482,7 @@ static NTSTATUS wow64_ext_glVertexArraySecondaryColorOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArraySecondaryColorOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArraySecondaryColorOffsetEXT( params->vaobj, params->buffer, params->size, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArraySecondaryColorOffsetEXT( params->vaobj, params->buffer, params->size, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75499,7 +75501,7 @@ static NTSTATUS wow64_ext_glVertexArrayTexCoordOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayTexCoordOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayTexCoordOffsetEXT( params->vaobj, params->buffer, params->size, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayTexCoordOffsetEXT( params->vaobj, params->buffer, params->size, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75588,7 +75590,7 @@ static NTSTATUS wow64_ext_glVertexArrayVertexAttribIOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayVertexAttribIOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayVertexAttribIOffsetEXT( params->vaobj, params->buffer, params->index, params->size, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayVertexAttribIOffsetEXT( params->vaobj, params->buffer, params->index, params->size, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75626,7 +75628,7 @@ static NTSTATUS wow64_ext_glVertexArrayVertexAttribLOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayVertexAttribLOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayVertexAttribLOffsetEXT( params->vaobj, params->buffer, params->index, params->size, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayVertexAttribLOffsetEXT( params->vaobj, params->buffer, params->index, params->size, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75647,7 +75649,7 @@ static NTSTATUS wow64_ext_glVertexArrayVertexAttribOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayVertexAttribOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayVertexAttribOffsetEXT( params->vaobj, params->buffer, params->index, params->size, params->type, params->normalized, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayVertexAttribOffsetEXT( params->vaobj, params->buffer, params->index, params->size, params->type, params->normalized, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -75681,7 +75683,7 @@ static NTSTATUS wow64_ext_glVertexArrayVertexBuffer( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayVertexBuffer) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayVertexBuffer( params->vaobj, params->bindingindex, params->buffer, (GLintptr)ULongToPtr(params->offset), params->stride );
+    funcs->p_glVertexArrayVertexBuffer( params->vaobj, params->bindingindex, params->buffer, (GLintptr)(ULONG_PTR)(params->offset), params->stride );
     return STATUS_SUCCESS;
 }
 
@@ -75722,7 +75724,7 @@ static NTSTATUS wow64_ext_glVertexArrayVertexOffsetEXT( void *args )
     TEB *teb = get_teb64( params->teb );
     const struct opengl_funcs *funcs = teb->glTable;
     if (!funcs->p_glVertexArrayVertexOffsetEXT) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glVertexArrayVertexOffsetEXT( params->vaobj, params->buffer, params->size, params->type, params->stride, (GLintptr)ULongToPtr(params->offset) );
+    funcs->p_glVertexArrayVertexOffsetEXT( params->vaobj, params->buffer, params->size, params->type, params->stride, (GLintptr)(ULONG_PTR)(params->offset) );
     return STATUS_SUCCESS;
 }
 
@@ -81580,6 +81582,8 @@ static NTSTATUS wow64_ext_wglSwapIntervalEXT( void *args )
     return STATUS_SUCCESS;
 }
 
+
+#include "unix_guest_wow64_end.h"
 
 const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
 {
