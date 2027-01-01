@@ -996,7 +996,7 @@ static NTSTATUS framebuffer_swapchain_queue_present( struct opengl_drawable *dra
     return d3dkmt_swapchain_queue_present( surface->swapchain, index );
 }
 
-static void blit_framebuffer_surface( struct opengl_drawable *drawable )
+static BOOL present_framebuffer_surface( struct opengl_drawable *drawable )
 {
     struct framebuffer_surface *surface = framebuffer_from_opengl_drawable( drawable );
     SIZE src = drawable->virtual_size, dst = drawable->monitor_size;
@@ -1009,9 +1009,11 @@ static void blit_framebuffer_surface( struct opengl_drawable *drawable )
 
     TRACE( "%s src %s dst %s fbo %u\n", debugstr_opengl_drawable( drawable ), debugstr_size( &src ), debugstr_size( &dst ), drawable->read_fbo );
 
-    if ((status = framebuffer_swapchain_acquire_image( drawable, &index )))
+    if (!make_thread_context_current( surface->root_context, surface->target )) return FALSE;
+
+    if (!surface->target->funcs->present_fbo && (status = framebuffer_swapchain_acquire_image( drawable, &index )))
         WARN( "Failed to acquire swapchain image, status %#x\n", status );
-    else
+    else if (index != -1)
     {
         D3DKMT_HANDLE image = d3dkmt_swapchain_get_image( surface->swapchain, index, &src );
 
@@ -1030,13 +1032,23 @@ static void blit_framebuffer_surface( struct opengl_drawable *drawable )
 
     if (drawable->read_fbo != drawable->draw_fbo)
     {
-        /* Resolve mutlisampled draw buffer. */
+        /* Resolve multisampled draw buffer. */
         funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, drawable->draw_fbo );
         funcs->p_glReadBuffer( GL_COLOR_ATTACHMENT0 );
         funcs->p_glBindFramebuffer( GL_DRAW_FRAMEBUFFER, drawable->read_fbo );
         funcs->p_glDrawBuffer( GL_COLOR_ATTACHMENT0 );
         if (drawable->srgb) funcs->p_glEnable( GL_FRAMEBUFFER_SRGB );
         funcs->p_glBlitFramebuffer( 0, 0, src.cx, src.cy, 0, 0, src.cx, src.cy, GL_COLOR_BUFFER_BIT, GL_NEAREST );
+    }
+
+    if (surface->target->funcs->present_fbo)
+    {
+        BOOL ret;
+        funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, drawable->read_fbo );
+        funcs->p_glReadBuffer( GL_COLOR_ATTACHMENT0 );
+        ret = surface->target->funcs->present_fbo( surface->target, src );
+        if (drawable->srgb) funcs->p_glDisable( GL_FRAMEBUFFER_SRGB );
+        return ret;
     }
 
     funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, drawable->read_fbo );
@@ -1099,6 +1111,8 @@ static void blit_framebuffer_surface( struct opengl_drawable *drawable )
         status = framebuffer_swapchain_queue_present( drawable, index );
         if (status) WARN( "Failed to present swapchain image, status %#x\n", status );
     }
+    if (!surface->swapchain) opengl_drawable_swap( surface->target );
+    return TRUE;
 }
 
 static void framebuffer_surface_flush( struct opengl_drawable *drawable, UINT flags )
@@ -1164,9 +1178,7 @@ static void framebuffer_surface_flush( struct opengl_drawable *drawable, UINT fl
 
         if (flags & GL_FLUSH_PRESENT)
         {
-            make_thread_context_current( surface->root_context, surface->target );
-            blit_framebuffer_surface( drawable );
-            if (!surface->swapchain) opengl_drawable_swap( surface->target );
+            present_framebuffer_surface( drawable );
         }
     }
 
@@ -1175,6 +1187,7 @@ static void framebuffer_surface_flush( struct opengl_drawable *drawable, UINT fl
 
 static BOOL framebuffer_surface_swap( struct opengl_drawable *drawable )
 {
+    BOOL ret = TRUE;
     struct framebuffer_surface *surface = framebuffer_from_opengl_drawable( drawable );
 
     TRACE( "%s\n", debugstr_opengl_drawable( drawable ) );
@@ -1217,16 +1230,9 @@ static BOOL framebuffer_surface_swap( struct opengl_drawable *drawable )
         }
     }
 
-    if (surface->target)
-    {
-        make_thread_context_current( surface->root_context, surface->target );
-        blit_framebuffer_surface( drawable );
-        if (!surface->swapchain) opengl_drawable_swap( surface->target );
-    }
-
+    if (surface->target) ret = present_framebuffer_surface( drawable );
     make_client_context_current();
-
-    return TRUE;
+    return ret;
 }
 
 static const struct opengl_drawable_funcs framebuffer_surface_funcs =
@@ -2408,12 +2414,12 @@ static struct opengl_drawable *get_window_unused_drawable( HWND hwnd, int format
         {
             if (!(driver_funcs->p_surface_create( client, surface_format, &drawable )))
                 WARN( "Failed to create a drawable for window %p, format %d\n", hwnd, format );
-            else if (!raw && use_framebuffer && drawable->funcs != &framebuffer_surface_funcs)
+            else if (drawable->funcs->present_fbo || (!raw && use_framebuffer && drawable->funcs != &framebuffer_surface_funcs))
             {
                 struct opengl_drawable *framebuffer = framebuffer_surface_create( format, client, NULL, drawable );
                 opengl_drawable_release( drawable );
                 drawable = framebuffer;
-                ERR( "Using experimental framebuffer OpenGL surface\n" );
+                TRACE( "Using framebuffer OpenGL surface\n" );
             }
 
             use_window_client_surface( client, !!drawable );
