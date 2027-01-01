@@ -42,6 +42,7 @@
 #include "dshow.h"
 
 #include "unix_private.h"
+#include "umeshu_guest_media.h"
 
 typedef enum
 {
@@ -2025,6 +2026,15 @@ struct wg_media_type32
     PTR32 format;
 };
 
+static NTSTATUS wow64_wg_init_gstreamer(void *args)
+{
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    return wg_init_gstreamer(args);
+}
+
 static NTSTATUS wow64_wg_parser_connect(void *args)
 {
     struct
@@ -2033,29 +2043,45 @@ static NTSTATUS wow64_wg_parser_connect(void *args)
         PTR32 uri;
         UINT64 file_size;
     } *params32 = args;
-    struct wg_parser_connect_params params =
-    {
-        .parser = params32->parser,
-        .uri = ULongToPtr(params32->uri),
-        .file_size = params32->file_size,
-    };
+    umeshu_guest_layout_v1 layout;
+    const WCHAR *uri_ptr = NULL;
+    struct wg_parser_connect_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    gst = umeshu_guest_media_decode_wstr32(&layout, params32->uri, 1,
+                                           UMESHU_GUEST_MEDIA_MAX_WSTR_CHARS, &uri_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.parser = params32->parser;
+    params.uri = uri_ptr;
+    params.file_size = params32->file_size;
 
     return wg_parser_connect(&params);
 }
 
-static NTSTATUS wow64_wg_parser_push_data(void *args) {
+static NTSTATUS wow64_wg_parser_push_data(void *args)
+{
     struct
     {
         wg_parser_t parser;
         PTR32 data;
         UINT32 size;
     } *params32 = args;
-    struct wg_parser_push_data_params params =
-    {
-        .parser = params32->parser,
-        .data = ULongToPtr(params32->data),
-        .size = params32->size,
-    };
+    umeshu_guest_layout_v1 layout;
+    void *data_ptr = NULL;
+    struct wg_parser_push_data_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    gst = umeshu_guest_media_decode_buffer32(&layout, params32->data, params32->size, 1, &data_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.parser = params32->parser;
+    params.data = data_ptr;
+    params.size = params32->size;
 
     return wg_parser_push_data(&params);
 }
@@ -2067,11 +2093,18 @@ static NTSTATUS wow64_wg_parser_stream_get_current_format(void *args)
         wg_parser_stream_t stream;
         PTR32 format;
     } *params32 = args;
-    struct wg_parser_stream_get_current_format_params params =
-    {
-        .stream = params32->stream,
-        .format = ULongToPtr(params32->format),
-    };
+    umeshu_guest_layout_v1 layout;
+    void *format_ptr = NULL;
+    struct wg_parser_stream_get_current_format_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->format, sizeof(struct wg_format), &format_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.stream = params32->stream;
+    params.format = format_ptr;
 
     return wg_parser_stream_get_current_format(&params);
 }
@@ -2083,11 +2116,18 @@ static NTSTATUS wow64_wg_parser_stream_get_codec_format(void *args)
         wg_parser_stream_t stream;
         PTR32 format;
     } *params32 = args;
-    struct wg_parser_stream_get_codec_format_params params =
-    {
-        .stream = params32->stream,
-        .format = ULongToPtr(params32->format),
-    };
+    umeshu_guest_layout_v1 layout;
+    void *format_ptr = NULL;
+    struct wg_parser_stream_get_codec_format_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->format, sizeof(struct wg_format), &format_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.stream = params32->stream;
+    params.format = format_ptr;
 
     return wg_parser_stream_get_codec_format(&params);
 }
@@ -2099,11 +2139,18 @@ static NTSTATUS wow64_wg_parser_stream_enable(void *args)
         wg_parser_stream_t stream;
         PTR32 format;
     } *params32 = args;
-    struct wg_parser_stream_enable_params params =
-    {
-        .stream = params32->stream,
-        .format = ULongToPtr(params32->format),
-    };
+    umeshu_guest_layout_v1 layout;
+    void *format_ptr = NULL;
+    struct wg_parser_stream_enable_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->format, sizeof(struct wg_format), &format_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.stream = params32->stream;
+    params.format = format_ptr;
 
     return wg_parser_stream_enable(&params);
 }
@@ -2116,12 +2163,20 @@ static NTSTATUS wow64_wg_parser_stream_get_buffer(void *args)
         wg_parser_stream_t stream;
         PTR32 buffer;
     } *params32 = args;
-    struct wg_parser_stream_get_buffer_params params =
-    {
-        .parser = params32->parser,
-        .stream = params32->stream,
-        .buffer = ULongToPtr(params32->buffer),
-    };
+    umeshu_guest_layout_v1 layout;
+    void *buffer_ptr = NULL;
+    struct wg_parser_stream_get_buffer_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->buffer, sizeof(struct wg_parser_buffer),
+                                               &buffer_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.parser = params32->parser;
+    params.stream = params32->stream;
+    params.buffer = buffer_ptr;
     return wg_parser_stream_get_buffer(&params);
 }
 
@@ -2134,13 +2189,20 @@ static NTSTATUS wow64_wg_parser_stream_copy_buffer(void *args)
         UINT32 offset;
         UINT32 size;
     } *params32 = args;
-    struct wg_parser_stream_copy_buffer_params params =
-    {
-        .stream = params32->stream,
-        .data = ULongToPtr(params32->data),
-        .offset = params32->offset,
-        .size = params32->size,
-    };
+    umeshu_guest_layout_v1 layout;
+    void *data_ptr = NULL;
+    struct wg_parser_stream_copy_buffer_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    gst = umeshu_guest_media_decode_buffer32(&layout, params32->data, params32->size, 0, &data_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.stream = params32->stream;
+    params.data = data_ptr;
+    params.offset = params32->offset;
+    params.size = params32->size;
     return wg_parser_stream_copy_buffer(&params);
 }
 
@@ -2153,17 +2215,32 @@ static NTSTATUS wow64_wg_parser_stream_get_tag(void *args)
         PTR32 buffer;
         PTR32 size;
     } *params32 = args;
-    struct wg_parser_stream_get_tag_params params =
-    {
-        .stream = params32->stream,
-        .tag = params32->tag,
-        .buffer = ULongToPtr(params32->buffer),
-        .size = ULongToPtr(params32->size),
-    };
+    umeshu_guest_layout_v1 layout;
+    void *size_ptr = NULL, *buffer_ptr = NULL;
+    UINT32 *host_size;
+    struct wg_parser_stream_get_tag_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->size, sizeof(UINT32), &size_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+    host_size = size_ptr;
+
+    gst = umeshu_guest_media_decode_buffer32(&layout, params32->buffer, *host_size, 1, &buffer_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.stream = params32->stream;
+    params.tag = params32->tag;
+    params.buffer = buffer_ptr;
+    params.size = host_size;
 
     return wg_parser_stream_get_tag(&params);
 }
 
+/* Upstream GStreamer wg_transform/wg_allocator retains guest wg_sample pointers
+ * across GStreamer threads and dereferences raw sample->data directly. Reject
+ * high-address window mode before touching any guest pointer. */
 NTSTATUS wow64_wg_transform_create(void *args)
 {
     struct
@@ -2173,23 +2250,30 @@ NTSTATUS wow64_wg_transform_create(void *args)
         struct wg_media_type32 output_type;
         struct wg_transform_attrs attrs;
     } *params32 = args;
-    struct wg_transform_create_params params =
-    {
-        .input_type =
-        {
-            .major = params32->input_type.major,
-            .format_size = params32->input_type.format_size,
-            .u.format = ULongToPtr(params32->input_type.format),
-        },
-        .output_type =
-        {
-            .major = params32->output_type.major,
-            .format_size = params32->output_type.format_size,
-            .u.format = ULongToPtr(params32->output_type.format),
-        },
-        .attrs = params32->attrs,
-    };
+    umeshu_guest_layout_v1 layout;
+    void *in_fmt_ptr = NULL, *out_fmt_ptr = NULL;
+    struct wg_transform_create_params params;
+    enum umeshu_guest_status gst;
     NTSTATUS ret;
+
+    if ((ret = umeshu_guest_media_get_layout(&layout, 1))) return ret;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    if ((gst = umeshu_guest_media_decode_buffer32(&layout, params32->input_type.format,
+                                                  params32->input_type.format_size, 1,
+                                                  &in_fmt_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_buffer32(&layout, params32->output_type.format,
+                                                  params32->output_type.format_size, 1,
+                                                  &out_fmt_ptr)) != UMESHU_GUEST_OK)
+        return umeshu_guest_media_status_to_nt(gst);
+
+    memset(&params, 0, sizeof(params));
+    params.input_type.major = params32->input_type.major;
+    params.input_type.format_size = params32->input_type.format_size;
+    params.input_type.u.format = in_fmt_ptr;
+    params.output_type.major = params32->output_type.major;
+    params.output_type.format_size = params32->output_type.format_size;
+    params.output_type.u.format = out_fmt_ptr;
+    params.attrs = params32->attrs;
 
     ret = wg_transform_create(&params);
     params32->transform = params.transform;
@@ -2203,17 +2287,23 @@ NTSTATUS wow64_wg_transform_get_output_type(void *args)
         wg_transform_t transform;
         struct wg_media_type32 media_type;
     } *params32 = args;
-    struct wg_transform_get_output_type_params params =
-    {
-        .transform = params32->transform,
-        .media_type =
-        {
-            .major = params32->media_type.major,
-            .format_size = params32->media_type.format_size,
-            .u.format = ULongToPtr(params32->media_type.format),
-        },
-    };
+    umeshu_guest_layout_v1 layout;
+    void *fmt_ptr = NULL;
+    struct wg_transform_get_output_type_params params;
+    enum umeshu_guest_status gst;
     NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    gst = umeshu_guest_media_decode_buffer32(&layout, params32->media_type.format,
+                                             params32->media_type.format_size, 1, &fmt_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    memset(&params, 0, sizeof(params));
+    params.transform = params32->transform;
+    params.media_type.major = params32->media_type.major;
+    params.media_type.format_size = params32->media_type.format_size;
+    params.media_type.u.format = fmt_ptr;
 
     status = wg_transform_get_output_type(&params);
     params32->media_type.major = params.media_type.major;
@@ -2228,16 +2318,23 @@ NTSTATUS wow64_wg_transform_set_output_type(void *args)
         wg_transform_t transform;
         struct wg_media_type32 media_type;
     } *params32 = args;
-    struct wg_transform_set_output_type_params params =
-    {
-        .transform = params32->transform,
-        .media_type =
-        {
-            .major = params32->media_type.major,
-            .format_size = params32->media_type.format_size,
-            .u.format = ULongToPtr(params32->media_type.format),
-        },
-    };
+    umeshu_guest_layout_v1 layout;
+    void *fmt_ptr = NULL;
+    struct wg_transform_set_output_type_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    gst = umeshu_guest_media_decode_buffer32(&layout, params32->media_type.format,
+                                             params32->media_type.format_size, 1, &fmt_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    memset(&params, 0, sizeof(params));
+    params.transform = params32->transform;
+    params.media_type.major = params32->media_type.major;
+    params.media_type.format_size = params32->media_type.format_size;
+    params.media_type.u.format = fmt_ptr;
     return wg_transform_set_output_type(&params);
 }
 
@@ -2249,12 +2346,21 @@ NTSTATUS wow64_wg_transform_push_data(void *args)
         PTR32 sample;
         HRESULT result;
     } *params32 = args;
-    struct wg_transform_push_data_params params =
-    {
-        .transform = params32->transform,
-        .sample = ULongToPtr(params32->sample),
-    };
+    umeshu_guest_layout_v1 layout;
+    void *sample_ptr = NULL;
+    struct wg_transform_push_data_params params;
+    enum umeshu_guest_status gst;
     NTSTATUS ret;
+
+    if ((ret = umeshu_guest_media_get_layout(&layout, 1))) return ret;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->sample, sizeof(struct wg_sample),
+                                               &sample_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    memset(&params, 0, sizeof(params));
+    params.transform = params32->transform;
+    params.sample = sample_ptr;
 
     ret = wg_transform_push_data(&params);
     params32->result = params.result;
@@ -2269,12 +2375,21 @@ NTSTATUS wow64_wg_transform_read_data(void *args)
         PTR32 sample;
         HRESULT result;
     } *params32 = args;
-    struct wg_transform_read_data_params params =
-    {
-        .transform = params32->transform,
-        .sample = ULongToPtr(params32->sample),
-    };
+    umeshu_guest_layout_v1 layout;
+    void *sample_ptr = NULL;
+    struct wg_transform_read_data_params params;
+    enum umeshu_guest_status gst;
     NTSTATUS ret;
+
+    if ((ret = umeshu_guest_media_get_layout(&layout, 1))) return ret;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->sample, sizeof(struct wg_sample),
+                                               &sample_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    memset(&params, 0, sizeof(params));
+    params.transform = params32->transform;
+    params.sample = sample_ptr;
 
     ret = wg_transform_read_data(&params);
     params32->result = params.result;
@@ -2288,11 +2403,20 @@ NTSTATUS wow64_wg_muxer_create(void *args)
         wg_muxer_t muxer;
         PTR32 format;
     } *params32 = args;
-    struct wg_muxer_create_params params =
-    {
-        .format = ULongToPtr(params32->format),
-    };
+    umeshu_guest_layout_v1 layout;
+    const char *format_ptr = NULL;
+    struct wg_muxer_create_params params;
+    enum umeshu_guest_status gst;
     NTSTATUS ret;
+
+    if ((ret = umeshu_guest_media_get_layout(&layout, 1))) return ret;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    gst = umeshu_guest_media_decode_cstr32(&layout, params32->format, 0,
+                                           UMESHU_GUEST_MEDIA_MAX_STR_BYTES, &format_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    memset(&params, 0, sizeof(params));
+    params.format = format_ptr;
 
     ret = wg_muxer_create(&params);
     params32->muxer = params.muxer;
@@ -2307,12 +2431,21 @@ NTSTATUS wow64_wg_muxer_add_stream(void *args)
         UINT32 stream_id;
         PTR32 format;
     } *params32 = args;
-    struct wg_muxer_add_stream_params params =
-    {
-        .muxer = params32->muxer,
-        .stream_id = params32->stream_id,
-        .format = ULongToPtr(params32->format),
-    };
+    umeshu_guest_layout_v1 layout;
+    void *format_ptr = NULL;
+    struct wg_muxer_add_stream_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->format, sizeof(struct wg_format),
+                                               &format_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.muxer = params32->muxer;
+    params.stream_id = params32->stream_id;
+    params.format = format_ptr;
     return wg_muxer_add_stream(&params);
 }
 
@@ -2324,12 +2457,21 @@ NTSTATUS wow64_wg_muxer_push_sample(void *args)
         PTR32 sample;
         UINT32 stream_id;
     } *params32 = args;
-    struct wg_muxer_push_sample_params params =
-    {
-        .muxer = params32->muxer,
-        .sample = ULongToPtr(params32->sample),
-        .stream_id = params32->stream_id,
-    };
+    umeshu_guest_layout_v1 layout;
+    void *sample_ptr = NULL;
+    struct wg_muxer_push_sample_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    if ((status = umeshu_guest_media_get_layout(&layout, 1))) return status;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->sample, sizeof(struct wg_sample),
+                                               &sample_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.muxer = params32->muxer;
+    params.sample = sample_ptr;
+    params.stream_id = params32->stream_id;
     return wg_muxer_push_sample(&params);
 }
 
@@ -2342,14 +2484,21 @@ NTSTATUS wow64_wg_muxer_read_data(void *args)
         UINT32 size;
         UINT64 offset;
     } *params32 = args;
-    struct wg_muxer_read_data_params params =
-    {
-        .muxer = params32->muxer,
-        .buffer = ULongToPtr(params32->buffer),
-        .size = params32->size,
-        .offset = params32->offset,
-    };
+    umeshu_guest_layout_v1 layout;
+    void *buffer_ptr = NULL;
+    struct wg_muxer_read_data_params params;
+    enum umeshu_guest_status gst;
     NTSTATUS ret;
+
+    if ((ret = umeshu_guest_media_get_layout(&layout, 1))) return ret;
+    if (umeshu_guest_media_is_window32(&layout)) return STATUS_NOT_SUPPORTED;
+    gst = umeshu_guest_media_decode_buffer32(&layout, params32->buffer, params32->size, 0, &buffer_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.muxer = params32->muxer;
+    params.buffer = buffer_ptr;
+    params.size = params32->size;
+    params.offset = params32->offset;
 
     ret = wg_muxer_read_data(&params);
     params32->size = params.size;
@@ -2360,7 +2509,7 @@ NTSTATUS wow64_wg_muxer_read_data(void *args)
 const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
 {
 #define X64(name) [unix_ ## name] = wow64_ ## name
-    X(wg_init_gstreamer),
+    X64(wg_init_gstreamer),
 
     X(wg_parser_create),
     X(wg_parser_destroy),
