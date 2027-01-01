@@ -1086,7 +1086,7 @@ static void copy_rect_pixels( DWORD *dst, const DWORD *src, int width, const REC
 /* Reuse a ring of persistent shared-memory slots registered once per
  * (generation, width, height) so steady-state frames avoid per-frame
  * memfd_create, page faults, mmap/munmap, and SCM_RIGHTS fd passing. */
-static BOOL publish_ring_frame( struct bridge_window *w, const struct damage_region *damage )
+static BOOL reserve_ring_slot( struct bridge_window *w, const struct damage_region *damage )
 {
     uint32_t next_slot = (buffer.slot + 1) % UMESHU_RING_SLOTS;
     struct shared_slot *slot = &ring_slots[next_slot];
@@ -1139,7 +1139,6 @@ static BOOL publish_ring_frame( struct bridge_window *w, const struct damage_reg
             close( fd );
             return FALSE;
         }
-        memcpy( bits, buffer.bits, buffer.size );
         if (!send_packet( control_fd, UMESHU_MSG_BUFFER_REGISTER, &reg, sizeof(reg), fd ))
         {
             close( fd );
@@ -1153,16 +1152,35 @@ static BOOL publish_ring_frame( struct bridge_window *w, const struct damage_reg
         slot->generation = delivery.surface_generation;
         slot->width = buffer.width;
         slot->height = buffer.height;
+        add_damage( &slot->pending, (RECT){0, 0, buffer.width, buffer.height} );
     }
-    else
+    buffer.slot = next_slot;
+    return TRUE;
+}
+
+static BOOL submit_ring_slot( struct umeshu_frame_present_payload *frame, const struct damage_region *damage )
+{
+    struct shared_slot *slot = &ring_slots[buffer.slot];
+    unsigned int i;
+
+    slot->pending.count = 0;
+    slot->pending.collapsed = FALSE;
+    frame->frame_digest = frame_number + 1;
+    frame->slot_index = buffer.slot;
+    frame->generation = delivery.surface_generation;
+    frame->width = buffer.width;
+    frame->height = buffer.height;
+    frame->dirty_count = damage->count;
+    for (i = 0; i < damage->count; ++i)
     {
-        for (i = 0; i < slot->pending.count; ++i)
-            copy_rect_pixels( slot->bits, buffer.bits, buffer.width, &slot->pending.rects[i] );
-        slot->pending.count = 0;
-        slot->pending.collapsed = FALSE;
+        const RECT *r = &damage->rects[i];
+        frame->dirty_rects[i] = (struct umeshu_dirty_rect){r->left, r->top, r->right - r->left, r->bottom - r->top};
     }
     __atomic_thread_fence( __ATOMIC_RELEASE );
-    buffer.slot = next_slot;
+    if (!send_packet( control_fd, UMESHU_MSG_FRAME_PRESENT, frame, sizeof(*frame), -1 )) return FALSE;
+#ifdef __APPLE__
+    slot->in_flight = frame->frame_digest;
+#endif
     return TRUE;
 }
 
@@ -1304,23 +1322,12 @@ BOOL umeshu_bridge_flush_surface( struct window_surface *surface, const RECT *re
     }
     else
 #endif
-    if ((ok = publish_ring_frame( w, &changed )))
+    if ((ok = reserve_ring_slot( w, &changed )))
     {
-        frame.frame_digest = frame_number + 1;
-        frame.slot_index = buffer.slot;
-        frame.generation = delivery.surface_generation;
-        frame.width = width;
-        frame.height = height;
-        frame.dirty_count = changed.count;
-        for (i = 0; i < changed.count; ++i)
-        {
-            const RECT *r = &changed.rects[i];
-            frame.dirty_rects[i] = (struct umeshu_dirty_rect){r->left, r->top, r->right - r->left, r->bottom - r->top};
-        }
-        ok = send_packet( control_fd, UMESHU_MSG_FRAME_PRESENT, &frame, sizeof(frame), -1 );
-#ifdef __APPLE__
-        if (ok) ring_slots[buffer.slot].in_flight = frame.frame_digest;
-#endif
+        struct shared_slot *slot = &ring_slots[buffer.slot];
+        for (i = 0; i < slot->pending.count; ++i)
+            copy_rect_pixels( slot->bits, buffer.bits, buffer.width, &slot->pending.rects[i] );
+        ok = submit_ring_slot( &frame, &changed );
     }
     full_redraw = !ok;
     if (ok)
