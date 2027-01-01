@@ -2121,6 +2121,75 @@ static DWORD get_core_id_regs_arm64( struct smbios_wine_id_reg_value_arm64 *regs
     return regidx;
 }
 
+#elif defined(__APPLE__)
+
+/* Adapted from Avery Felts' MetalSharp-Wine patch 99662cf2.
+ * Darwin does not provide Linux's EL0 emulation of the ID registers.
+ * Supply the Wine SMBIOS extension from the same sysctl features used by
+ * init_cpu_info. Only expose instructions available to user processes.
+ * The translator cannot rely on Apple PAC or SME thread state. */
+static DWORD get_core_id_regs_arm64( struct smbios_wine_id_reg_value_arm64 *regs,
+                                     WORD logical_thread_id )
+{
+    static const struct { UINT family; WORD efficiency, performance; } cores[] =
+    {
+        { 0x1b588bb3, 0x022, 0x023 }, /* M1 */
+        { 0xda33d83d, 0x032, 0x033 }, /* M2 */
+        { 0xfa33415e, 0x048, 0x049 }, /* M3 */
+    };
+    UINT family = 0, efficiency = 0, i, logline = 0;
+    UINT64 line = 0, midr = 0x610f0000, ctr, pfr0, pfr1, isar0, isar1, isar2;
+    size_t size = sizeof(family);
+    DWORD count = 0;
+
+    if (!sysctlbyname( "hw.cpufamily", &family, &size, NULL, 0 ) &&
+        !sysctlbyname( "hw.perflevel1.logicalcpu", &efficiency, &size, NULL, 0 ))
+        for (i = 0; i < ARRAY_SIZE(cores); i++)
+            if (family == cores[i].family)
+            {
+                midr |= (logical_thread_id < efficiency ? cores[i].efficiency : cores[i].performance) << 4;
+                break;
+            }
+
+    /* IminLine and DminLine are log2(words). Leave IDC and DIC clear. */
+    size = sizeof(line);
+    if (sysctlbyname( "hw.cachelinesize", &line, &size, NULL, 0 ) ||
+        line < 4 || line > 4096 || (line & (line - 1))) line = 64;
+    while ((4u << logline) < line) logline++;
+    ctr = 0x8000c000u | logline | (logline << 16) | (logline << 20) | (logline << 24);
+
+#define FEAT(name) ((UINT64)has_feature( "FEAT_" #name ))
+    pfr0 = 0x1111 | (FEAT(FP16) << 16) | (FEAT(FP16) << 20) | (FEAT(DIT) << 48) |
+           (FEAT(CSV2) << 56) | (FEAT(CSV3) << 60);
+    pfr1 = FEAT(BTI) | (FEAT(SSBS) << 4);
+    isar0 = ((FEAT(PMULL) ? 2 : FEAT(AES)) << 4) | (FEAT(SHA1) << 8) |
+            ((FEAT(SHA512) ? 2 : FEAT(SHA256)) << 12) | (FEAT(CRC32) << 16) |
+            (FEAT(LSE) << 21) | (FEAT(RDM) << 28) | (FEAT(SHA3) << 32) |
+            (FEAT(DotProd) << 44) | (FEAT(FHM) << 48) |
+            ((FEAT(FlagM2) ? 2 : FEAT(FlagM)) << 52);
+    isar1 = (FEAT(DPB2) ? 2 : FEAT(DPB)) | (FEAT(JSCVT) << 12) | (FEAT(FCMA) << 16) |
+            ((FEAT(LRCPC3) ? 3 : FEAT(LRCPC2) ? 2 : FEAT(LRCPC)) << 20) |
+            (FEAT(FRINTTS) << 32) | (FEAT(SB) << 36) |
+            ((FEAT(EBF16) ? 2 : FEAT(BF16)) << 44) | (FEAT(I8MM) << 52);
+    isar2 = (FEAT(WFxT) << 1) | (FEAT(RPRES) << 4) | (FEAT(MOPS) << 16) |
+            (FEAT(HBC) << 20) | (FEAT(CSSC) << 52);
+
+#define ADD_REG(id, value) regs[count++] = (struct smbios_wine_id_reg_value_arm64){ id, value }
+    ADD_REG( 0x4000, midr );
+    ADD_REG( 0x4020, pfr0 );
+    ADD_REG( 0x4021, pfr1 );
+    ADD_REG( 0x4030, isar0 );
+    ADD_REG( 0x4031, isar1 );
+    ADD_REG( 0x4032, isar2 );
+    ADD_REG( 0x4038, 0 );
+    ADD_REG( 0x4039, FEAT(AFP) << 44 );
+    ADD_REG( 0x403a, FEAT(LSE2) << 32 );
+    ADD_REG( 0x5801, ctr );
+#undef ADD_REG
+#undef FEAT
+    return count;
+}
+
 #else
 
 static DWORD get_core_id_regs_arm64( struct smbios_wine_id_reg_value_arm64 *regs,
