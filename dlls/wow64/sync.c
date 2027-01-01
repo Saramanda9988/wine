@@ -38,7 +38,7 @@ static void put_object_type_info( OBJECT_TYPE_INFORMATION32 *info32, const OBJEC
         memcpy( info32 + 1, info->TypeName.Buffer, info->TypeName.Length + sizeof(WCHAR) );
         info32->TypeName.Length        = info->TypeName.Length;
         info32->TypeName.MaximumLength = info->TypeName.Length + sizeof(WCHAR);
-        info32->TypeName.Buffer        = PtrToUlong( info32 + 1 );
+        info32->TypeName.Buffer        = guest_addr( info32 + 1 );
     }
     else memset( &info32->TypeName, 0, sizeof(info32->TypeName) );
     info32->TotalNumberOfObjects       = info->TotalNumberOfObjects;
@@ -878,13 +878,13 @@ NTSTATUS WINAPI wow64_NtQueryDirectoryObject( UINT *args )
         strpool_head = sizeof(*info32) * (used_count + 1);  /* after the "null terminator" entry */
         for (i = 0; i < used_count; i++)
         {
-            info32[i].ObjectName.Buffer = PtrToUlong( (char *)info32 + strpool_head );
+            info32[i].ObjectName.Buffer = guest_addr( (char *)info32 + strpool_head );
             info32[i].ObjectName.Length = info[i].ObjectName.Length;
             info32[i].ObjectName.MaximumLength = info[i].ObjectName.MaximumLength;
             memcpy( (char *)info32 + strpool_head, info[i].ObjectName.Buffer, info[i].ObjectName.MaximumLength );
             strpool_head += info[i].ObjectName.MaximumLength;
 
-            info32[i].ObjectTypeName.Buffer = PtrToUlong( (char *)info32 + strpool_head );
+            info32[i].ObjectTypeName.Buffer = guest_addr( (char *)info32 + strpool_head );
             info32[i].ObjectTypeName.Length = info[i].ObjectTypeName.Length;
             info32[i].ObjectTypeName.MaximumLength = info[i].ObjectTypeName.MaximumLength;
             memcpy( (char *)info32 + strpool_head, info[i].ObjectTypeName.Buffer, info[i].ObjectTypeName.MaximumLength );
@@ -911,8 +911,8 @@ NTSTATUS WINAPI wow64_NtQueryEvent( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     EVENT_INFORMATION_CLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtQueryEvent( handle, class, info, len, retlen );
@@ -926,8 +926,8 @@ NTSTATUS WINAPI wow64_NtQueryInformationJobObject( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     JOBOBJECTINFOCLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     NTSTATUS status;
@@ -1009,8 +1009,8 @@ NTSTATUS WINAPI wow64_NtQueryIoCompletion( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     IO_COMPLETION_INFORMATION_CLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtQueryIoCompletion( handle, class, info, len, retlen );
@@ -1024,8 +1024,8 @@ NTSTATUS WINAPI wow64_NtQueryMutant( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     MUTANT_INFORMATION_CLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtQueryMutant( handle, class, info, len, retlen );
@@ -1039,8 +1039,8 @@ NTSTATUS WINAPI wow64_NtQueryObject( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     OBJECT_INFORMATION_CLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     NTSTATUS status;
@@ -1067,7 +1067,7 @@ NTSTATUS WINAPI wow64_NtQueryObject( UINT *args )
                     memcpy( info32 + 1, info->Name.Buffer, info->Name.Length + sizeof(WCHAR) );
                     info32->Name.Length = info->Name.Length;
                     info32->Name.MaximumLength = info->Name.Length + sizeof(WCHAR);
-                    info32->Name.Buffer = PtrToUlong( info32 + 1 );
+                    info32->Name.Buffer = guest_addr( info32 + 1 );
                 }
                 else memset( &info32->Name, 0, sizeof(info32->Name) );
             }
@@ -1207,8 +1207,8 @@ NTSTATUS WINAPI wow64_NtQuerySemaphore( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     SEMAPHORE_INFORMATION_CLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtQuerySemaphore( handle, class, info, len, retlen );
@@ -1240,8 +1240,8 @@ NTSTATUS WINAPI wow64_NtQueryTimer( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     TIMER_INFORMATION_CLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtQueryTimer( handle, class, info, len, retlen );
@@ -1278,7 +1278,7 @@ NTSTATUS WINAPI wow64_NtRegisterThreadTerminatePort( UINT *args )
 NTSTATUS WINAPI wow64_NtReleaseKeyedEvent( UINT *args )
 {
     HANDLE handle = get_handle( &args );
-    void *key = get_ptr( &args );
+    void *key = ULongToPtr( get_ulong( &args ) ); /* opaque keyed-event token */
     BOOLEAN alertable = get_ulong( &args );
     const LARGE_INTEGER *timeout = get_ptr( &args );
 
@@ -1319,8 +1319,8 @@ NTSTATUS WINAPI wow64_NtReadRequestData( UINT *args )
     HANDLE handle = get_handle( &args );
     LPC_MESSAGE *request = get_ptr( &args );
     ULONG id = get_ulong( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     FIXME( "%p %p %lu %p %lu %p: stub\n", handle, request, id, buffer, len, retlen );
@@ -1449,8 +1449,8 @@ NTSTATUS WINAPI wow64_NtSetInformationDebugObject( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     DEBUGOBJECTINFOCLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtSetInformationDebugObject( handle, class, ptr, len, retlen );
@@ -1464,8 +1464,8 @@ NTSTATUS WINAPI wow64_NtSetInformationJobObject( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     JOBOBJECTINFOCLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
 
     switch (class)
     {
@@ -1528,8 +1528,8 @@ NTSTATUS WINAPI wow64_NtSetInformationObject( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     OBJECT_INFORMATION_CLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
 
     switch (class)
     {
@@ -1646,10 +1646,10 @@ NTSTATUS WINAPI wow64_NtTestAlert( UINT *args )
 NTSTATUS WINAPI wow64_NtTraceControl( UINT *args )
 {
     ULONG code = get_ulong( &args );
-    void *inbuf = get_ptr( &args );
-    ULONG inbuf_len = get_ulong( &args );
-    void *outbuf = get_ptr( &args );
-    ULONG outbuf_len = get_ulong( &args );
+    ULONG inbuf_len;
+    void *inbuf = get_buffer( &args, &inbuf_len );
+    ULONG outbuf_len;
+    void *outbuf = get_buffer( &args, &outbuf_len );
     ULONG *size = get_ptr( &args );
 
     return NtTraceControl( code, inbuf, inbuf_len, outbuf, outbuf_len, size );
@@ -1812,7 +1812,7 @@ NTSTATUS WINAPI wow64_NtWaitForDebugEvent( UINT *args )
 NTSTATUS WINAPI wow64_NtWaitForKeyedEvent( UINT *args )
 {
     HANDLE handle = get_handle( &args );
-    const void *key = get_ptr( &args );
+    const void *key = ULongToPtr( get_ulong( &args ) ); /* opaque keyed-event token */
     BOOLEAN alertable = get_ulong( &args );
     const LARGE_INTEGER *timeout = get_ptr( &args );
 
@@ -1860,8 +1860,8 @@ NTSTATUS WINAPI wow64_NtWriteRequestData( UINT *args )
     HANDLE handle = get_handle( &args );
     LPC_MESSAGE *request = get_ptr( &args );
     ULONG id = get_ulong( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     FIXME( "%p %p %lu %p %lu %p: stub\n", handle, request, id, buffer, len, retlen );

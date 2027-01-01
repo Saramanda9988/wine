@@ -259,8 +259,8 @@ NTSTATUS WINAPI wow64_NtCreateFile( UINT *args )
     ULONG sharing = get_ulong( &args );
     ULONG disposition = get_ulong( &args );
     ULONG options = get_ulong( &args );
-    void *ea_buffer = get_ptr( &args );
-    ULONG ea_length = get_ulong( &args );
+    ULONG ea_length;
+    void *ea_buffer = get_buffer( &args, &ea_length );
 
     struct object_attr64 attr;
     IO_STATUS_BLOCK io;
@@ -381,10 +381,10 @@ NTSTATUS WINAPI wow64_NtDeviceIoControlFile( UINT *args )
     ULONG apc_param = get_ulong( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
     ULONG code = get_ulong( &args );
-    void *in_buf = get_ptr( &args );
-    ULONG in_len = get_ulong( &args );
-    void *out_buf = get_ptr( &args );
-    ULONG out_len = get_ulong( &args );
+    ULONG in_len;
+    void *in_buf = get_buffer( &args, &in_len );
+    ULONG out_len;
+    void *out_buf = get_buffer( &args, &out_len );
 
     IO_STATUS_BLOCK io;
     NTSTATUS status;
@@ -420,8 +420,8 @@ NTSTATUS WINAPI wow64_NtFlushBuffersFileEx( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     ULONG flags = get_ulong( &args );
-    void *params = get_ptr( &args );
-    ULONG size = get_ulong( &args );
+    ULONG size;
+    void *params = get_buffer( &args, &size );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
 
     IO_STATUS_BLOCK io;
@@ -444,10 +444,10 @@ NTSTATUS WINAPI wow64_NtFsControlFile( UINT *args )
     ULONG apc_param = get_ulong( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
     ULONG code = get_ulong( &args );
-    void *in_buf = get_ptr( &args );
-    ULONG in_len = get_ulong( &args );
-    void *out_buf = get_ptr( &args );
-    ULONG out_len = get_ulong( &args );
+    ULONG in_len;
+    void *in_buf = get_buffer( &args, &in_len );
+    ULONG out_len;
+    void *out_buf = get_buffer( &args, &out_len );
 
     IO_STATUS_BLOCK io;
     NTSTATUS status;
@@ -495,8 +495,8 @@ NTSTATUS WINAPI wow64_NtNotifyChangeDirectoryFile( UINT *args )
     ULONG apc = get_ulong( &args );
     ULONG apc_param = get_ulong( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     ULONG filter = get_ulong( &args );
     BOOLEAN subtree = get_ulong( &args );
 
@@ -561,8 +561,8 @@ NTSTATUS WINAPI wow64_NtQueryDirectoryFile( UINT *args )
     ULONG apc = get_ulong( &args );
     ULONG apc_param = get_ulong( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     FILE_INFORMATION_CLASS class = get_ulong( &args );
     BOOLEAN single_entry = get_ulong( &args );
     UNICODE_STRING32 *mask32 = get_ptr( &args );
@@ -587,11 +587,11 @@ NTSTATUS WINAPI wow64_NtQueryEaFile( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     BOOLEAN single_entry = get_ulong( &args );
-    void *list = get_ptr( &args );
-    ULONG list_len = get_ulong( &args );
+    ULONG list_len;
+    void *list = get_buffer( &args, &list_len );
     ULONG *index = get_ptr( &args );
     BOOLEAN restart = get_ulong( &args );
 
@@ -626,8 +626,8 @@ NTSTATUS WINAPI wow64_NtQueryInformationFile( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
     FILE_INFORMATION_CLASS class = get_ulong( &args );
 
     IO_STATUS_BLOCK io;
@@ -646,8 +646,8 @@ NTSTATUS WINAPI wow64_NtQueryVolumeInformationFile( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     FS_INFORMATION_CLASS class = get_ulong( &args );
 
     IO_STATUS_BLOCK io;
@@ -669,8 +669,8 @@ NTSTATUS WINAPI wow64_NtReadFile( UINT *args )
     ULONG apc = get_ulong( &args );
     ULONG apc_param = get_ulong( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     LARGE_INTEGER *offset = get_ptr( &args );
     ULONG *key = get_ptr( &args );
 
@@ -704,6 +704,7 @@ NTSTATUS WINAPI wow64_NtReadFileScatter( UINT *args )
     IO_STATUS_BLOCK io;
     NTSTATUS status;
 
+    if (guest_window_active()) return STATUS_NOT_SUPPORTED; /* asynchronous segment pointers */
     status = NtReadFileScatter( handle, event, apc_32to64( apc ), apc_param_32to64( apc, apc_param ),
                                 iosb_32to64( &io, io32 ), segments, len, offset, key );
     put_iosb( io32, &io );
@@ -776,8 +777,8 @@ NTSTATUS WINAPI wow64_NtSetEaFile( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
 
     IO_STATUS_BLOCK io;
     NTSTATUS status;
@@ -795,8 +796,8 @@ NTSTATUS WINAPI wow64_NtSetInformationFile( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     FILE_INFORMATION_CLASS class = get_ulong( &args );
 
     IO_STATUS_BLOCK io;
@@ -874,8 +875,8 @@ NTSTATUS WINAPI wow64_NtSetVolumeInformationFile( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     FS_INFORMATION_CLASS class = get_ulong( &args );
 
     IO_STATUS_BLOCK io;
@@ -917,8 +918,8 @@ NTSTATUS WINAPI wow64_NtWriteFile( UINT *args )
     ULONG apc = get_ulong( &args );
     ULONG apc_param = get_ulong( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     LARGE_INTEGER *offset = get_ptr( &args );
     ULONG *key = get_ptr( &args );
 
@@ -950,6 +951,7 @@ NTSTATUS WINAPI wow64_NtWriteFileGather( UINT *args )
     IO_STATUS_BLOCK io;
     NTSTATUS status;
 
+    if (guest_window_active()) return STATUS_NOT_SUPPORTED; /* asynchronous segment pointers */
     status = NtWriteFileGather( handle, event, apc_32to64( apc ), apc_param_32to64( apc, apc_param ),
                                 iosb_32to64( &io, io32 ), segments, len, offset, key );
     put_iosb( io32, &io );

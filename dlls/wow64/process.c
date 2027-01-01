@@ -71,7 +71,7 @@ static RTL_USER_PROCESS_PARAMETERS *process_params_32to64( RTL_USER_PROCESS_PARA
                                       unicode_str_32to64( &dllpath, &params32->DllPath ),
                                       unicode_str_32to64( &curdir, &params32->CurrentDirectory.DosPath ),
                                       unicode_str_32to64( &cmdline, &params32->CommandLine ),
-                                      ULongToPtr( params32->Environment ),
+                                      guest_ptr( params32->Environment ),
                                       unicode_str_32to64( &title, &params32->WindowTitle ),
                                       unicode_str_32to64( &desktop, &params32->Desktop ),
                                       unicode_str_32to64( &shell, &params32->ShellInfo ),
@@ -95,7 +95,7 @@ static RTL_USER_PROCESS_PARAMETERS *process_params_32to64( RTL_USER_PROCESS_PARA
     ret->dwFlags               = params32->dwFlags;
     ret->wShowWindow           = params32->wShowWindow;
     ret->EnvironmentVersion    = params32->EnvironmentVersion;
-    ret->PackageDependencyData = ULongToPtr( params32->PackageDependencyData );
+    ret->PackageDependencyData = guest_ptr( params32->PackageDependencyData );
     ret->ProcessGroupId        = params32->ProcessGroupId;
     ret->LoaderThreads         = params32->LoaderThreads;
     *params = ret;
@@ -162,7 +162,8 @@ static PS_ATTRIBUTE_LIST *ps_attributes_32to64( PS_ATTRIBUTE_LIST **attr, const 
                 UNICODE_STRING path;
 
                 path.Length = ret->Attributes[i].Size;
-                path.Buffer = ret->Attributes[i].ValuePtr;
+                path.Buffer = guest_buffer( attr32->Attributes[i].Value, path.Length );
+                ret->Attributes[i].ValuePtr = path.Buffer;
                 InitializeObjectAttributes( &attr, &path, OBJ_CASE_INSENSITIVE, 0, 0 );
                 if (get_file_redirect( &attr ))
                 {
@@ -175,12 +176,13 @@ static PS_ATTRIBUTE_LIST *ps_attributes_32to64( PS_ATTRIBUTE_LIST **attr, const 
         case PS_ATTRIBUTE_JOB_LIST:
             {
                 ULONG j, handles_count = attr32->Attributes[i].Size / sizeof(ULONG);
+                LONG *handles = guest_buffer( attr32->Attributes[i].Value, attr32->Attributes[i].Size );
 
                 ret->Attributes[i].Size     = handles_count * sizeof(HANDLE);
                 ret->Attributes[i].ValuePtr = Wow64AllocateTemp( ret->Attributes[i].Size );
                 for (j = 0; j < handles_count; j++)
                     ((HANDLE *)ret->Attributes[i].ValuePtr)[j] =
-                        LongToHandle( ((LONG *)ULongToPtr(attr32->Attributes[i].Value))[j] );
+                        LongToHandle( handles[j] );
             }
             break;
         case PS_ATTRIBUTE_PARENT_PROCESS:
@@ -203,7 +205,7 @@ static PS_ATTRIBUTE_LIST *ps_attributes_32to64( PS_ATTRIBUTE_LIST **attr, const 
             break;
         case PS_ATTRIBUTE_GROUP_AFFINITY:
             {
-                GROUP_AFFINITY32 *aff32 = ret->Attributes[i].ValuePtr;
+                GROUP_AFFINITY32 *aff32 = guest_buffer( attr32->Attributes[i].Value, sizeof(*aff32) );
                 GROUP_AFFINITY *aff64;
                 ret->Attributes[i].Size     = sizeof(GROUP_AFFINITY);
                 ret->Attributes[i].ValuePtr = Wow64AllocateTemp( ret->Attributes[i].Size );
@@ -222,7 +224,7 @@ static PS_ATTRIBUTE_LIST *ps_attributes_32to64( PS_ATTRIBUTE_LIST **attr, const 
 }
 
 
-static void put_ps_attributes( PS_ATTRIBUTE_LIST32 *attr32, const PS_ATTRIBUTE_LIST *attr )
+static void put_ps_attributes( HANDLE process, PS_ATTRIBUTE_LIST32 *attr32, const PS_ATTRIBUTE_LIST *attr )
 {
     ULONG i;
 
@@ -236,9 +238,9 @@ static void put_ps_attributes( PS_ATTRIBUTE_LIST32 *attr32, const PS_ATTRIBUTE_L
             CLIENT_ID32 id32;
             ULONG size = min( attr32->Attributes[i].Size, sizeof(id32) );
             put_client_id( &id32, attr->Attributes[i].ValuePtr );
-            memcpy( ULongToPtr( attr32->Attributes[i].Value ), &id32, size );
+            memcpy( guest_buffer( attr32->Attributes[i].Value, size ), &id32, size );
             if (attr32->Attributes[i].ReturnLength)
-                *(ULONG *)ULongToPtr(attr32->Attributes[i].ReturnLength) = size;
+                *(ULONG *)guest_buffer( attr32->Attributes[i].ReturnLength, sizeof(ULONG) ) = size;
             break;
         }
         case PS_ATTRIBUTE_IMAGE_INFO:
@@ -246,19 +248,19 @@ static void put_ps_attributes( PS_ATTRIBUTE_LIST32 *attr32, const PS_ATTRIBUTE_L
             SECTION_IMAGE_INFORMATION32 info32;
             ULONG size = min( attr32->Attributes[i].Size, sizeof(info32) );
             put_section_image_info( &info32, attr->Attributes[i].ValuePtr );
-            memcpy( ULongToPtr( attr32->Attributes[i].Value ), &info32, size );
+            memcpy( guest_buffer( attr32->Attributes[i].Value, size ), &info32, size );
             if (attr32->Attributes[i].ReturnLength)
-                *(ULONG *)ULongToPtr(attr32->Attributes[i].ReturnLength) = size;
+                *(ULONG *)guest_buffer( attr32->Attributes[i].ReturnLength, sizeof(ULONG) ) = size;
             break;
         }
         case PS_ATTRIBUTE_TEB_ADDRESS:
         {
             TEB **teb = attr->Attributes[i].ValuePtr;
-            ULONG teb32 = PtrToUlong( *teb ) + 0x2000;
+            ULONG teb32 = target_addr( process, *teb ) + 0x2000;
             ULONG size = min( attr->Attributes[i].Size, sizeof(teb32) );
-            memcpy( ULongToPtr( attr32->Attributes[i].Value ), &teb32, size );
+            memcpy( guest_buffer( attr32->Attributes[i].Value, size ), &teb32, size );
             if (attr32->Attributes[i].ReturnLength)
-                *(ULONG *)ULongToPtr(attr32->Attributes[i].ReturnLength) = size;
+                *(ULONG *)guest_buffer( attr32->Attributes[i].ReturnLength, sizeof(ULONG) ) = size;
             break;
         }
         }
@@ -377,8 +379,8 @@ NTSTATUS WINAPI wow64_NtCreateThreadEx( UINT *args )
     ACCESS_MASK access = get_ulong( &args );
     OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
     HANDLE process = get_handle( &args );
-    PRTL_THREAD_START_ROUTINE start = get_ptr( &args );
-    void *param = get_ptr( &args );
+    PRTL_THREAD_START_ROUTINE start = target_ptr( process, get_ulong( &args ) );
+    void *param = ULongToPtr( get_ulong( &args ) ); /* opaque guest value */
     ULONG flags = get_ulong( &args );
     ULONG_PTR zero_bits = get_ulong( &args );
     SIZE_T stack_commit = get_ulong( &args );
@@ -397,7 +399,7 @@ NTSTATUS WINAPI wow64_NtCreateThreadEx( UINT *args )
                                    start, param, flags, get_zero_bits( zero_bits ),
                                    stack_commit, stack_reserve,
                                    ps_attributes_32to64( &attr_list, attr_list32 ));
-        put_ps_attributes( attr_list32, attr_list );
+        put_ps_attributes( process, attr_list32, attr_list );
     }
     else status = STATUS_ACCESS_DENIED;
 
@@ -441,7 +443,7 @@ NTSTATUS WINAPI wow64_NtCreateUserProcess( UINT *args )
     put_handle( process_handle_ptr, process_handle );
     put_handle( thread_handle_ptr, thread_handle );
     put_ps_create_info( info32, &info );
-    put_ps_attributes( attr32, attr );
+    put_ps_attributes( process_handle, attr32, attr );
     RtlDestroyProcessParameters( params );
     return status;
 }
@@ -574,8 +576,8 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     PROCESSINFOCLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     NTSTATUS status;
@@ -591,7 +593,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
             if (!(status = NtQueryInformationProcess( handle, class, &info, sizeof(info), NULL )))
             {
                 if (is_process_wow64( handle ))
-                    info32->PebBaseAddress = PtrToUlong( info.PebBaseAddress ) + 0x1000;
+                    info32->PebBaseAddress = target_addr( handle, info.PebBaseAddress ) + 0x1000;
                 else
                     info32->PebBaseAddress = 0;
                 info32->ExitStatus = info.ExitStatus;
@@ -691,7 +693,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
             {
                 str32->Length = str->Length;
                 str32->MaximumLength = str->MaximumLength;
-                str32->Buffer = PtrToUlong( str32 + 1 );
+                str32->Buffer = guest_addr( str32 + 1 );
                 memcpy( str32 + 1, str->Buffer, str->MaximumLength );
             }
             if (retlen) *retlen = retsize + sizeof(UNICODE_STRING32) - sizeof(UNICODE_STRING);
@@ -728,8 +730,8 @@ NTSTATUS WINAPI wow64_NtQueryInformationThread( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     THREADINFOCLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     NTSTATUS status;
@@ -745,8 +747,15 @@ NTSTATUS WINAPI wow64_NtQueryInformationThread( UINT *args )
         if (!status)
         {
             info32.ExitStatus = info.ExitStatus;
-            info32.TebBaseAddress = is_process_id_wow64( &info.ClientId ) && info.TebBaseAddress ?
-                                    PtrToUlong(info.TebBaseAddress) + 0x2000 : 0;
+            info32.TebBaseAddress = 0;
+            if (info.TebBaseAddress && is_process_id_wow64( &info.ClientId ))
+            {
+                if (info.ClientId.UniqueProcess == NtCurrentTeb()->ClientId.UniqueProcess)
+                    info32.TebBaseAddress = guest_addr( (char *)info.TebBaseAddress + NtCurrentTeb()->WowTebOffset );
+                else if (!guest_window_active() || (ULONG_PTR)info.TebBaseAddress <= MAXDWORD - 0x2000)
+                    info32.TebBaseAddress = PtrToUlong( info.TebBaseAddress ) + 0x2000;
+                else return STATUS_NOT_SUPPORTED;
+            }
             info32.ClientId.UniqueProcess = HandleToULong( info.ClientId.UniqueProcess );
             info32.ClientId.UniqueThread = HandleToULong( info.ClientId.UniqueThread );
             info32.AffinityMask = info.AffinityMask;
@@ -819,7 +828,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationThread( UINT *args )
             {
                 info32->ThreadName.Length = info->ThreadName.Length;
                 info32->ThreadName.MaximumLength = info->ThreadName.MaximumLength;
-                info32->ThreadName.Buffer = PtrToUlong( info32 + 1 );
+                info32->ThreadName.Buffer = guest_addr( info32 + 1 );
                 memcpy( info32 + 1, info + 1, min( len, info->ThreadName.MaximumLength ));
             }
         }
@@ -930,8 +939,8 @@ NTSTATUS WINAPI wow64_NtSetInformationProcess( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     PROCESSINFOCLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
 
     NTSTATUS status;
 
@@ -994,7 +1003,7 @@ NTSTATUS WINAPI wow64_NtSetInformationProcess( UINT *args )
             info.AllocInfo.ReserveSize = stack->AllocInfo.ReserveSize;
             info.AllocInfo.ZeroBits = get_zero_bits( stack->AllocInfo.ZeroBits );
             if (!(status = NtSetInformationProcess( handle, class, &info, sizeof(info) )))
-                stack->AllocInfo.StackBase = PtrToUlong( info.AllocInfo.StackBase );
+                stack->AllocInfo.StackBase = target_addr( handle, info.AllocInfo.StackBase );
             return status;
         }
         else if (len == sizeof(PROCESS_STACK_ALLOCATION_INFORMATION32))
@@ -1005,7 +1014,7 @@ NTSTATUS WINAPI wow64_NtSetInformationProcess( UINT *args )
             info.ReserveSize = stack->ReserveSize;
             info.ZeroBits = get_zero_bits( stack->ZeroBits );
             if (!(status = NtSetInformationProcess( handle, class, &info, sizeof(info) )))
-                stack->StackBase = PtrToUlong( info.StackBase );
+                stack->StackBase = target_addr( handle, info.StackBase );
             return status;
         }
         else return STATUS_INFO_LENGTH_MISMATCH;
@@ -1037,8 +1046,8 @@ NTSTATUS WINAPI wow64_NtSetInformationThread( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     THREADINFOCLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
 
     switch (class)
     {
@@ -1187,13 +1196,14 @@ NTSTATUS WINAPI wow64_NtWow64QueryInformationProcess64( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     PROCESSINFOCLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG size = get_ulong( &args );
+    ULONG size;
+    void *info = get_buffer( &args, &size );
     ULONG *ret_len = get_ptr( &args );
 
     switch (class)
     {
     case ProcessBasicInformation:
+        if (guest_window_active()) return STATUS_NOT_SUPPORTED;
         return NtQueryInformationProcess( handle, class, info, size, ret_len );
     default:
         return STATUS_NOT_IMPLEMENTED;

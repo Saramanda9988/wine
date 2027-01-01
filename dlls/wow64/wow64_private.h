@@ -23,6 +23,7 @@
 
 #include "../ntdll/ntsyscalls.h"
 #include "struct32.h"
+#include "guest.h"
 
 #define SYSCALL_ENTRY(id,name,_args) extern NTSTATUS WINAPI wow64_ ## name( UINT *args );
 ALL_SYSCALLS32
@@ -77,10 +78,6 @@ static inline TEB32 *NtCurrentTeb32(void)
     return (TEB32 *)((char *)NtCurrentTeb() + NtCurrentTeb()->WowTebOffset);
 }
 
-static inline ULONG get_ulong( UINT **args ) { return *(*args)++; }
-static inline HANDLE get_handle( UINT **args ) { return LongToHandle( *(*args)++ ); }
-static inline void *get_ptr( UINT **args ) { return ULongToPtr( *(*args)++ ); }
-
 static inline ULONG64 get_ulong64( UINT **args )
 {
     ULONG64 ret;
@@ -94,13 +91,6 @@ static inline ULONG64 get_ulong64( UINT **args )
 static inline ULONG_PTR get_zero_bits( ULONG_PTR zero_bits )
 {
     return zero_bits ? zero_bits : default_zero_bits;
-}
-
-static inline void **addr_32to64( void **addr, ULONG *addr32 )
-{
-    if (!addr32) return NULL;
-    *addr = ULongToPtr( *addr32 );
-    return addr;
 }
 
 static inline SIZE_T *size_32to64( SIZE_T *size, ULONG *size32 )
@@ -133,7 +123,7 @@ static inline UNICODE_STRING *unicode_str_32to64( UNICODE_STRING *str, const UNI
     if (!str32) return NULL;
     str->Length = str32->Length;
     str->MaximumLength = str32->MaximumLength;
-    str->Buffer = ULongToPtr( str32->Buffer );
+    str->Buffer = guest_buffer( str32->Buffer, max( str32->Length, str32->MaximumLength ) );
     return str;
 }
 
@@ -163,10 +153,10 @@ static inline SECURITY_DESCRIPTOR *secdesc_32to64( SECURITY_DESCRIPTOR *out, con
     }
     else
     {
-        out->Owner = ULongToPtr( sd->Owner );
-        out->Group = ULongToPtr( sd->Group );
-        out->Sacl = (sd->Control & SE_SACL_PRESENT) ? ULongToPtr( sd->Sacl ) : NULL;
-        out->Dacl = (sd->Control & SE_DACL_PRESENT) ? ULongToPtr( sd->Dacl ) : NULL;
+        out->Owner = guest_ptr( sd->Owner );
+        out->Group = guest_ptr( sd->Group );
+        out->Sacl = (sd->Control & SE_SACL_PRESENT) ? guest_ptr( sd->Sacl ) : NULL;
+        out->Dacl = (sd->Control & SE_DACL_PRESENT) ? guest_ptr( sd->Dacl ) : NULL;
     }
     return out;
 }
@@ -180,9 +170,9 @@ static inline OBJECT_ATTRIBUTES *objattr_32to64( struct object_attr64 *out, cons
     out->attr.Length = sizeof(out->attr);
     out->attr.RootDirectory = LongToHandle( in->RootDirectory );
     out->attr.Attributes = in->Attributes;
-    out->attr.ObjectName = unicode_str_32to64( &out->str, ULongToPtr( in->ObjectName ));
-    out->attr.SecurityQualityOfService = ULongToPtr( in->SecurityQualityOfService );
-    out->attr.SecurityDescriptor = secdesc_32to64( &out->sd, ULongToPtr( in->SecurityDescriptor ));
+    out->attr.ObjectName = unicode_str_32to64( &out->str, guest_ptr( in->ObjectName ));
+    out->attr.SecurityQualityOfService = guest_ptr( in->SecurityQualityOfService );
+    out->attr.SecurityDescriptor = secdesc_32to64( &out->sd, guest_ptr( in->SecurityDescriptor ));
     return &out->attr;
 }
 
@@ -276,7 +266,7 @@ static inline ALPC_MESSAGE_ATTRIBUTES *alpc_port_message_attributes_32to64( ALPC
         to_attr->ContextHandle = UlongToHandle( from_attr->ContextHandle );
         if (from_attr->QoSPointer)
         {
-            SECURITY_QUALITY_OF_SERVICE32 *qos32 = (SECURITY_QUALITY_OF_SERVICE32 *)ULongToPtr( from_attr->QoSPointer );
+            SECURITY_QUALITY_OF_SERVICE32 *qos32 = (SECURITY_QUALITY_OF_SERVICE32 *)guest_ptr( from_attr->QoSPointer );
             SECURITY_QUALITY_OF_SERVICE *qos = Wow64AllocateTemp( sizeof(*qos) );
 
             to_attr->QoS = qos;
@@ -300,7 +290,7 @@ static inline ALPC_MESSAGE_ATTRIBUTES *alpc_port_message_attributes_32to64( ALPC
 
         to_attr->Flags = from_attr->Flags;
         to_attr->SectionHandle = UlongToHandle( from_attr->SectionHandle );
-        to_attr->ViewBase = UlongToPtr( from_attr->ViewBase );
+        to_attr->ViewBase = guest_buffer( from_attr->ViewBase, from_attr->ViewSize );
         to_attr->ViewSize = from_attr->ViewSize;
     }
     if (in->AllocatedAttributes & ALPC_MESSAGE_VIEW_ATTRIBUTE)
@@ -405,7 +395,7 @@ static inline ALPC_MESSAGE_ATTRIBUTES32 *alpc_port_message_attributes_64to32( AL
         to_attr->ContextHandle = HandleToUlong( from_attr->ContextHandle );
         if (to_attr->QoSPointer && from_attr->QoS)
         {
-            SECURITY_QUALITY_OF_SERVICE32 *qos32 = ULongToPtr( to_attr->QoSPointer );
+            SECURITY_QUALITY_OF_SERVICE32 *qos32 = guest_ptr( to_attr->QoSPointer );
             qos32->ImpersonationLevel = from_attr->QoS->ImpersonationLevel;
             qos32->ContextTrackingMode = from_attr->QoS->ContextTrackingMode;
             qos32->EffectiveOnly = from_attr->QoS->EffectiveOnly;
@@ -421,7 +411,7 @@ static inline ALPC_MESSAGE_ATTRIBUTES32 *alpc_port_message_attributes_64to32( AL
 
         to_attr->Flags = from_attr->Flags;
         to_attr->SectionHandle = HandleToUlong( from_attr->SectionHandle );
-        to_attr->ViewBase = PtrToUlong( from_attr->ViewBase );
+        to_attr->ViewBase = guest_addr( from_attr->ViewBase );
         to_attr->ViewSize = from_attr->ViewSize;
     }
     if (out->AllocatedAttributes & ALPC_MESSAGE_VIEW_ATTRIBUTE)
@@ -491,7 +481,7 @@ static inline ALPC_MESSAGE_ATTRIBUTES32 *alpc_port_message_attributes_64to32( AL
 static inline TOKEN_USER *token_user_32to64( TOKEN_USER *out, const TOKEN_USER32 *in )
 {
     if (!in) return NULL;
-    out->User.Sid = ULongToPtr( in->User.Sid );
+    out->User.Sid = guest_ptr( in->User.Sid );
     out->User.Attributes = in->User.Attributes;
     return out;
 }
@@ -499,32 +489,27 @@ static inline TOKEN_USER *token_user_32to64( TOKEN_USER *out, const TOKEN_USER32
 static inline TOKEN_OWNER *token_owner_32to64( TOKEN_OWNER *out, const TOKEN_OWNER32 *in )
 {
     if (!in) return NULL;
-    out->Owner = ULongToPtr( in->Owner );
+    out->Owner = guest_ptr( in->Owner );
     return out;
 }
 
 static inline TOKEN_PRIMARY_GROUP *token_primary_group_32to64( TOKEN_PRIMARY_GROUP *out, const TOKEN_PRIMARY_GROUP32 *in )
 {
     if (!in) return NULL;
-    out->PrimaryGroup = ULongToPtr( in->PrimaryGroup );
+    out->PrimaryGroup = guest_ptr( in->PrimaryGroup );
     return out;
 }
 
 static inline TOKEN_DEFAULT_DACL *token_default_dacl_32to64( TOKEN_DEFAULT_DACL *out, const TOKEN_DEFAULT_DACL32 *in )
 {
     if (!in) return NULL;
-    out->DefaultDacl = ULongToPtr( in->DefaultDacl );
+    out->DefaultDacl = guest_ptr( in->DefaultDacl );
     return out;
 }
 
 static inline void put_handle( ULONG *handle32, HANDLE handle )
 {
     *handle32 = HandleToULong( handle );
-}
-
-static inline void put_addr( ULONG *addr32, void *addr )
-{
-    if (addr32) *addr32 = PtrToUlong( addr );
 }
 
 static inline void put_size( ULONG *size32, SIZE_T size )

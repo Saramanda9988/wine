@@ -117,8 +117,8 @@ NTSTATUS WINAPI wow64_NtEnumerateKey( UINT *args )
     HANDLE handle = get_handle( &args );
     ULONG index = get_ulong( &args );
     KEY_INFORMATION_CLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtEnumerateKey( handle, index, class, ptr, len, retlen );
@@ -133,8 +133,8 @@ NTSTATUS WINAPI wow64_NtEnumerateValueKey( UINT *args )
     HANDLE handle = get_handle( &args );
     ULONG index = get_ulong( &args );
     KEY_VALUE_INFORMATION_CLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtEnumerateValueKey( handle, index, class, ptr, len, retlen );
@@ -217,8 +217,8 @@ NTSTATUS WINAPI wow64_NtNotifyChangeKey( UINT *args )
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
     ULONG filter = get_ulong( &args );
     BOOLEAN subtree = get_ulong( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     BOOLEAN async = get_ulong( &args );
 
     IO_STATUS_BLOCK io;
@@ -245,8 +245,8 @@ NTSTATUS WINAPI wow64_NtNotifyChangeMultipleKeys( UINT *args )
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
     ULONG filter = get_ulong( &args );
     BOOLEAN subtree = get_ulong( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     BOOLEAN async = get_ulong( &args );
 
     struct object_attr64 attr;
@@ -352,8 +352,8 @@ NTSTATUS WINAPI wow64_NtQueryKey( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     KEY_INFORMATION_CLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     return NtQueryKey( handle, class, info, len, retlen );
@@ -368,8 +368,8 @@ NTSTATUS WINAPI wow64_NtQueryMultipleValueKey( UINT *args )
     HANDLE handle = get_handle( &args );
     KEY_MULTIPLE_VALUE_INFORMATION *info = get_ptr( &args );
     ULONG count = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     FIXME( "%p %p %lu %p %lu %p: stub\n", handle, info, count, ptr, len, retlen );
@@ -385,8 +385,8 @@ NTSTATUS WINAPI wow64_NtQueryValueKey( UINT *args )
     HANDLE handle = get_handle( &args );
     UNICODE_STRING32 *str32 = get_ptr( &args );
     KEY_VALUE_INFORMATION_CLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     UNICODE_STRING str;
@@ -456,8 +456,8 @@ NTSTATUS WINAPI wow64_NtSetInformationKey( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     int class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
 
     return NtSetInformationKey( handle, class, info, len );
 }

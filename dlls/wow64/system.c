@@ -134,7 +134,7 @@ static NTSTATUS put_system_proc_info( SYSTEM_PROCESS_INFORMATION32 *info32,
             proc32->KernelTime                   = proc->KernelTime;
             proc32->ProcessName.Length           = proc->ProcessName.Length;
             proc32->ProcessName.MaximumLength    = proc->ProcessName.MaximumLength;
-            proc32->ProcessName.Buffer           = PtrToUlong( (char *)proc32 + proc_len );
+            proc32->ProcessName.Buffer           = guest_addr( (char *)proc32 + proc_len );
             proc32->dwBasePriority               = proc->dwBasePriority;
             proc32->UniqueProcessId              = HandleToULong( proc->UniqueProcessId );
             proc32->ParentProcessId              = HandleToULong( proc->ParentProcessId );
@@ -232,10 +232,10 @@ NTSTATUS WINAPI wow64_NtLoadDriver( UINT *args )
 NTSTATUS WINAPI wow64_NtPowerInformation( UINT *args )
 {
     POWER_INFORMATION_LEVEL level = get_ulong( &args );
-    void *in_buf = get_ptr( &args );
-    ULONG in_len = get_ulong( &args );
-    void *out_buf = get_ptr( &args );
-    ULONG out_len = get_ulong( &args );
+    ULONG in_len;
+    void *in_buf = get_buffer( &args, &in_len );
+    ULONG out_len;
+    void *out_buf = get_buffer( &args, &out_len );
 
     switch (level)
     {
@@ -259,8 +259,8 @@ NTSTATUS WINAPI wow64_NtQueryLicenseValue( UINT *args )
 {
     UNICODE_STRING32 *str32 = get_ptr( &args );
     ULONG *type = get_ptr( &args );
-    void *buffer = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *buffer = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     UNICODE_STRING str;
@@ -309,8 +309,8 @@ NTSTATUS WINAPI wow64_NtQuerySystemEnvironmentValueEx( UINT *args )
 NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
 {
     SYSTEM_INFORMATION_CLASS class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     NTSTATUS status;
@@ -644,10 +644,10 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
 NTSTATUS WINAPI wow64_NtQuerySystemInformationEx( UINT *args )
 {
     SYSTEM_INFORMATION_CLASS class = get_ulong( &args );
-    void *query = get_ptr( &args );
-    ULONG query_len = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG query_len;
+    void *query = get_buffer( &args, &query_len );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     HANDLE handle;
@@ -767,8 +767,8 @@ NTSTATUS WINAPI wow64_NtSetIntervalProfile( UINT *args )
 NTSTATUS WINAPI wow64_NtSetSystemInformation( UINT *args )
 {
     SYSTEM_INFORMATION_CLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
 
     return NtSetSystemInformation( class, info, len );
 }
@@ -803,10 +803,10 @@ NTSTATUS WINAPI wow64_NtShutdownSystem( UINT *args )
 NTSTATUS WINAPI wow64_NtSystemDebugControl( UINT *args )
 {
     SYSDBG_COMMAND command = get_ulong( &args );
-    void *in_buf = get_ptr( &args );
-    ULONG in_len = get_ulong( &args );
-    void *out_buf = get_ptr( &args );
-    ULONG out_len = get_ulong( &args );
+    ULONG in_len;
+    void *in_buf = get_buffer( &args, &in_len );
+    ULONG out_len;
+    void *out_buf = get_buffer( &args, &out_len );
     ULONG *retlen = get_ptr( &args );
 
     switch (command)
@@ -855,8 +855,8 @@ NTSTATUS WINAPI wow64_NtUnloadDriver( UINT *args )
 NTSTATUS WINAPI wow64_NtWow64GetNativeSystemInformation( UINT *args )
 {
     ULONG class = get_ulong( &args );
-    void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *ptr = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     NTSTATUS status;

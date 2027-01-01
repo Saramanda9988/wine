@@ -31,9 +31,11 @@
 #include "wine/asm.h"
 #include "wow64_private.h"
 #include "wine/debug.h"
+#include "wine/umeshu_diagnostic_pe.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(wow);
 
+umeshu_guest_layout_v1 wow64_layout;
 USHORT native_machine = 0;
 USHORT current_machine = 0;
 ULONG_PTR args_alignment = 0;
@@ -148,6 +150,18 @@ static void DECLSPEC_NORETURN stub_syscall( const char *name )
 #define SYSCALL_STUB(name) NTSTATUS WINAPI wow64_ ## name( UINT *args ) { stub_syscall( #name ); }
 ALL_SYSCALL_STUBS
 
+/* FEX normalizes guest faults before dispatch. Native exceptions may still
+ * carry a host address. Never expose the low bits of an unrelated host PC. */
+static ULONG exception_guest_address( ULONG_PTR addr )
+{
+    if (guest_window_active() && addr > MAXDWORD)
+    {
+        if (addr - wow64_layout.base >= UMESHU_GUEST_WINDOW_SIZE) return MAXDWORD;
+        addr -= wow64_layout.base;
+    }
+    return addr;
+}
+
 static EXCEPTION_RECORD *exception_record_32to64( const EXCEPTION_RECORD32 *rec32 )
 {
     EXCEPTION_RECORD *rec;
@@ -156,7 +170,7 @@ static EXCEPTION_RECORD *exception_record_32to64( const EXCEPTION_RECORD32 *rec3
     rec = Wow64AllocateTemp( sizeof(*rec) );
     rec->ExceptionCode = rec32->ExceptionCode;
     rec->ExceptionFlags = rec32->ExceptionFlags;
-    rec->ExceptionRecord = rec32->ExceptionRecord ? exception_record_32to64( ULongToPtr(rec32->ExceptionRecord) ) : NULL;
+    rec->ExceptionRecord = rec32->ExceptionRecord ? exception_record_32to64( guest_buffer( rec32->ExceptionRecord, sizeof(*rec32) ) ) : NULL;
     rec->ExceptionAddress = ULongToPtr( rec32->ExceptionAddress );
     rec->NumberParameters = rec32->NumberParameters;
     for (i = 0; i < EXCEPTION_MAXIMUM_PARAMETERS; i++)
@@ -171,11 +185,15 @@ static void exception_record_64to32( EXCEPTION_RECORD32 *rec32, const EXCEPTION_
 
     rec32->ExceptionCode    = rec->ExceptionCode;
     rec32->ExceptionFlags   = rec->ExceptionFlags;
-    rec32->ExceptionRecord  = PtrToUlong( rec->ExceptionRecord );
-    rec32->ExceptionAddress = PtrToUlong( rec->ExceptionAddress );
-    rec32->NumberParameters = rec->NumberParameters;
-    for (i = 0; i < rec->NumberParameters; i++)
+    rec32->ExceptionRecord  = exception_guest_address( (ULONG_PTR)rec->ExceptionRecord );
+    rec32->ExceptionAddress = exception_guest_address( (ULONG_PTR)rec->ExceptionAddress );
+    rec32->NumberParameters = min( rec->NumberParameters, EXCEPTION_MAXIMUM_PARAMETERS );
+    for (i = 0; i < rec32->NumberParameters; i++)
         rec32->ExceptionInformation[i] = rec->ExceptionInformation[i];
+    if (rec32->NumberParameters >= 2 &&
+        (rec->ExceptionCode == STATUS_ACCESS_VIOLATION || rec->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION ||
+         rec->ExceptionCode == STATUS_IN_PAGE_ERROR))
+        rec32->ExceptionInformation[1] = exception_guest_address( rec->ExceptionInformation[1] );
 }
 
 
@@ -191,6 +209,12 @@ static NTSTATUS get_context_return_value( void *wow_context )
     return 0;
 }
 
+
+static void *guest_stack_frame( ULONG top, SIZE_T size, ULONG mask )
+{
+    if (guest_window_active() && size >= top) RtlRaiseStatus( STATUS_STACK_OVERFLOW );
+    return guest_buffer( (top - size) & ~mask, size );
+}
 
 /**********************************************************************
  *           call_user_exception_dispatcher
@@ -249,9 +273,9 @@ static void __attribute__((used)) call_user_exception_dispatcher( EXCEPTION_RECO
             RtlGetExtendedContextLength( flags, &context_length );
 
             esp = LOWORD(ctx.SegSs) != ss32_sel ? NtCurrentTeb32()->SystemReserved1[0] : ctx.Esp;
-            stack = (struct exc_stack_layout32 *)ULongToPtr( (esp - offsetof(struct exc_stack_layout32, context) - context_length) & ~3 );
-            stack->rec_ptr     = PtrToUlong( &stack->rec );
-            stack->context_ptr = PtrToUlong( &stack->context );
+            stack = guest_stack_frame( esp, offsetof(struct exc_stack_layout32, context) + context_length, 3 );
+            stack->rec_ptr     = guest_addr( &stack->rec );
+            stack->context_ptr = guest_addr( &stack->context );
             stack->rec         = *rec;
             stack->context     = ctx;
             RtlInitializeExtendedContext( &stack->context, flags, &context_ex );
@@ -261,8 +285,8 @@ static void __attribute__((used)) call_user_exception_dispatcher( EXCEPTION_RECO
             if (rec->ExceptionCode == EXCEPTION_BREAKPOINT && (wow64info->CpuFlags & WOW64_CPUFLAGS_SOFTWARE))
                 stack->context.Eip--;
 
-            ctx.Esp = PtrToUlong( stack );
-            ctx.Eip = pLdrSystemDllInitBlock->pKiUserExceptionDispatcher;
+            ctx.Esp = guest_addr( stack );
+            ctx.Eip = guest_addr( (void *)(ULONG_PTR)pLdrSystemDllInitBlock->pKiUserExceptionDispatcher );
             ctx.EFlags &= ~(0x100|0x400|0x40000);
             ctx.ContextFlags = CONTEXT_I386_CONTROL | CONTEXT_I386_SEGMENTS;
             ctx.SegCs = cs32_sel;
@@ -288,9 +312,9 @@ static void __attribute__((used)) call_user_exception_dispatcher( EXCEPTION_RECO
             stack->rec = *rec;
             stack->context = ctx;
 
-            ctx.R0 = PtrToUlong( &stack->rec );     /* first arg for KiUserExceptionDispatcher */
-            ctx.R1 = PtrToUlong( &stack->context ); /* second arg for KiUserExceptionDispatcher */
-            ctx.Sp = PtrToUlong( stack );
+            ctx.R0 = guest_addr( &stack->rec );     /* first arg for KiUserExceptionDispatcher */
+            ctx.R1 = guest_addr( &stack->context ); /* second arg for KiUserExceptionDispatcher */
+            ctx.Sp = guest_addr( stack );
             ctx.Pc = pLdrSystemDllInitBlock->pKiUserExceptionDispatcher;
             if (ctx.Pc & 1) ctx.Cpsr |= 0x20;
             else ctx.Cpsr &= ~0x20;
@@ -321,8 +345,8 @@ static void __attribute__((used)) call_raise_user_exception_dispatcher( ULONG co
             ctx.ContextFlags = CONTEXT_I386_CONTROL | CONTEXT_I386_SEGMENTS;
             pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
             ctx.Esp -= sizeof(ULONG);
-            *(ULONG *)ULongToPtr( ctx.Esp ) = ctx.Eip;
-            ctx.Eip = (ULONG_PTR)pKiRaiseUserExceptionDispatcher;
+            *(ULONG *)guest_buffer( ctx.Esp, sizeof(ULONG) ) = ctx.Eip;
+            ctx.Eip = guest_addr( pKiRaiseUserExceptionDispatcher );
             ctx.SegCs = cs32_sel;
             ctx.SegDs = ctx.SegEs = ctx.SegSs = ss32_sel;
             pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
@@ -650,8 +674,8 @@ NTSTATUS WINAPI wow64_NtAlpcSendWaitReceivePort( UINT *args )
  */
 NTSTATUS WINAPI wow64_NtCallbackReturn( UINT *args )
 {
-    void *ret_ptr = get_ptr( &args );
-    ULONG ret_len = get_ulong( &args );
+    ULONG ret_len;
+    void *ret_ptr = get_buffer( &args, &ret_len );
     NTSTATUS status = get_ulong( &args );
 
     struct user_callback_frame *frame = NtCurrentTeb()->TlsSlots[WOW64_TLS_USERCALLBACKDATA];
@@ -683,7 +707,8 @@ NTSTATUS WINAPI wow64_NtClose( UINT *args )
 NTSTATUS WINAPI wow64_NtContinueEx( UINT *args )
 {
     void *context = get_ptr( &args );
-    KCONTINUE_ARGUMENT *cont_args = get_ptr( &args );
+    ULONG arg = get_ulong( &args );
+    KCONTINUE_ARGUMENT *cont_args = arg <= 0xff ? ULongToPtr( arg ) : guest_buffer( arg, sizeof(*cont_args) );
 
     NTSTATUS status = get_context_return_value( context );
     struct user_apc_frame *frame = NtCurrentTeb()->TlsSlots[WOW64_TLS_APCLIST];
@@ -789,8 +814,8 @@ NTSTATUS WINAPI wow64_NtQueryInformationAtom( UINT *args )
 {
     RTL_ATOM atom = get_ulong( &args );
     ATOM_INFORMATION_CLASS class = get_ulong( &args );
-    void *info = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG len;
+    void *info = get_buffer( &args, &len );
     ULONG *retlen = get_ptr( &args );
 
     if (class != AtomBasicInformation) FIXME( "class %u not supported\n", class );
@@ -890,7 +915,7 @@ void init_image_mapping( HMODULE module )
 {
     ULONG *ptr = RtlFindExportedRoutineByName( module, "Wow64Transition" );
 
-    if (ptr) *ptr = PtrToUlong( pBTCpuGetBopCode() );
+    if (ptr) *ptr = guest_addr( pBTCpuGetBopCode() );
 }
 
 
@@ -991,6 +1016,12 @@ static NTSTATUS create_cross_process_work_list( WOW64INFO *wow64info )
 }
 
 
+static DECLSPEC_NORETURN void guest_init_failure( const char *detail )
+{
+    umeshu_report( UMESHU_DIAG_GUEST_ADDRESS_SPACE_UNAVAILABLE, STATUS_REVISION_MISMATCH, 0, "ntdll", detail );
+    RtlExitUserProcess( STATUS_REVISION_MISMATCH );
+}
+
 /**********************************************************************
  *           process_init
  */
@@ -1020,8 +1051,17 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
 
     LdrGetDllHandle( NULL, 0, &str, &module );
     GET_PTR( LdrSystemDllInitBlock );
+    if (__wine_umeshu_guest_layout( &wow64_layout, sizeof(wow64_layout), UMESHU_GUEST_ABI_VERSION ) ||
+        umeshu_guest_validate( &wow64_layout ) || wow64_layout.guest_bits != 32 ||
+        (wow64_layout.base && (!guest_window_active() || current_machine != IMAGE_FILE_MACHINE_I386)))
+        guest_init_failure( "guest_abi" );
 
     module = load_64bit_module( get_cpu_dll_name() );
+    if (guest_window_active() || wow64_layout.shared_data_mode == UMESHU_GUEST_RELOCATED)
+    {
+        UINT (WINAPI *get_abi)(void) = RtlFindExportedRoutineByName( module, "__wine_umeshu_fex_guest_abi" );
+        if (!get_abi || get_abi() != UMESHU_GUEST_ABI_VERSION) guest_init_failure( "guest_fex_abi" );
+    }
     GET_PTR( BTCpuGetBopCode );
     GET_PTR( BTCpuGetContext );
     GET_PTR( BTCpuIsProcessorFeaturePresent );
@@ -1046,7 +1086,12 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
     GET_PTR( __wine_get_unix_opcode );
 
     module = load_64bit_module( L"wow64win.dll" );
-    GET_PTR( sdwhwin32 );
+    if (guest_window_active())
+    {
+        psdwhwin32 = RtlFindExportedRoutineByName( module, "__wine_umeshu_sdwhwin32_v1" );
+        if (!psdwhwin32) guest_init_failure( "guest_abi" );
+    }
+    else GET_PTR( sdwhwin32 );
     syscall_tables[1] = *psdwhwin32;
 
     pBTCpuProcessInit();
@@ -1065,8 +1110,8 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
     GET_PTR( __wine_syscall_dispatcher );
     GET_PTR( __wine_unix_call_dispatcher );
 
-    *p__wine_syscall_dispatcher = PtrToUlong( pBTCpuGetBopCode() );
-    *p__wine_unix_call_dispatcher = PtrToUlong( p__wine_get_unix_opcode() );
+    *p__wine_syscall_dispatcher = guest_addr( pBTCpuGetBopCode() );
+    *p__wine_unix_call_dispatcher = guest_addr( p__wine_get_unix_opcode() );
 
     if (wow64info->CpuFlags & WOW64_CPUFLAGS_SOFTWARE) create_cross_process_work_list( wow64info );
 
@@ -1090,7 +1135,7 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
  */
 static void thread_init(void)
 {
-    NtCurrentTeb32()->WOW32Reserved = PtrToUlong( pBTCpuGetBopCode() );
+    NtCurrentTeb32()->WOW32Reserved = guest_addr( pBTCpuGetBopCode() );
     NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO] = wow64info;
     if (pBTCpuThreadInit) pBTCpuThreadInit();
 
@@ -1103,16 +1148,17 @@ static void thread_init(void)
             ULONG *stack;
 
             pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
-            ctx_ptr = (I386_CONTEXT *)ULongToPtr( ctx.Esp ) - 1;
+            stack = guest_stack_frame( ctx.Esp, sizeof(*ctx_ptr) + 5 * sizeof(ULONG), 0 );
+            ctx_ptr = (I386_CONTEXT *)(stack + 5);
             *ctx_ptr = ctx;
             stack = (ULONG *)ctx_ptr;
             *(--stack) = 0;
             *(--stack) = 0;
             *(--stack) = 0;
-            *(--stack) = PtrToUlong( ctx_ptr );
+            *(--stack) = guest_addr( ctx_ptr );
             *(--stack) = 0xdeadbabe;
-            ctx.Esp = PtrToUlong( stack );
-            ctx.Eip = pLdrSystemDllInitBlock->pLdrInitializeThunk;
+            ctx.Esp = guest_addr( stack );
+            ctx.Eip = guest_addr( (void *)(ULONG_PTR)pLdrSystemDllInitBlock->pLdrInitializeThunk );
             pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
         }
         break;
@@ -1125,8 +1171,8 @@ static void thread_init(void)
             ctx_ptr = (ARM_CONTEXT *)ULongToPtr( ctx.Sp & ~15 ) - 1;
             *ctx_ptr = ctx;
 
-            ctx.R0 = PtrToUlong( ctx_ptr );
-            ctx.Sp = PtrToUlong( ctx_ptr );
+            ctx.R0 = guest_addr( ctx_ptr );
+            ctx.Sp = guest_addr( ctx_ptr );
             ctx.Pc = pLdrSystemDllInitBlock->pLdrInitializeThunk;
             pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
         }
@@ -1231,6 +1277,23 @@ NTSTATUS WINAPI Wow64SystemServiceEx( UINT num, UINT *args )
     {
         ERR( "unsupported syscall %04x\n", num );
         return STATUS_INVALID_SYSTEM_SERVICE;
+    }
+    if (guest_window_active())
+    {
+        uint32_t guest;
+        SIZE_T size;
+
+        /* Unreviewed Win32k calls have no entry in the window-mode table.
+         * Win32k uses BOOL/handle results, so an NTSTATUS would look like success. */
+        if (!table->ServiceTable[id])
+        {
+            WARN( "unsupported Win32k service %04x in guest window mode\n", num );
+            NtCurrentTeb32()->LastErrorValue = ERROR_NOT_SUPPORTED;
+            return 0;
+        }
+        size = table->ArgumentTable[id];
+        if (size && umeshu_guest_encode_span32( &wow64_layout, (ULONG_PTR)args, size, &guest ))
+            return STATUS_ACCESS_VIOLATION;
     }
     status = wow64_syscall( args, table->ServiceTable[id] );
     free_temp_data();
@@ -1355,7 +1418,7 @@ void WINAPI Wow64ApcRoutine( ULONG_PTR arg1, ULONG_PTR arg2, ULONG_PTR arg3, CON
 
             pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
 
-            stack = (struct apc_stack_layout32 *)ULongToPtr( ctx.Esp & ~3 ) - 1;
+            stack = guest_stack_frame( ctx.Esp & ~3, sizeof(*stack), 0 );
             stack->func      = arg1 >> 32;
             stack->arg1      = arg1;
             stack->arg2      = arg2;
@@ -1369,8 +1432,8 @@ void WINAPI Wow64ApcRoutine( ULONG_PTR arg1, ULONG_PTR arg2, ULONG_PTR arg3, CON
             stack->xctx.XState.Offset = 25;
             stack->xctx.XState.Length = 0;
 
-            ctx.Esp = PtrToUlong( stack );
-            ctx.Eip = pLdrSystemDllInitBlock->pKiUserApcDispatcher;
+            ctx.Esp = guest_addr( stack );
+            ctx.Eip = guest_addr( (void *)(ULONG_PTR)pLdrSystemDllInitBlock->pKiUserApcDispatcher );
             ctx.SegCs = cs32_sel;
             ctx.SegDs = ctx.SegEs = ctx.SegSs = ss32_sel;
             frame.wow_context = &stack->context;
@@ -1393,9 +1456,9 @@ void WINAPI Wow64ApcRoutine( ULONG_PTR arg1, ULONG_PTR arg2, ULONG_PTR arg3, CON
             stack = (struct apc_stack_layout *)ULongToPtr( ctx.Sp & ~15 ) - 1;
             stack->func = arg1 >> 32;
             stack->context = ctx;
-            ctx.Sp = PtrToUlong( stack );
+            ctx.Sp = guest_addr( stack );
             ctx.Pc = pLdrSystemDllInitBlock->pKiUserApcDispatcher;
-            ctx.R0 = PtrToUlong( &stack->context );
+            ctx.R0 = guest_addr( &stack->context );
             ctx.R1 = arg1;
             ctx.R2 = arg2;
             ctx.R3 = arg3;
@@ -1451,16 +1514,16 @@ NTSTATUS WINAPI Wow64KiUserCallbackDispatcher( ULONG id, void *args, ULONG len,
             pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
             orig_ctx = ctx;
 
-            stack = ULongToPtr( (ctx.Esp - offsetof(struct callback_stack_layout32,args_data[len])) & ~15 );
+            stack = guest_stack_frame( ctx.Esp, offsetof(struct callback_stack_layout32,args_data[len]), 15 );
             stack->eip  = ctx.Eip;
             stack->id   = id;
-            stack->args = PtrToUlong( stack->args_data );
+            stack->args = guest_addr( stack->args_data );
             stack->len  = len;
             stack->esp  = ctx.Esp;
             memcpy( stack->args_data, args, len );
 
-            ctx.Esp = PtrToUlong( stack );
-            ctx.Eip = pLdrSystemDllInitBlock->pKiUserCallbackDispatcher;
+            ctx.Esp = guest_addr( stack );
+            ctx.Eip = guest_addr( (void *)(ULONG_PTR)pLdrSystemDllInitBlock->pKiUserCallbackDispatcher );
             ctx.SegCs = cs32_sel;
             ctx.SegDs = ctx.SegEs = ctx.SegSs = ss32_sel;
             pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
@@ -1606,39 +1669,52 @@ void WINAPI Wow64ProcessPendingCrossProcessItems(void)
 
     while (entry)
     {
+        void *addr = (void *)entry->addr;
+
+        if (guest_window_active() && entry->addr)
+        {
+            uint64_t host;
+            if (umeshu_guest_decode_span32( &wow64_layout, entry->addr, entry->size ? entry->size : 1, &host ))
+            {
+                if (pBTCpuFlushInstructionCacheHeavy) pBTCpuFlushInstructionCacheHeavy( NULL, 0 );
+                goto release_entry;
+            }
+            addr = (void *)(ULONG_PTR)host;
+        }
         switch (entry->id)
         {
         case CrossProcessPreVirtualAlloc:
         case CrossProcessPostVirtualAlloc:
             if (!pBTCpuNotifyMemoryAlloc) break;
-            pBTCpuNotifyMemoryAlloc( (void *)entry->addr, entry->size, entry->args[0], entry->args[1],
+            pBTCpuNotifyMemoryAlloc( addr, entry->size, entry->args[0], entry->args[1],
                                      entry->id == CrossProcessPostVirtualAlloc, entry->args[2] );
             break;
         case CrossProcessPreVirtualFree:
         case CrossProcessPostVirtualFree:
             if (!pBTCpuNotifyMemoryFree) break;
-            pBTCpuNotifyMemoryFree( (void *)entry->addr, entry->size, entry->args[0],
+            pBTCpuNotifyMemoryFree( addr, entry->size, entry->args[0],
                                      entry->id == CrossProcessPostVirtualFree, entry->args[1] );
             break;
         case CrossProcessPreVirtualProtect:
         case CrossProcessPostVirtualProtect:
             if (!pBTCpuNotifyMemoryProtect) break;
-            pBTCpuNotifyMemoryProtect( (void *)entry->addr, entry->size, entry->args[0],
+            pBTCpuNotifyMemoryProtect( addr, entry->size, entry->args[0],
                                        entry->id == CrossProcessPostVirtualProtect, entry->args[1] );
             break;
         case CrossProcessFlushCache:
             if (!pBTCpuFlushInstructionCache2) break;
-            pBTCpuFlushInstructionCache2( (void *)entry->addr, entry->size );
+            pBTCpuFlushInstructionCache2( addr, entry->size );
             break;
         case CrossProcessFlushCacheHeavy:
             if (!pBTCpuFlushInstructionCacheHeavy) break;
-            pBTCpuFlushInstructionCacheHeavy( (void *)entry->addr, entry->size );
+            pBTCpuFlushInstructionCacheHeavy( addr, entry->size );
             break;
         case CrossProcessMemoryWrite:
             if (!pBTCpuNotifyMemoryDirty) break;
-            pBTCpuNotifyMemoryDirty( (void *)entry->addr, entry->size );
+            pBTCpuNotifyMemoryDirty( addr, entry->size );
             break;
         }
+release_entry:
         next = entry->next;
         RtlWow64PushCrossProcessWorkOntoFreeList( &list->free_list, entry );
         entry = next ? CROSS_PROCESS_LIST_ENTRY( &list->work_list, next ) : NULL;
