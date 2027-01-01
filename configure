@@ -775,6 +775,7 @@ READELF
 OTOOL
 LDD
 WINEPRELOADER_LDFLAGS
+WINELOADER_ENTITLEMENTS
 WINELOADER_LDFLAGS
 WINELOADER_PROGRAMS
 TOP_INSTALL_DEV
@@ -886,6 +887,8 @@ build_os
 build_vendor
 build_cpu
 build
+CROSSCFLAGS
+WINE_MACOS_LEGACY_X18
 PROVISIONING_PROFILE
 CODESIGN_IDENTITY
 system_dllpath
@@ -1915,6 +1918,8 @@ host_alias
 target_alias
 CODESIGN_IDENTITY
 PROVISIONING_PROFILE
+WINE_MACOS_LEGACY_X18
+CROSSCFLAGS
 CC
 CFLAGS
 LDFLAGS
@@ -2739,6 +2744,9 @@ Some influential environment variables:
               Code signing identity to use on ARM64 macOS
   PROVISIONING_PROFILE
               Path to a provisioning profile to use on ARM64 macOS
+  WINE_MACOS_LEGACY_X18
+              Enable the legacy x18 ABI for an experimental ARM64 macOS loader
+  CROSSCFLAGS Default C compiler flags for PE targets
   CC          C compiler command
   CFLAGS      C compiler flags
   LDFLAGS     linker flags, e.g. -L<lib dir> if you have libraries in a
@@ -12139,6 +12147,8 @@ WINELOADER_PROGRAMS="wine"
 
 WINELOADER_LDFLAGS=""
 
+WINELOADER_ENTITLEMENTS=""
+
 WINEPRELOADER_LDFLAGS=""
 
 LIBEXT="so"
@@ -12453,6 +12463,7 @@ case $host_os in
         CODESIGN_IDENTITY=${CODESIGN_IDENTITY:-"-"}
         if test -n "$PROVISIONING_PROFILE" && test "$CODESIGN_IDENTITY" != "-"
         then
+            WINELOADER_ENTITLEMENTS="--entitlements $srcdir/loader/wine_arm64_entitlements.plist"
             as_fn_append WINELOADER_LDFLAGS " -Wl,-segalign,0x4000,-pagezero_size,0x200000000"
             as_fn_append WINELOADER_LDFLAGS " -Wl,-no_fixup_chains"
             { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking whether the compiler supports -Wl,-x86_64_layout_emulation" >&5
@@ -12489,10 +12500,19 @@ fi
             # Native arm64 dyld reserves shared memory starting at 6 GiB.
             # Keep the 8 GiB guest layout for provisioned Wine loaders only.
             as_fn_append WINELOADER_LDFLAGS " -Wl,-segalign,0x4000,-pagezero_size,0x100000000 -Wl,-no_fixup_chains"
+            # Based on Avery Felts' MetalSharp-Wine patch e9f01892.
+            # Opt-in development loader using Darwin's legacy x18 ABI.
+            # Keep the normal 4 GiB PAGEZERO. ntdll must independently
+            # verify the thread ABI before executing Windows code.
+            if test "x$WINE_MACOS_LEGACY_X18" = x1
+            then
+                wine_darwin_minos=${MACOSX_DEPLOYMENT_TARGET:-26.4}
+                as_fn_append WINELOADER_LDFLAGS " -Wl,-platform_version,macos,$wine_darwin_minos,12.0"
+            fi
         fi
         if ${PROVISIONING_PROFILE:+false} :
 then :
-  as_fn_append wine_warnings "|No provisioning profile supplied; Wine will crash on launch on an unmodified macOS system."
+  as_fn_append wine_warnings "|No provisioning profile supplied; native arm64 Wine requires a compatible guest address layout."
 fi
         # Extract the first word of "codesign", so it can be a program name with args.
 set dummy codesign; ac_word=$2
@@ -12542,7 +12562,7 @@ fi
 
         if test "x$CODESIGN_IDENTITY" = x-
 then :
-  as_fn_append wine_warnings "|Using ad-hoc code-signing; Wine will crash on launch on an unmodified macOS system."
+  as_fn_append wine_warnings "|Using ad-hoc code-signing; native arm64 Wine requires a compatible thread ABI."
 fi
         ;;
       x86_64)
@@ -24217,6 +24237,8 @@ ECHO_T = $ECHO_T
 system_dllpath = $system_dllpath
 CODESIGN_IDENTITY = $CODESIGN_IDENTITY
 PROVISIONING_PROFILE = $PROVISIONING_PROFILE
+WINE_MACOS_LEGACY_X18 = $WINE_MACOS_LEGACY_X18
+CROSSCFLAGS = $CROSSCFLAGS
 build = $build
 build_cpu = $build_cpu
 build_vendor = $build_vendor
@@ -24328,6 +24350,7 @@ TOP_INSTALL_LIB = $TOP_INSTALL_LIB
 TOP_INSTALL_DEV = $TOP_INSTALL_DEV
 WINELOADER_PROGRAMS = $WINELOADER_PROGRAMS
 WINELOADER_LDFLAGS = $WINELOADER_LDFLAGS
+WINELOADER_ENTITLEMENTS = $WINELOADER_ENTITLEMENTS
 WINEPRELOADER_LDFLAGS = $WINEPRELOADER_LDFLAGS
 LDD = $LDD
 OTOOL = $OTOOL

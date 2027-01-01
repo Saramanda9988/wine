@@ -94,6 +94,8 @@ AC_ARG_WITH(wine64,    AS_HELP_STRING([--with-wine64=DIR],[use the 64-bit Wine i
 
 AC_ARG_VAR(CODESIGN_IDENTITY,[Code signing identity to use on ARM64 macOS])
 AC_ARG_VAR(PROVISIONING_PROFILE,[Path to a provisioning profile to use on ARM64 macOS])
+AC_ARG_VAR(WINE_MACOS_LEGACY_X18,[Enable the legacy x18 ABI for an experimental ARM64 macOS loader])
+AC_ARG_VAR(CROSSCFLAGS,[Default C compiler flags for PE targets])
 
 AC_CANONICAL_HOST
 AC_SUBST(srcdir)
@@ -972,6 +974,7 @@ AC_SUBST(TOP_INSTALL_LIB,"")
 AC_SUBST(TOP_INSTALL_DEV,"")
 AC_SUBST(WINELOADER_PROGRAMS,"wine")
 AC_SUBST(WINELOADER_LDFLAGS,"")
+AC_SUBST(WINELOADER_ENTITLEMENTS,"")
 AC_SUBST(WINEPRELOADER_LDFLAGS,"")
 LIBEXT="so"
 WINE_PATH_SONAME_TOOLS
@@ -1006,6 +1009,7 @@ case $host_os in
         CODESIGN_IDENTITY=${CODESIGN_IDENTITY:-"-"}
         if test -n "$PROVISIONING_PROFILE" && test "$CODESIGN_IDENTITY" != "-"
         then
+            WINELOADER_ENTITLEMENTS="--entitlements $srcdir/loader/wine_arm64_entitlements.plist"
             AS_VAR_APPEND([WINELOADER_LDFLAGS],[" -Wl,-segalign,0x4000,-pagezero_size,0x200000000"])
             AS_VAR_APPEND([WINELOADER_LDFLAGS],[" -Wl,-no_fixup_chains"])
             WINE_TRY_CFLAGS([-Wl,-x86_64_layout_emulation],[AS_VAR_APPEND([WINELOADER_LDFLAGS],[" -Wl,-x86_64_layout_emulation"])])
@@ -1013,10 +1017,19 @@ case $host_os in
             # Native arm64 dyld reserves shared memory starting at 6 GiB.
             # Keep the 8 GiB guest layout for provisioned Wine loaders only.
             AS_VAR_APPEND([WINELOADER_LDFLAGS],[" -Wl,-segalign,0x4000,-pagezero_size,0x100000000 -Wl,-no_fixup_chains"])
+            # Based on Avery Felts' MetalSharp-Wine patch e9f01892.
+            # Opt-in development loader using Darwin's legacy x18 ABI.
+            # Keep the normal 4 GiB PAGEZERO. ntdll must independently
+            # verify the thread ABI before executing Windows code.
+            if test "x$WINE_MACOS_LEGACY_X18" = x1
+            then
+                wine_darwin_minos=${MACOSX_DEPLOYMENT_TARGET:-26.4}
+                AS_VAR_APPEND([WINELOADER_LDFLAGS],[" -Wl,-platform_version,macos,$wine_darwin_minos,12.0"])
+            fi
         fi
-        AS_VAR_IF([PROVISIONING_PROFILE],[],[WINE_WARNING([No provisioning profile supplied; Wine will crash on launch on an unmodified macOS system.])])
+        AS_VAR_IF([PROVISIONING_PROFILE],[],[WINE_WARNING([No provisioning profile supplied; native arm64 Wine requires a compatible guest address layout.])])
         AC_PATH_PROG([CODESIGN],[codesign])
-        AS_VAR_IF([CODESIGN_IDENTITY],[-],[WINE_WARNING([Using ad-hoc code-signing; Wine will crash on launch on an unmodified macOS system.])])
+        AS_VAR_IF([CODESIGN_IDENTITY],[-],[WINE_WARNING([Using ad-hoc code-signing; native arm64 Wine requires a compatible thread ABI.])])
         ;;
       x86_64)
         WINELOADER_LDFLAGS="$WINELOADER_LDFLAGS -Wl,-segalign,0x1000,-pagezero_size,0x1000"

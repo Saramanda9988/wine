@@ -596,6 +596,16 @@ static struct strarray get_link_args( const char *output_name )
 
         if (strip) strarray_add( &link_args, "-s" );
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        /* Adapted from Avery Felts' MetalSharp-Wine patch ff672f7a.
+         * An ARM64EC entry thunk needs __os_arm64x_dispatch_ret from
+         * the CRT. The freestanding link probe cannot resolve it and
+         * would silently leave ARM64X sections at the 4 KiB default. */
+        if (target.cpu == CPU_ARM64EC)
+            strarray_add( &link_args, strmake( "-Wl,--file-alignment,%s,--section-alignment,%s",
+                                               file_align, section_align ));
+        else
+#endif
         if (!try_link( link_args, "-Wl,-Xlink=-filealign:0x1000,-Xlink=-align:0x1000,-Xlink=-driver" ))
             /* lld from llvm 10 does not support mingw style --file-alignment,
              * but it's possible to use msvc syntax
