@@ -141,7 +141,7 @@ struct opengl_wow64_str
 #include "wine/gdi_driver.h"
 
 /* Wine internal opengl driver version, needs to be bumped upon opengl_funcs changes. */
-#define WINE_OPENGL_DRIVER_VERSION 42
+#define WINE_OPENGL_DRIVER_VERSION 43
 
 struct opengl_drawable;
 
@@ -266,6 +266,7 @@ struct opengl_drawable
 {
     const struct opengl_drawable_funcs *funcs;
     LONG                                ref;            /* reference count */
+    BOOL                                cache_client;   /* return the client surface on final release */
     struct list                         entry;          /* entry in cleanup lists */
     struct client_surface              *client;         /* underlying client surface */
     HWND                                hwnd;           /* target window for this drawable, if any */

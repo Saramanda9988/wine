@@ -421,7 +421,7 @@ void opengl_drawable_release( struct opengl_drawable *drawable )
         if (drawable->surface) funcs->p_eglDestroySurface( egl->display, drawable->surface );
         if (drawable->client)
         {
-            use_window_client_surface( drawable->client, FALSE );
+            if (drawable->cache_client) use_window_client_surface( drawable->client, FALSE );
             client_surface_release( drawable->client );
         }
         free( drawable );
@@ -2412,14 +2412,25 @@ static struct opengl_drawable *get_window_unused_drawable( HWND hwnd, int format
             WARN( "Failed to create a surface for window %p, format %d\n", hwnd, format );
         else
         {
-            if (!(driver_funcs->p_surface_create( client, surface_format, &drawable )))
+            struct opengl_drawable *target = NULL;
+
+            if (!driver_funcs->p_surface_create( client, surface_format, &target ))
                 WARN( "Failed to create a drawable for window %p, format %d\n", hwnd, format );
-            else if (drawable->funcs->present_fbo || (!raw && use_framebuffer && drawable->funcs != &framebuffer_surface_funcs))
+            else
             {
-                struct opengl_drawable *framebuffer = framebuffer_surface_create( format, client, NULL, drawable );
-                opengl_drawable_release( drawable );
-                drawable = framebuffer;
-                TRACE( "Using framebuffer OpenGL surface\n" );
+                drawable = target;
+                if (target->funcs->present_fbo || (!raw && use_framebuffer && target->funcs != &framebuffer_surface_funcs))
+                {
+                    drawable = framebuffer_surface_create( format, client, NULL, target );
+                    TRACE( "Using framebuffer OpenGL surface\n" );
+                }
+
+                /* Only the driver's drawable owns the cache transition. The FBO wrapper
+                 * also references client, and a thread context may outlive the wrapper.
+                 * Failed creation returns the client below, even if the driver already
+                 * released a partially constructed drawable. */
+                target->cache_client = !!drawable;
+                if (target != drawable) opengl_drawable_release( target );
             }
 
             use_window_client_surface( client, !!drawable );
