@@ -389,6 +389,31 @@ static NTSTATUS invoke_user_apc( CONTEXT *context, const struct user_apc *apc, N
 }
 
 
+/* Native aliases are an implementation detail of the target. Never let
+ * another process use B+G or S as an alternate Windows address. */
+static BOOL targets_hidden_address( const union apc_call *call )
+{
+    client_ptr_t addr;
+
+    switch (call->type)
+    {
+    case APC_VIRTUAL_ALLOC:    addr = call->virtual_alloc.addr; break;
+    case APC_VIRTUAL_ALLOC_EX: addr = call->virtual_alloc_ex.addr; break;
+    case APC_VIRTUAL_FREE:     addr = call->virtual_free.addr; break;
+    case APC_VIRTUAL_PROTECT:  addr = call->virtual_protect.addr; break;
+    case APC_VIRTUAL_QUERY:    addr = call->virtual_query.addr; break;
+    case APC_VIRTUAL_FLUSH:    addr = call->virtual_flush.addr; break;
+    case APC_VIRTUAL_LOCK:     addr = call->virtual_lock.addr; break;
+    case APC_VIRTUAL_UNLOCK:   addr = call->virtual_unlock.addr; break;
+    case APC_MAP_VIEW:         addr = call->map_view.addr; break;
+    case APC_MAP_VIEW_EX:      addr = call->map_view_ex.addr; break;
+    case APC_UNMAP_VIEW:       addr = call->unmap_view.addr; break;
+    case APC_CREATE_THREAD:    addr = call->create_thread.func; break;
+    default: return FALSE;
+    }
+    return guest_target_hidden( wine_server_get_ptr( addr ) );
+}
+
 /***********************************************************************
  *              invoke_system_apc
  */
@@ -396,8 +421,18 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
 {
     SIZE_T size, bits;
     void *addr;
+    ULONG_PTR guest_limit = guest_target_limit( self );
 
     memset( result, 0, sizeof(*result) );
+    if (!self && guest_memory_generation() && targets_hidden_address( call ))
+    {
+        /* All system APC results share the initial type/status pair. */
+        result->virtual_query.type = call->type;
+        result->virtual_query.status = STATUS_INVALID_ADDRESS;
+        if (call->type == APC_MAP_VIEW || call->type == APC_MAP_VIEW_EX)
+            NtClose( wine_server_ptr_handle( call->map_view.handle ) );
+        return;
+    }
 
     switch (call->type)
     {
@@ -421,6 +456,11 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         else result->async_io.status = STATUS_PENDING; /* restart it */
         break;
     }
+    case APC_GUEST_READ:
+    case APC_GUEST_WRITE:
+        result->type = call->type;
+        result->guest_memory.status = guest_memory_apc( call, result, self );
+        break;
     case APC_VIRTUAL_ALLOC:
         result->type = call->type;
         addr = wine_server_get_ptr( call->virtual_alloc.addr );
@@ -429,10 +469,12 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         if ((ULONG_PTR)addr == call->virtual_alloc.addr && size == call->virtual_alloc.size &&
             bits == call->virtual_alloc.zero_bits)
         {
+            addr = guest_target_pointer( addr, self, TRUE );
+            if (!addr && !bits) bits = guest_limit;
             result->virtual_alloc.status = NtAllocateVirtualMemory( NtCurrentProcess(), &addr, bits, &size,
                                                                     call->virtual_alloc.op_type,
                                                                     call->virtual_alloc.prot );
-            result->virtual_alloc.addr = wine_server_client_ptr( addr );
+            result->virtual_alloc.addr = guest_target_address( addr, self );
             result->virtual_alloc.size = size;
         }
         else result->virtual_alloc.status = STATUS_WORKING_SET_LIMIT_RANGE;
@@ -451,14 +493,17 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
             result->virtual_alloc_ex.status = STATUS_WORKING_SET_LIMIT_RANGE;
             break;
         }
-        if (call->virtual_alloc_ex.limit_low || call->virtual_alloc_ex.limit_high || call->virtual_alloc_ex.align)
+        if ((!addr && guest_limit) || call->virtual_alloc_ex.limit_low || call->virtual_alloc_ex.limit_high || call->virtual_alloc_ex.align)
         {
             SYSTEM_BASIC_INFORMATION sbi;
             SIZE_T limit_low, limit_high, align;
 
             virtual_get_system_info( &sbi, is_wow64() );
             limit_low = call->virtual_alloc_ex.limit_low;
-            limit_high = min( (ULONG_PTR)sbi.HighestUserAddress, call->virtual_alloc_ex.limit_high );
+            limit_high = call->virtual_alloc_ex.limit_high;
+            if (limit_high || guest_limit)
+                limit_high = limit_high ? min( (ULONG_PTR)sbi.HighestUserAddress, limit_high )
+                                        : (ULONG_PTR)sbi.HighestUserAddress;
             align = call->virtual_alloc_ex.align;
             if (limit_low != call->virtual_alloc_ex.limit_low || align != call->virtual_alloc_ex.align)
             {
@@ -478,11 +523,12 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
             ext[count].ULong64 = call->virtual_alloc_ex.attributes;
             count++;
         }
+        addr = guest_target_pointer( addr, self, TRUE );
         result->virtual_alloc_ex.status = NtAllocateVirtualMemoryEx( NtCurrentProcess(), &addr, &size,
                                                                      call->virtual_alloc_ex.op_type,
                                                                      call->virtual_alloc_ex.prot,
                                                                      ext, count );
-        result->virtual_alloc_ex.addr = wine_server_client_ptr( addr );
+        result->virtual_alloc_ex.addr = guest_target_address( addr, self );
         result->virtual_alloc_ex.size = size;
         break;
     }
@@ -492,9 +538,10 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         size = call->virtual_free.size;
         if ((ULONG_PTR)addr == call->virtual_free.addr && size == call->virtual_free.size)
         {
+            addr = guest_target_pointer( addr, self, TRUE );
             result->virtual_free.status = NtFreeVirtualMemory( NtCurrentProcess(), &addr, &size,
                                                                call->virtual_free.op_type );
-            result->virtual_free.addr = wine_server_client_ptr( addr );
+            result->virtual_free.addr = guest_target_address( addr, self );
             result->virtual_free.size = size;
         }
         else result->virtual_free.status = STATUS_INVALID_PARAMETER;
@@ -505,16 +552,18 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         result->type = call->type;
         addr = wine_server_get_ptr( call->virtual_query.addr );
         if ((ULONG_PTR)addr == call->virtual_query.addr)
-            result->virtual_query.status = NtQueryVirtualMemory( NtCurrentProcess(),
-                                                                 addr, MemoryBasicInformation, &info,
-                                                                 sizeof(info), NULL );
+        {
+            addr = guest_target_pointer( addr, self, FALSE );
+            result->virtual_query.status = NtQueryVirtualMemory( NtCurrentProcess(), addr, MemoryBasicInformation,
+                                                                 &info, sizeof(info), NULL );
+        }
         else
             result->virtual_query.status = STATUS_WORKING_SET_LIMIT_RANGE;
 
         if (result->virtual_query.status == STATUS_SUCCESS)
         {
-            result->virtual_query.base       = wine_server_client_ptr( info.BaseAddress );
-            result->virtual_query.alloc_base = wine_server_client_ptr( info.AllocationBase );
+            result->virtual_query.base       = guest_target_address( info.BaseAddress, self );
+            result->virtual_query.alloc_base = guest_target_address( info.AllocationBase, self );
             result->virtual_query.size       = info.RegionSize;
             result->virtual_query.prot       = info.Protect;
             result->virtual_query.alloc_prot = info.AllocationProtect;
@@ -530,9 +579,10 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         if ((ULONG_PTR)addr == call->virtual_protect.addr && size == call->virtual_protect.size)
         {
             ULONG prot;
+            addr = guest_target_pointer( addr, self, TRUE );
             result->virtual_protect.status = NtProtectVirtualMemory( NtCurrentProcess(), &addr, &size,
                                                                      call->virtual_protect.prot, &prot );
-            result->virtual_protect.addr = wine_server_client_ptr( addr );
+            result->virtual_protect.addr = guest_target_address( addr, self );
             result->virtual_protect.size = size;
             result->virtual_protect.prot = prot;
         }
@@ -544,9 +594,10 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         size = call->virtual_flush.size;
         if ((ULONG_PTR)addr == call->virtual_flush.addr && size == call->virtual_flush.size)
         {
+            addr = guest_target_pointer( addr, self, TRUE );
             result->virtual_flush.status = NtFlushVirtualMemory( NtCurrentProcess(),
                                                                  (const void **)&addr, &size, NULL );
-            result->virtual_flush.addr = wine_server_client_ptr( addr );
+            result->virtual_flush.addr = guest_target_address( addr, self );
             result->virtual_flush.size = size;
         }
         else result->virtual_flush.status = STATUS_INVALID_PARAMETER;
@@ -557,8 +608,9 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         size = call->virtual_lock.size;
         if ((ULONG_PTR)addr == call->virtual_lock.addr && size == call->virtual_lock.size)
         {
+            addr = guest_target_pointer( addr, self, TRUE );
             result->virtual_lock.status = NtLockVirtualMemory( NtCurrentProcess(), &addr, &size, 0 );
-            result->virtual_lock.addr = wine_server_client_ptr( addr );
+            result->virtual_lock.addr = guest_target_address( addr, self );
             result->virtual_lock.size = size;
         }
         else result->virtual_lock.status = STATUS_INVALID_PARAMETER;
@@ -569,8 +621,9 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         size = call->virtual_unlock.size;
         if ((ULONG_PTR)addr == call->virtual_unlock.addr && size == call->virtual_unlock.size)
         {
+            addr = guest_target_pointer( addr, self, TRUE );
             result->virtual_unlock.status = NtUnlockVirtualMemory( NtCurrentProcess(), &addr, &size, 0 );
-            result->virtual_unlock.addr = wine_server_client_ptr( addr );
+            result->virtual_unlock.addr = guest_target_address( addr, self );
             result->virtual_unlock.size = size;
         }
         else result->virtual_unlock.status = STATUS_INVALID_PARAMETER;
@@ -585,11 +638,13 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         {
             LARGE_INTEGER offset;
             offset.QuadPart = call->map_view.offset;
+            addr = guest_target_pointer( addr, self, TRUE );
+            if (!addr && !bits) bits = guest_limit;
             result->map_view.status = NtMapViewOfSection( wine_server_ptr_handle(call->map_view.handle),
                                                           NtCurrentProcess(),
                                                           &addr, bits, 0, &offset, &size, 0,
                                                           call->map_view.alloc_type, call->map_view.prot );
-            result->map_view.addr = wine_server_client_ptr( addr );
+            result->map_view.addr = guest_target_address( addr, self );
             result->map_view.size = size;
         }
         else result->map_view.status = STATUS_INVALID_PARAMETER;
@@ -614,12 +669,15 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
             result->map_view_ex.status = STATUS_WORKING_SET_LIMIT_RANGE;
             break;
         }
-        if (call->map_view_ex.limit_low || call->map_view_ex.limit_high)
+        if ((!addr && guest_limit) || call->map_view_ex.limit_low || call->map_view_ex.limit_high)
         {
             SYSTEM_BASIC_INFORMATION sbi;
 
             virtual_get_system_info( &sbi, is_wow64() );
-            limit_high = min( (ULONG_PTR)sbi.HighestUserAddress, call->map_view_ex.limit_high );
+            limit_high = call->map_view_ex.limit_high;
+            if (limit_high || guest_limit)
+                limit_high = limit_high ? min( (ULONG_PTR)sbi.HighestUserAddress, limit_high )
+                                        : (ULONG_PTR)sbi.HighestUserAddress;
             addr_req.LowestStartingAddress = (void *)limit_low;
             addr_req.HighestEndingAddress = (void *)limit_high;
             addr_req.Alignment = 0;
@@ -633,11 +691,12 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
             ext[count].ULong = call->map_view_ex.machine;
             count++;
         }
+        addr = guest_target_pointer( addr, self, TRUE );
         result->map_view_ex.status = NtMapViewOfSectionEx( wine_server_ptr_handle(call->map_view_ex.handle),
                                                            NtCurrentProcess(), &addr, &offset, &size,
                                                            call->map_view_ex.alloc_type,
                                                            call->map_view_ex.prot, ext, count );
-        result->map_view_ex.addr = wine_server_client_ptr( addr );
+        result->map_view_ex.addr = guest_target_address( addr, self );
         result->map_view_ex.size = size;
         if (!self) NtClose( wine_server_ptr_handle(call->map_view_ex.handle) );
         break;
@@ -646,7 +705,8 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         result->type = call->type;
         addr = wine_server_get_ptr( call->unmap_view.addr );
         if ((ULONG_PTR)addr == call->unmap_view.addr)
-            result->unmap_view.status = NtUnmapViewOfSectionEx( NtCurrentProcess(), addr, call->unmap_view.flags );
+            result->unmap_view.status = NtUnmapViewOfSectionEx( NtCurrentProcess(), guest_target_pointer( addr, self, TRUE ),
+                                                                 call->unmap_view.flags );
         else
             result->unmap_view.status = STATUS_INVALID_PARAMETER;
         break;
@@ -679,13 +739,13 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
             attr->Attributes[1].ValuePtr     = &teb;
             attr->Attributes[1].ReturnLength = NULL;
             result->create_thread.status = NtCreateThreadEx( &handle, THREAD_ALL_ACCESS, NULL,
-                                                             NtCurrentProcess(), func, arg,
+                                                             NtCurrentProcess(), guest_target_pointer( func, self, TRUE ), arg,
                                                              call->create_thread.flags, zero_bits,
                                                              commit, reserve, attr );
             result->create_thread.handle = wine_server_obj_handle( handle );
             result->create_thread.pid = HandleToULong(id.UniqueProcess);
             result->create_thread.tid = HandleToULong(id.UniqueThread);
-            result->create_thread.teb = wine_server_client_ptr( teb );
+            result->create_thread.teb = guest_target_address( teb, self );
         }
         else result->create_thread.status = STATUS_INVALID_PARAMETER;
         break;
@@ -1847,6 +1907,7 @@ void server_init_process_done(void)
     /* Signal the parent process to continue */
     SERVER_START_REQ( init_process_done )
     {
+        req->guest_generation = guest_memory_generation();
         req->teb = wine_server_client_ptr( teb64 ? (void *)teb64 : (void *)data->teb );
         req->peb = teb64 ? teb64->Peb : wine_server_client_ptr( peb );
         status = wine_server_call( req );
@@ -2093,12 +2154,17 @@ NTSTATUS wow64_wine_server_call( void *args )
 
     req.u.req = req32->u.req;
     req.data_count = req32->data_count;
+    if (req.data_count > ARRAY_SIZE(req.data)) return STATUS_INVALID_PARAMETER;
     for (i = 0; i < req.data_count; i++)
     {
-        req.data[i].ptr = ULongToPtr( req32->data[i].ptr );
         req.data[i].size = req32->data[i].size;
+        req.data[i].ptr = guest_wow_buffer( req32->data[i].ptr, req.data[i].size );
+        if (!req.data[i].ptr && req.data[i].size) return STATUS_ACCESS_VIOLATION;
     }
-    req.reply_data = ULongToPtr( req32->reply_data );
+    req.reply_data = NULL;
+    if (req.u.req.request_header.reply_size &&
+        !(req.reply_data = guest_wow_buffer( req32->reply_data, req.u.req.request_header.reply_size )))
+        return STATUS_ACCESS_VIOLATION;
     status = wine_server_call( &req );
     req32->u.reply = req.u.reply;
     return status;
@@ -2117,10 +2183,11 @@ NTSTATUS wow64_wine_server_fd_to_handle( void *args )
         ULONG        handle;
     } const *params32 = args;
 
-    ULONG *handle32 = ULongToPtr( params32->handle );
-    HANDLE handle;
+    ULONG *handle32 = guest_wow_buffer( params32->handle, sizeof(*handle32) );
+    HANDLE handle = NULL;
     NTSTATUS ret;
 
+    if (!handle32) return STATUS_ACCESS_VIOLATION;
     ret = wine_server_fd_to_handle( params32->fd, params32->access, params32->attributes, &handle );
     *handle32 = HandleToULong( handle );
     return ret;
@@ -2139,8 +2206,10 @@ NTSTATUS wow64_wine_server_handle_to_fd( void *args )
         ULONG        options;
     } const *params32 = args;
 
-    return wine_server_handle_to_fd( ULongToHandle( params32->handle ), params32->access,
-                                     ULongToPtr( params32->unix_fd ), ULongToPtr( params32->options ));
+    int *fd = guest_wow_buffer( params32->unix_fd, sizeof(*fd) );
+    unsigned int *options = guest_wow_buffer( params32->options, sizeof(*options) );
+    if (!fd || (params32->options && !options)) return STATUS_ACCESS_VIOLATION;
+    return wine_server_handle_to_fd( ULongToHandle( params32->handle ), params32->access, fd, options );
 }
 
 #endif /* _WIN64 */

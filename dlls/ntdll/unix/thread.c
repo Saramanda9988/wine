@@ -1223,9 +1223,9 @@ NTSTATUS init_thread_stack( TEB *teb, ULONG_PTR limit, SIZE_T reserve_size, SIZE
         if (!limit || limit > user_space_wow_limit) limit = user_space_wow_limit;
         if ((status = virtual_alloc_thread_stack( &stack, 0, limit, reserve_size, commit_size, TRUE )))
             return status;
-        wow_teb->Tib.StackBase = PtrToUlong( stack.StackBase );
-        wow_teb->Tib.StackLimit = PtrToUlong( stack.StackLimit );
-        wow_teb->DeallocationStack = PtrToUlong( stack.DeallocationStack );
+        wow_teb->Tib.StackBase = guest_wow_address( stack.StackBase );
+        wow_teb->Tib.StackLimit = guest_wow_address( stack.StackLimit );
+        wow_teb->DeallocationStack = guest_wow_address( stack.DeallocationStack );
 #else
         wow_teb->Tib.StackBase = wow_teb->TlsSlots[WOW64_TLS_CPURESERVED] = PtrToUlong( cpu );
         wow_teb->Tib.StackLimit = PtrToUlong( stack.StackLimit );

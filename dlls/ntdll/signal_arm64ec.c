@@ -33,6 +33,8 @@
 #include "ntdll_misc.h"
 #include "unwind.h"
 #include "wine/debug.h"
+#include "wine/umeshu_guest_private.h"
+#include "wine/umeshu_diagnostic_pe.h"
 #include "ntsyscalls.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(seh);
@@ -202,6 +204,9 @@ NTSTATUS arm64ec_process_init( HMODULE module )
     CHPEV2_PROCESS_INFO *info = (CHPEV2_PROCESS_INFO *)(RtlGetCurrentPeb() + 1);
     const IMAGE_ARM64EC_METADATA *metadata = arm64ec_get_module_metadata( module );
 
+    UINT (WINAPI *guest_abi)(void);
+    umeshu_guest_layout_v1 layout;
+
     __os_arm64x_dispatch_call_no_redirect = RtlFindExportedRoutineByName( module, "ExitToX64" );
     __os_arm64x_dispatch_fptr = RtlFindExportedRoutineByName( module, "DispatchJump" );
     __os_arm64x_dispatch_ret = RtlFindExportedRoutineByName( module, "RetToEntryThunk" );
@@ -226,6 +231,20 @@ NTSTATUS arm64ec_process_init( HMODULE module )
     GET_PTR( ThreadTerm );
     GET_PTR( UpdateProcessorInformation );
 #undef GET_PTR
+
+    status = __wine_umeshu_guest_layout( &layout, sizeof(layout), UMESHU_GUEST_ABI_VERSION );
+    if (status) return status;
+    if (layout.shared_data_mode != UMESHU_GUEST_FIXED)
+    {
+        guest_abi = arm64ec_redirect_ptr( module,
+                    RtlFindExportedRoutineByName( module, "__wine_umeshu_fex_guest_abi" ), metadata );
+        if (!guest_abi || guest_abi() != UMESHU_GUEST_ABI_VERSION)
+        {
+            umeshu_report( UMESHU_DIAG_GUEST_ADDRESS_SPACE_UNAVAILABLE, STATUS_REVISION_MISMATCH,
+                           0, "ntdll", "guest_fex_abi" );
+            return STATUS_REVISION_MISMATCH;
+        }
+    }
 
     RtlGetCurrentPeb()->ChpeV2ProcessInfo = info;
     info->NativeMachineType = IMAGE_FILE_MACHINE_ARM64;

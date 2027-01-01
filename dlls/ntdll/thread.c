@@ -27,6 +27,7 @@
 #include "winternl.h"
 #include "wine/debug.h"
 #include "wine/umeshu_diagnostic_pe.h"
+#include "wine/umeshu_guest_private.h"
 #include "ntdll_misc.h"
 #include "ddk/wdm.h"
 #include "wine/exception.h"
@@ -36,7 +37,26 @@ WINE_DECLARE_DEBUG_CHANNEL(relay);
 WINE_DECLARE_DEBUG_CHANNEL(pid);
 WINE_DECLARE_DEBUG_CHANNEL(timestamp);
 
-struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
+/* Patched by load_ntdll_functions before any native PE entry point. */
+struct _KUSER_SHARED_DATA *__wine_umeshu_shared_data = (void *)UMESHU_GUEST_SHARED_ADDRESS;
+
+struct _KUSER_SHARED_DATA * CDECL __wine_umeshu_user_shared_data(void)
+{
+    return user_shared_data;
+}
+
+NTSTATUS WINAPI __wine_umeshu_guest_layout( umeshu_guest_layout_v1 *out, UINT size, UINT version )
+{
+#ifdef _WIN64
+    struct umeshu_guest_query query = { out, size, version };
+    if (!out || size != sizeof(*out)) return STATUS_INFO_LENGTH_MISMATCH;
+    if (version != UMESHU_GUEST_ABI_VERSION) return STATUS_REVISION_MISMATCH;
+    if (!__wine_unixlib_handle) return STATUS_DEVICE_NOT_READY;
+    return WINE_UNIX_CALL( unix_umeshu_guest_layout, &query );
+#else
+    return STATUS_NOT_SUPPORTED;
+#endif
+}
 
 struct debug_info
 {

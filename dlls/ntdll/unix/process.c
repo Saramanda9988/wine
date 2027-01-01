@@ -540,14 +540,26 @@ NTSTATUS wow64_wine_spawnvp( void *args )
         int   wait;
     } const *params32 = args;
 
-    ULONG *argv32 = ULongToPtr( params32->argv );
+    ULONG *argv32;
     unsigned int i, count = 0;
     char **argv;
     NTSTATUS ret;
 
-    while (argv32[count]) count++;
-    argv = malloc( (count + 1) * sizeof(*argv) );
-    for (i = 0; i < count; i++) argv[i] = ULongToPtr( argv32[i] );
+    do
+    {
+        if (!(argv32 = guest_wow_buffer( params32->argv, (count + 1) * sizeof(*argv32) )))
+            return STATUS_ACCESS_VIOLATION;
+    } while (argv32[count++]);
+    if (!--count) return STATUS_INVALID_PARAMETER;
+    if (!(argv = malloc( (count + 1) * sizeof(*argv) ))) return STATUS_NO_MEMORY;
+    for (i = 0; i < count; i++)
+    {
+        if (!(argv[i] = guest_wow_buffer( argv32[i], 1 )))
+        {
+            free( argv );
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
     argv[count] = NULL;
     ret = __wine_unix_spawnvp( argv, params32->wait );
     free( argv );

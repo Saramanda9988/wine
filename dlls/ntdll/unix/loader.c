@@ -89,6 +89,7 @@
 #include "wine/list.h"
 #include "wine/debug.h"
 #include "wine/umeshu_diagnostic_unix.h"
+#include "wine/umeshu_guest_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(module);
 
@@ -1059,6 +1060,40 @@ static NTSTATUS unixcall_umeshu_diagnostic( void *args )
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS unixcall_umeshu_guest_layout( void *args )
+{
+    const struct umeshu_guest_query *query = args;
+    return __wine_umeshu_guest_layout( query->out, query->size, query->version );
+}
+
+static NTSTATUS unixcall_wow64_nls_tables( void *args )
+{
+    const struct wow64_nls_tables *p = args;
+#ifdef _WIN64
+    PEB *native = peb;
+#else
+    PEB64 *native = wow_peb;
+#endif
+    void *unicode, *ansi, *oem;
+
+    if (!native || !is_wow64()) return STATUS_NOT_SUPPORTED;
+    unicode = guest_wow_buffer( p->unicode_table, p->unicode_size );
+    ansi = guest_wow_buffer( p->ansi_table, p->ansi_size );
+    oem = guest_wow_buffer( p->oem_table, p->oem_size );
+    if (!unicode || (p->ansi_table && !ansi) || (p->oem_table && !oem))
+        return STATUS_ACCESS_VIOLATION;
+#ifdef _WIN64
+    native->UnicodeCaseTableData = unicode;
+    if (ansi) native->AnsiCodePageData = ansi;
+    if (oem) native->OemCodePageData = oem;
+#else
+    native->UnicodeCaseTableData = PtrToUlong( unicode );
+    if (ansi) native->AnsiCodePageData = PtrToUlong( ansi );
+    if (oem) native->OemCodePageData = PtrToUlong( oem );
+#endif
+    return STATUS_SUCCESS;
+}
+
 static const unixlib_entry_t unix_call_funcs[] =
 {
     load_so_dll,
@@ -1070,6 +1105,8 @@ static const unixlib_entry_t unix_call_funcs[] =
     unixcall_wine_spawnvp,
     system_time_precise,
     unixcall_umeshu_diagnostic,
+    unixcall_umeshu_guest_layout,
+    unixcall_wow64_nls_tables,
 };
 
 
@@ -1077,6 +1114,7 @@ static const unixlib_entry_t unix_call_funcs[] =
 
 static NTSTATUS wow64_load_so_dll( void *args ) { return STATUS_INVALID_IMAGE_FORMAT; }
 static NTSTATUS wow64_unwind_builtin_dll( void *args ) { return STATUS_UNSUCCESSFUL; }
+static NTSTATUS wow64_guest_layout( void *args ) { return STATUS_NOT_SUPPORTED; }
 
 const unixlib_entry_t unix_call_wow64_funcs[] =
 {
@@ -1089,6 +1127,8 @@ const unixlib_entry_t unix_call_wow64_funcs[] =
     wow64_wine_spawnvp,
     system_time_precise,
     unixcall_umeshu_diagnostic,
+    wow64_guest_layout, /* no host addresses in the PE32 table */
+    unixcall_wow64_nls_tables,
 };
 
 #endif  /* _WIN64 */
@@ -1650,6 +1690,7 @@ static const void *get_module_data_dir( HMODULE module, ULONG dir, ULONG *size )
 static void load_ntdll_functions( HMODULE module )
 {
     void **p__wine_syscall_dispatcher;
+    struct _KUSER_SHARED_DATA **p__wine_umeshu_shared_data;
     void **p__wine_unix_call_dispatcher;
     void **p__wine_unix_call_dispatcher_arm64ec = NULL;
     unixlib_handle_t *p__wine_unixlib_handle;
@@ -1674,6 +1715,14 @@ static void load_ntdll_functions( HMODULE module )
     GET_FUNC( __wine_syscall_dispatcher );
     GET_FUNC( __wine_unix_call_dispatcher );
     GET_FUNC( __wine_unixlib_handle );
+    GET_FUNC( __wine_umeshu_shared_data );
+    if (p__wine_umeshu_shared_data) *p__wine_umeshu_shared_data = user_shared_data;
+    else if (guest_memory_generation())
+    {
+        umeshu_diagnostic_send( UMESHU_DIAG_GUEST_ADDRESS_SPACE_UNAVAILABLE, STATUS_REVISION_MISMATCH,
+                                 0, "ntdll", "guest_abi" );
+        exit(1);
+    }
     if (is_arm64ec())
     {
         GET_FUNC( __wine_unix_call_dispatcher_arm64ec );
@@ -1725,9 +1774,25 @@ static void load_ntdll_wow64_functions( HMODULE module )
     }
 #endif
 
-    /* also set the 32-bit LdrSystemDllInitBlock */
-    memcpy( (void *)(ULONG_PTR)pLdrSystemDllInitBlock->pLdrSystemDllInitBlock,
-            pLdrSystemDllInitBlock, sizeof(*pLdrSystemDllInitBlock) );
+    /* Native dispatchers receive H. The PE32 copy must contain only G. */
+    {
+        SYSTEM_DLL_INIT_BLOCK *block = (void *)(ULONG_PTR)pLdrSystemDllInitBlock->pLdrSystemDllInitBlock;
+        *block = *pLdrSystemDllInitBlock;
+        if (in_guest_window( module ))
+        {
+#define ENCODE_FIELD(field) block->field = guest_wow_address( (void *)(ULONG_PTR)block->field )
+            ENCODE_FIELD( pLdrInitializeThunk );
+            ENCODE_FIELD( pKiUserExceptionDispatcher );
+            ENCODE_FIELD( pKiUserApcDispatcher );
+            ENCODE_FIELD( pKiUserCallbackDispatcher );
+            ENCODE_FIELD( pRtlUserThreadStart );
+            ENCODE_FIELD( pRtlpQueryProcessDebugInformationRemote );
+            ENCODE_FIELD( ntdll_handle );
+            ENCODE_FIELD( pLdrSystemDllInitBlock );
+            ENCODE_FIELD( pRtlpFreezeTimeBias );
+#undef ENCODE_FIELD
+        }
+    }
 }
 
 
@@ -1874,7 +1939,7 @@ static void load_apiset_dll(void)
                 map->Size <= sec->Misc.VirtualSize)
             {
                 peb->ApiSetMap = map;
-                if (wow_peb) wow_peb->ApiSetMap = PtrToUlong(map);
+                if (wow_peb) wow_peb->ApiSetMap = guest_wow_address( map );
                 TRACE( "loaded %s apiset at %p\n", debugstr_w(path), map );
                 return;
             }

@@ -327,6 +327,17 @@ extern NTSTATUS virtual_clear_tls_index( ULONG index );
 extern NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, ULONG_PTR limit_high,
                                             SIZE_T reserve_size, SIZE_T commit_size, BOOL guard_page );
 extern void virtual_map_user_shared_data(void);
+extern BOOL guest_check_thread_abi(void);
+extern void *guest_wow_pointer( ULONG address );
+extern void *guest_wow_buffer( ULONG address, SIZE_T size );
+extern ULONG guest_wow_address( const void *address );
+extern BOOL in_guest_window( const void *address );
+extern UINT64 guest_memory_generation(void);
+extern BOOL guest_target_hidden( const void *ptr );
+extern void *guest_target_pointer( void *ptr, BOOL self, BOOL optional );
+extern ULONG_PTR guest_target_limit( BOOL self );
+extern client_ptr_t guest_target_address( void *ptr, BOOL self );
+extern NTSTATUS guest_memory_apc( const union apc_call *call, union apc_result *result, BOOL self );
 extern void virtual_init_user_shared_data(void);
 extern NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack );
 extern unsigned int virtual_locked_server_call( void *req_ptr );

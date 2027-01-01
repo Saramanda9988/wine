@@ -67,6 +67,49 @@ WINE_DEFAULT_DEBUG_CHANNEL(seh);
 #define NTDLL_DWARF_H_NO_UNWINDER
 #include "dwarf.h"
 
+#if defined(__APPLE__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+/* A successful toggle is insufficient. On some systems both the ABI flag
+ * and x18 disappear on preemption. Only touch our handshake and the two
+ * permitted OS ABI functions while the foreign ABI is selected. */
+static void *guest_x18_worker( void *arg )
+{
+    unsigned int *phase = arg;
+    uintptr_t after;
+    BOOL enabled;
+
+    if (os_custom_x18_abi_enabled())
+    {
+        __atomic_store_n( phase, 1, __ATOMIC_RELEASE );
+        return NULL;
+    }
+    os_set_custom_x18_abi_enabled( true );
+    __asm__ volatile( "mov x18,%1\n\t"
+                      "mov w9,#1\n\t"
+                      "stlr w9,[%1]\n"
+                      "1: ldar w9,[%1]\n\t"
+                      "cmp w9,#1\n\t"
+                      "b.eq 1b\n\t"
+                      "mov %0,x18"
+                      : "=r"(after) : "r"(arg) : "x9", "memory", "cc" );
+    enabled = os_custom_x18_abi_enabled();
+    if (enabled) os_set_custom_x18_abi_enabled( false );
+    return enabled && after == (uintptr_t)arg ? arg : NULL;
+}
+
+BOOL guest_check_thread_abi(void)
+{
+    unsigned int phase = 0;
+    pthread_t worker;
+    void *result;
+
+    if (pthread_create( &worker, NULL, guest_x18_worker, &phase )) return FALSE;
+    while (!__atomic_load_n( &phase, __ATOMIC_ACQUIRE )) usleep( 100 );
+    usleep( 20000 );
+    __atomic_store_n( &phase, 2, __ATOMIC_RELEASE );
+    return !pthread_join( worker, &result ) && result == &phase;
+}
+#endif
+
 struct arm64_thread_data
 {
     BOOL suspend_pending;
@@ -1755,10 +1798,10 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb )
     {
         XMM_SAVE_AREA32 *fpu = (XMM_SAVE_AREA32 *)i386_context->ExtendedRegisters;
         i386_context->ContextFlags = CONTEXT_I386_ALL | CONTEXT_I386_XSTATE;
-        i386_context->Eax = (ULONG_PTR)entry;
-        i386_context->Ebx = (arg == peb ? (ULONG_PTR)wow_peb : (ULONG_PTR)arg);
+        i386_context->Eax = in_guest_window( entry ) ? guest_wow_address( entry ) : (ULONG_PTR)entry;
+        i386_context->Ebx = (arg == peb ? guest_wow_address( wow_peb ) : (ULONG_PTR)arg);
         i386_context->Esp = get_wow_teb( teb )->Tib.StackBase - 16;
-        i386_context->Eip = pLdrSystemDllInitBlock->pRtlUserThreadStart;
+        i386_context->Eip = guest_wow_address( (void *)(UINT_PTR)pLdrSystemDllInitBlock->pRtlUserThreadStart );
         i386_context->SegCs = 0x23;
         i386_context->SegDs = 0x2b;
         i386_context->SegEs = 0x2b;

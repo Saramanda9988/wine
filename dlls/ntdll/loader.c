@@ -33,6 +33,7 @@
 #include "wine/exception.h"
 #include "wine/debug.h"
 #include "wine/umeshu_diagnostic_pe.h"
+#include "wine/umeshu_guest_private.h"
 #include "wine/list.h"
 #include "ntdll_misc.h"
 #include "ddk/ntddk.h"
@@ -4754,7 +4755,15 @@ void loader_init( CONTEXT *context, void **entry )
     else
     {
 #ifdef _WIN64
-        if (NtCurrentTeb()->WowTebOffset && !((ULONG_PTR)*entry >> 32)) init_wow64( context );
+        if (NtCurrentTeb()->WowTebOffset)
+        {
+            umeshu_guest_layout_v1 layout;
+            uint32_t guest;
+            if (!((ULONG_PTR)*entry >> 32) ||
+                (!__wine_umeshu_guest_layout( &layout, sizeof(layout), UMESHU_GUEST_ABI_VERSION ) &&
+                 !umeshu_guest_encode_span32( &layout, (UINT_PTR)*entry, 1, &guest )))
+                init_wow64( context );
+        }
 #endif
 #ifdef __arm64ec__
         arm64ec_thread_init();

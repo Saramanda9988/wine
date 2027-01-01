@@ -290,7 +290,9 @@ NTSTATUS wow64_wine_dbg_write( void *args )
         unsigned int len;
     } const *params32 = args;
 
-    return write( 2, ULongToPtr(params32->str), params32->len );
+    const char *str = guest_wow_buffer( params32->str, params32->len );
+    if (!str && params32->len) return -1;
+    return write( 2, str, params32->len );
 }
 #endif
 

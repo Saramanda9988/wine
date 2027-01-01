@@ -25,6 +25,20 @@
 
 struct _DISPATCHER_CONTEXT;
 
+struct wow64_nls_tables
+{
+    ULONG unicode_table, unicode_size;
+    ULONG ansi_table, ansi_size;
+    ULONG oem_table, oem_size;
+};
+
+struct umeshu_guest_query
+{
+    void *out;
+    UINT size;
+    UINT version;
+};
+
 struct wine_dbg_write_params
 {
     const char  *str;
@@ -77,6 +91,8 @@ enum ntdll_unix_funcs
     unix_wine_spawnvp,
     unix_system_time_precise,
     unix_umeshu_diagnostic,
+    unix_umeshu_guest_layout,
+    unix_wow64_nls_tables,
 };
 
 extern unixlib_handle_t __wine_unixlib_handle;

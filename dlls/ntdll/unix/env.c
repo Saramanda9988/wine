@@ -1708,7 +1708,7 @@ static inline void dup_unicode_string( const UNICODE_STRING *src, WCHAR **dst, U
 #endif
 {
     if (!src->Buffer) return;
-    str->Buffer = PtrToUlong( *dst );
+    str->Buffer = guest_wow_address( *dst );
     str->Length = src->Length;
     str->MaximumLength = src->MaximumLength;
     memcpy( *dst, src->Buffer, src->MaximumLength );
@@ -1905,7 +1905,7 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
     dup_unicode_string( &params->ShellInfo, &dst, &wow64_params->ShellInfo );
     dup_unicode_string( &params->RuntimeInfo, &dst, &wow64_params->RuntimeInfo );
 
-    wow64_params->Environment = PtrToUlong( dst );
+    wow64_params->Environment = guest_wow_address( dst );
     wow64_params->EnvironmentSize = params->EnvironmentSize;
     memcpy( dst, params->Environment, params->EnvironmentSize );
     return wow64_params;
@@ -1933,8 +1933,8 @@ static void init_peb( RTL_USER_PROCESS_PARAMETERS *params )
     {
         void *wow64_params = build_wow64_parameters( params );
 
-        wow_peb->ImageBaseAddress                = PtrToUlong( peb->ImageBaseAddress );
-        wow_peb->ProcessParameters               = PtrToUlong( wow64_params );
+        wow_peb->ImageBaseAddress                = guest_wow_address( peb->ImageBaseAddress );
+        wow_peb->ProcessParameters               = guest_wow_address( wow64_params );
         wow_peb->NumberOfProcessors              = peb->NumberOfProcessors;
         wow_peb->NtGlobalFlag                    = peb->NtGlobalFlag;
         wow_peb->CriticalSectionTimeout.QuadPart = peb->CriticalSectionTimeout.QuadPart;

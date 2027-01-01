@@ -91,6 +91,7 @@
 #include "unix_private.h"
 #include "wine/debug.h"
 #include "wine/umeshu_diagnostic_unix.h"
+#include "wine/umeshu_guest_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(virtual);
 WINE_DECLARE_DEBUG_CHANNEL(module);
@@ -192,7 +193,156 @@ static ULONG_PTR top_down_wow_offset;  /* offset for top-down randomization in w
 static struct file_view *arm64ec_view;
 
 ULONG_PTR user_space_wow_limit = 0;
-struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
+struct _KUSER_SHARED_DATA *user_shared_data = (void *)UMESHU_GUEST_SHARED_ADDRESS;
+
+/* One Wine process owns one Windows address space. Publish only after the
+ * executable's bitness and LAA policy are final, before calling any PE code. */
+static umeshu_guest_layout_v1 guest_layout;
+static BOOL guest_window_requested, guest_relocated;
+static NTSTATUS map_shared_section( void *address );
+static ULONG_PTR guest_window_base;
+C_ASSERT( UMESHU_GUEST_SHARED_RESERVATION_SIZE >= 2 * UMESHU_GUEST_FAULT_OFFSET );
+
+BOOL in_guest_window( const void *addr )
+{
+    return guest_window_base && (UINT_PTR)addr - guest_window_base < UMESHU_GUEST_WINDOW_SIZE;
+}
+
+/* Internal Wine structures hold H. Convert only fields bound for PE32.
+ * NULL is an optional parameter here, unlike a CPU load from address zero. */
+void *guest_wow_pointer( ULONG address )
+{
+    return address ? (void *)(guest_window_base + address) : NULL;
+}
+
+/* FEX translates the outer Unix call block. Embedded buffer fields are
+ * still PE32 addresses. Reject a range that would cross the guest limit. */
+void *guest_wow_buffer( ULONG address, SIZE_T size )
+{
+    uint64_t host;
+    if (!guest_window_base || !address) return ULongToPtr( address );
+    if (umeshu_guest_decode_span32( &guest_layout, address, size ? size : 1, &host )) return NULL;
+    return (void *)(UINT_PTR)host;
+}
+
+struct _KUSER_SHARED_DATA * CDECL __wine_umeshu_user_shared_data(void)
+{
+    return user_shared_data;
+}
+
+NTSTATUS CDECL __wine_umeshu_guest_layout( umeshu_guest_layout_v1 *out, UINT size, UINT version )
+{
+    if (!out || size != sizeof(*out)) return STATUS_INFO_LENGTH_MISMATCH;
+    if (version != UMESHU_GUEST_ABI_VERSION) return STATUS_REVISION_MISMATCH;
+    if (!guest_layout.abi_version) return STATUS_DEVICE_NOT_READY;
+    *out = guest_layout;
+    return STATUS_SUCCESS;
+}
+
+static BOOL in_private_shared_view( const void *addr )
+{
+    return guest_relocated && (UINT_PTR)addr - (UINT_PTR)user_shared_data < UMESHU_GUEST_SHARED_RESERVATION_SIZE;
+}
+
+/* The Windows shared-page allocation reserves one granule, even where
+ * Wine cannot occupy the original low addresses on the host. */
+static BOOL in_relocated_shared_padding( UINT_PTR addr )
+{
+    UINT_PTR offset = addr - UMESHU_GUEST_SHARED_ADDRESS;
+    return guest_relocated && !guest_window_base && offset >= page_size && offset <= granularity_mask;
+}
+
+static BOOL is_shared_alias( const void *addr )
+{
+    if (in_private_shared_view( addr )) return TRUE;
+    return guest_window_base &&
+           (UINT_PTR)addr - guest_window_base - UMESHU_GUEST_SHARED_ADDRESS < page_size;
+}
+
+static DECLSPEC_NORETURN void guest_failure( NTSTATUS status, ULONG_PTR address, const char *stage )
+{
+    struct umeshu_diagnostic event = {0};
+
+    event.kind = UMESHU_DIAG_GUEST_ADDRESS_SPACE_UNAVAILABLE;
+    event.status = status;
+    event.address = address;
+    strcpy( event.module, "ntdll" );
+    snprintf( event.detail, sizeof(event.detail), "%s", stage );
+    umeshu_diagnostic_emit( &event );
+    ERR( "guest address space failed at %s: %08x\n", stage, (unsigned int)status );
+    exit(1);
+}
+
+ULONG guest_wow_address( const void *address )
+{
+    uint32_t guest;
+    if (!guest_window_base || !address) return PtrToUlong( address );
+    if (umeshu_guest_encode_span32( &guest_layout, (UINT_PTR)address, 1, &guest ))
+        guest_failure( STATUS_INVALID_ADDRESS, 0, "guest_address_range" );
+    return guest;
+}
+
+static void configure_guest(void)
+{
+    const char *guest = getenv( "UMESHU_GUEST32_MODE" );
+    const char *shared = getenv( "UMESHU_SHARED_DATA_MODE" );
+    UINT flags;
+
+    guest_window_requested = guest && !strcmp( guest, "window" );
+    guest_relocated = shared && !strcmp( shared, "relocated" );
+    if ((guest && strcmp( guest, "identity" ) && !guest_window_requested) ||
+        (shared && strcmp( shared, "fixed" ) && !guest_relocated))
+        guest_failure( STATUS_INVALID_PARAMETER, 0, "guest_config" );
+    if (!guest_window_requested && !guest_relocated) return;
+    flags = (guest_window_requested ? UMESHU_DIAG_GUEST_WINDOW : 0) |
+            (guest_relocated ? UMESHU_DIAG_GUEST_RELOCATED : 0);
+    umeshu_diagnostic_send( UMESHU_DIAG_GUEST_LAYOUT, host_page_size, flags, "ntdll", "requested" );
+#if !defined(__aarch64__) || !defined(UMESHU_GUEST_EXPERIMENTAL) || !UMESHU_GUEST_EXPERIMENTAL
+    guest_failure( STATUS_NOT_SUPPORTED, 0, "guest_config" );
+#endif
+    if (guest_relocated && host_page_size >= UMESHU_GUEST_FAULT_OFFSET)
+        guest_failure( STATUS_NOT_SUPPORTED, UMESHU_GUEST_SHARED_ADDRESS, "guest_page_protection" );
+}
+
+static void publish_guest_layout(void)
+{
+    const BOOL wow = !is_machine_64bit( main_image_info.Machine );
+    umeshu_guest_layout_v1 layout = {0};
+    UINT flags = wow ? UMESHU_DIAG_GUEST_32 : UMESHU_DIAG_GUEST_64;
+
+    layout.abi_version = UMESHU_GUEST_ABI_VERSION;
+    layout.struct_size = sizeof(layout);
+    layout.instance_id = getpid();
+    get_random( &layout.generation, sizeof(layout.generation) );
+    if (!layout.generation)
+    {
+        if (guest_relocated || guest_window_base) guest_failure( STATUS_UNSUCCESSFUL, 0, "guest_abi" );
+        layout.generation = 1;
+    }
+    layout.guest_bits = wow ? 32 : 64;
+    layout.guest_end = wow ? (uint64_t)user_space_wow_limit + 1 : (UINT_PTR)user_space_limit;
+    layout.shared_data = (UINT_PTR)user_shared_data;
+    layout.shared_data_mode = guest_relocated ? UMESHU_GUEST_RELOCATED : UMESHU_GUEST_FIXED;
+    layout.host_page_size = host_page_size;
+    layout.guest_page_size = page_mask + 1;
+    layout.allocation_granularity = granularity_mask + 1;
+    if (guest_relocated) flags |= UMESHU_DIAG_GUEST_RELOCATED;
+    if (!wow && guest_window_base) guest_failure( STATUS_INVALID_IMAGE_FORMAT, 0, "guest_config" );
+    if (wow && guest_relocated && !guest_window_requested)
+        guest_failure( STATUS_NOT_SUPPORTED, UMESHU_GUEST_SHARED_ADDRESS, "guest_config" );
+    if (wow && guest_window_requested)
+    {
+        if (!guest_window_base) guest_failure( STATUS_NOT_SUPPORTED, 0, "guest_window_unsupported" );
+        layout.base = guest_window_base;
+        layout.guest32_mode = UMESHU_GUEST_WINDOW;
+        flags |= UMESHU_DIAG_GUEST_WINDOW;
+    }
+    if (umeshu_guest_validate( &layout )) guest_failure( STATUS_REVISION_MISMATCH, 0, "guest_abi" );
+    guest_layout = layout;
+    if (guest_relocated || guest_window_requested)
+        umeshu_diagnostic_send( UMESHU_DIAG_GUEST_LAYOUT, host_page_size, flags, "ntdll", "active" );
+}
+
 
 /* TEB allocation blocks */
 static void *teb_block;
@@ -282,7 +432,7 @@ static inline BOOL is_vprot_exec_write( BYTE vprot )
 
 static inline BOOL needs_force_exec( const void *addr )
 {
-    return force_exec_prot && (UINT_PTR)addr <= limit_4g - 1;
+    return force_exec_prot && ((UINT_PTR)addr <= limit_4g - 1 || in_guest_window( addr ));
 }
 
 /* check if a write or exec fault can be caused by write+exec being disallowed */
@@ -2313,6 +2463,8 @@ static void *map_reserved_area( void *limit_low, void *limit_high, size_t size, 
         for (area = find_mem_area( end ); end > limit_low; end = mem_area_end( --area ))
         {
             if (mem_area_state( area ) != AREA_RESERVED) continue;
+            if (guest_window_base && in_guest_window( mem_area_base( area )) != in_guest_window( limit_low ))
+                continue;
             start = ROUND_ADDR( (char *)mem_area_base( area ) + align_mask, align_mask );
             if (start >= end || (char *)end - (char *)start < size) continue;
             ptr = ROUND_ADDR( (char *)end - size, align_mask );
@@ -2325,6 +2477,8 @@ static void *map_reserved_area( void *limit_low, void *limit_high, size_t size, 
         for (area = find_mem_area( start ); start < limit_high; start = mem_area_base( ++area ))
         {
             if (mem_area_state( area ) != AREA_RESERVED) continue;
+            if (guest_window_base && in_guest_window( mem_area_base( area )) != in_guest_window( limit_low ))
+                continue;
             start = ROUND_ADDR( (char *)start + align_mask, align_mask );
             end = min( limit_high, mem_area_end( area ));
             if (start >= end || (char *)end - (char *)start < size) continue;
@@ -2481,6 +2635,7 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
                           ULONG_PTR limit_low, ULONG_PTR limit_high, size_t align_mask )
 {
     int top_down = alloc_type & MEM_TOP_DOWN;
+    BOOL wow_range = guest_window_base && limit_high && limit_high <= UINT32_MAX;
     void *ptr;
     int unix_prot = get_unix_prot( vprot );
     NTSTATUS status;
@@ -2514,6 +2669,13 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
     }
 
     if (limit_high && limit_low >= limit_high) return STATUS_INVALID_PARAMETER;
+    if (wow_range)
+    {
+        if (user_space_wow_limit) limit_high = min( limit_high, user_space_wow_limit );
+        if (limit_low >= limit_high) return STATUS_CONFLICTING_ADDRESSES;
+        limit_low = guest_window_base + max( limit_low, (ULONG_PTR)address_space_start );
+        limit_high += guest_window_base;
+    }
 
     if (use_kernel_writewatch && vprot & VPROT_WRITEWATCH)
         unix_prot = get_unix_prot( vprot & ~VPROT_WRITEWATCH );
@@ -2538,7 +2700,14 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
 
         if (limit_low && (void *)limit_low > start) start = (void *)limit_low;
         if (limit_high && (void *)limit_high < end) end = (char *)limit_high + 1;
-        if (top_down && limit_high == user_space_wow_limit) end = (char *)end - top_down_wow_offset;
+        if (top_down && limit_high == user_space_wow_limit + (wow_range ? guest_window_base : 0))
+            end = (char *)end - top_down_wow_offset;
+        if (wow_range)
+        {
+            ptr = map_reserved_area( start, end, host_size, top_down, unix_prot, align_mask );
+            if (!ptr) return STATUS_NO_MEMORY;
+            goto mapped;
+        }
 
         if ((ptr = alloc_reserved_area( start, end, host_size, top_down, unix_prot, align_mask )))
         {
@@ -2557,6 +2726,7 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
             TRACE( "got mem with anon mmap %p-%p\n", ptr, (char *)ptr + size );
         }
     }
+mapped:
     status = create_view( view_ret, ptr, size, vprot );
     if (status != STATUS_SUCCESS) unmap_area( ptr, size );
     return status;
@@ -3583,6 +3753,56 @@ static unsigned int get_mapping_info( HANDLE handle, ACCESS_MASK access, unsigne
 }
 
 
+#ifdef _WIN64
+/* Reserve the entire container without MAP_FIXED, then let Wine's existing
+ * area/view manager commit and release its pages. The two blocked end caps
+ * isolate the free lists even if an adjacent native reservation is extended. */
+static NTSTATUS reserve_guest_window(void)
+{
+    void *reservation = map_anon_area( limit_4g, PROT_NONE, limit_4g - 1 );
+
+    if (reservation == MAP_FAILED) return STATUS_NO_MEMORY;
+    if (!reservation || is_beyond_limit( reservation, limit_4g, min( host_addr_space_limit, user_space_limit )))
+    {
+        munmap( reservation, limit_4g );
+        return STATUS_NO_MEMORY;
+    }
+    guest_window_base = (ULONG_PTR)reservation;
+    set_mem_area_state( reservation, limit_4g, AREA_BLOCKED );
+    set_mem_area_state( (char *)reservation + 0x10000, limit_4g - 0x30000, AREA_RESERVED );
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS reserve_shared_alias( struct file_view **alias )
+{
+    return map_view( alias, (void *)(guest_window_base + UMESHU_GUEST_SHARED_ADDRESS),
+                     page_size, 0, VPROT_READ | VPROT_COMMITTED, 0, 0, 0 );
+}
+#endif
+
+static void prepare_guest_window( USHORT machine )
+{
+#ifdef _WIN64
+    struct file_view *alias = NULL;
+    unsigned int status;
+
+    if (!guest_window_requested || machine != IMAGE_FILE_MACHINE_I386 || guest_window_base) return;
+    if (host_page_size != page_size)
+        guest_failure( STATUS_NOT_SUPPORTED, 0, "guest_page_protection" );
+    if ((status = reserve_guest_window())) guest_failure( status, 0, "guest_window_reserve" );
+    status = reserve_shared_alias( &alias );
+    if (!status) status = map_shared_section( alias->base );
+    if (status)
+    {
+        if (alias) delete_view( alias );
+        set_mem_area_state( (void *)guest_window_base, limit_4g, AREA_FREE );
+        munmap( (void *)guest_window_base, limit_4g );
+        guest_window_base = 0;
+        guest_failure( status, UMESHU_GUEST_SHARED_ADDRESS, "guest_window_alias" );
+    }
+#endif
+}
+
 /***********************************************************************
  *             map_image_view
  *
@@ -3597,6 +3817,12 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
 
     limit_low = max( limit_low, (ULONG_PTR)address_space_start );  /* make sure the DOS area remains free */
     if (!limit_high) limit_high = (ULONG_PTR)user_space_limit;
+
+    if (guest_window_base && image_info->machine == IMAGE_FILE_MACHINE_I386)
+    {
+        ULONG_PTR upper = user_space_wow_limit ? get_wow_user_space_limit() : (limit_2g - 1) & ~granularity_mask;
+        limit_high = min( limit_high, upper );
+    }
 
     /* first try the specified base */
 
@@ -3628,6 +3854,11 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
     }
     if (base && (ULONG_PTR)base == base)
     {
+        if (guest_window_base && image_info->machine == IMAGE_FILE_MACHINE_I386)
+        {
+            if (base > UINT32_MAX) return STATUS_INVALID_IMAGE_FORMAT;
+            base += guest_window_base;
+        }
         status = map_view( view_ret, wine_server_get_ptr( base ), size,
                            alloc_type, vprot, limit_low, limit_high, 0 );
         if (!status) return status;
@@ -3695,6 +3926,8 @@ static NTSTATUS virtual_map_image( HANDLE mapping, void **addr_ptr, SIZE_T *size
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
 
+    /* Bootstrap builtins can bypass virtual_map_main_module. */
+    if (!main_module && !guest_layout.abi_version) prepare_guest_window( pe_mapping->image.machine );
     status = map_image_view( &view, &pe_mapping->image, size, limit_low, limit_high, alloc_type );
     if (status) goto done;
 
@@ -3702,6 +3935,7 @@ static NTSTATUS virtual_map_image( HANDLE mapping, void **addr_ptr, SIZE_T *size
                                   machine, shared_fd, needs_close );
     if (status == STATUS_SUCCESS)
     {
+        client_ptr_t preferred = pe_mapping->image.map_addr ? pe_mapping->image.map_addr : pe_mapping->image.base;
         if (offset)
         {
             free_pages( view, view->base, offset );
@@ -3720,6 +3954,10 @@ static NTSTATUS virtual_map_image( HANDLE mapping, void **addr_ptr, SIZE_T *size
             status = wine_server_call( req );
         }
         SERVER_END_REQ;
+        /* The server tracks native views. Changing B alone is not a PE relocation. */
+        if (status == STATUS_IMAGE_NOT_AT_BASE && in_guest_window( view->base ) &&
+            (UINT_PTR)view->base - guest_window_base == preferred + offset)
+            status = STATUS_SUCCESS;
     }
     if (NT_SUCCESS(status))
     {
@@ -4051,6 +4289,7 @@ NTSTATUS virtual_map_main_module( HANDLE mapping, USHORT machine )
 
     if (!pe_mapping) return STATUS_INVALID_PARAMETER;
 
+    prepare_guest_window( pe_mapping->image.machine );
     if (!is_machine_64bit( pe_mapping->image.machine )) limit_high = (limit_2g - 1) & ~granularity_mask;
     main_module = NULL;
 
@@ -4147,7 +4386,9 @@ NTSTATUS virtual_relocate_module( void *module )
         image_base = ((const IMAGE_NT_HEADERS32 *)nt)->OptionalHeader.ImageBase;
 
 
-    if (!(delta = (ULONG_PTR)module - image_base)) return STATUS_SUCCESS;
+    delta = (ULONG_PTR)module - image_base;
+    if (in_guest_window( module )) delta -= guest_window_base;
+    if (!delta) return STATUS_SUCCESS;
 
     if (nt->FileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED)
     {
@@ -4199,20 +4440,20 @@ static void init_teb( struct thread_data *data, void *ptr )
     {
         TEB32 *teb32 = (TEB32 *)((char *)ptr + teb_offset);
 
-        teb32->Peb = PtrToUlong( wow_peb );
-        teb32->Tib.Self = PtrToUlong( teb32 );
+        teb32->Peb = guest_wow_address( wow_peb );
+        teb32->Tib.Self = guest_wow_address( teb32 );
         teb32->Tib.ExceptionList = ~0u;
         teb32->Tib.FiberData = 0x1e00;
         teb32->ClientId.UniqueProcess = pid;
         teb32->ClientId.UniqueThread  = data->tid;
-        teb32->ActivationContextStackPointer = PtrToUlong( &teb32->ActivationContextStack );
+        teb32->ActivationContextStackPointer = guest_wow_address( &teb32->ActivationContextStack );
         teb32->ActivationContextStack.FrameListCache.Flink =
             teb32->ActivationContextStack.FrameListCache.Blink =
-                PtrToUlong( &teb32->ActivationContextStack.FrameListCache );
-        teb32->StaticUnicodeString.Buffer = PtrToUlong( teb32->StaticUnicodeBuffer );
+                guest_wow_address( &teb32->ActivationContextStack.FrameListCache );
+        teb32->StaticUnicodeString.Buffer = guest_wow_address( teb32->StaticUnicodeBuffer );
         teb32->StaticUnicodeString.MaximumLength = sizeof( teb32->StaticUnicodeBuffer );
         teb32->RealClientId  = teb32->ClientId;
-        teb32->GdiBatchCount = PtrToUlong( teb );
+        teb32->GdiBatchCount = guest_wow_address( teb );
         teb32->WowTebOffset  = -teb_offset;
         teb->Tib.ExceptionList = (void *)teb32;
         teb->WowTebOffset = teb_offset;
@@ -4283,7 +4524,8 @@ static void set_large_address_space(void)
         char *end, *start = address_space_start;  /* low 64K */
         address_space_start = (void *)0x110000;
         end = min( address_space_start, main_module );
-        if (end > start) map_fixed_area( start, end - start, PROT_READ | PROT_WRITE );
+        if (end > start)
+            map_fixed_area( (char *)start + guest_window_base, end - start, PROT_READ | PROT_WRITE );
     }
 
     if (is_win64)
@@ -4292,12 +4534,12 @@ static void set_large_address_space(void)
         {
             user_space_wow_limit = limit_4g - 1;
             /* block a bit of top memory: some apps break if the entire high 2G is available */
-            set_mem_area_state( (void *)0xfffe0000, 0x20000, AREA_BLOCKED );
+            set_mem_area_state( guest_wow_pointer( 0xfffe0000 ), 0x20000, AREA_BLOCKED );
         }
         else
         {
             user_space_wow_limit = limit_2g - 1;
-            set_mem_area_state( (void *)0x7fff0000, 0x10000, AREA_BLOCKED );
+            set_mem_area_state( guest_wow_pointer( 0x7fff0000 ), 0x10000, AREA_BLOCKED );
         }
     }
     else if (!(main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE))
@@ -4386,18 +4628,25 @@ struct thread_data *virtual_alloc_first_thread_data(void)
     size_t size = signal_stack_mask + 1 + kernel_stack_size;
     void *ptr;
 
-    /* reserve space for shared user data */
-    status = map_view( &view, user_shared_data, page_size, 0, VPROT_READ | VPROT_COMMITTED, 0, 0, 0 );
-    if (status)
+    configure_guest();
+    if (guest_relocated)
     {
-        struct umeshu_diagnostic event = {0};
-        event.kind = UMESHU_DIAG_GUEST_ADDRESS_SPACE_UNAVAILABLE;
-        event.status = status;
-        event.address = (ULONG_PTR)user_shared_data;
-        umeshu_diagnostic_emit( &event );
-        ERR( "wine: failed to map the shared user data: %08x\n", status );
-        exit(1);
+        /* The first host page receives the shared section. The second
+         * granule is an inaccessible mirror for FEX to report faults at
+         * S + 64KiB + (G - K). The two adjacent Windows ranges before K
+         * and after K + 64KiB remain available for separate allocations. */
+        set_mem_area_state( user_shared_data, granularity_mask + 1, AREA_BLOCKED );
+        status = map_view( &view, NULL, UMESHU_GUEST_SHARED_RESERVATION_SIZE, 0, VPROT_READ, limit_4g, 0, 0 );
+        if (!status)
+        {
+            user_shared_data = view->base;
+            if (!alloc_pages_vprot( view->base, page_size )) status = STATUS_NO_MEMORY;
+            else set_page_vprot( view->base, page_size, VPROT_READ | VPROT_COMMITTED );
+        }
     }
+    else
+        status = map_view( &view, user_shared_data, page_size, 0, VPROT_READ | VPROT_COMMITTED, 0, 0, 0 );
+    if (status) guest_failure( status, UMESHU_GUEST_SHARED_ADDRESS, "shared_reserve" );
 
     ptr = map_anon_area( size, PROT_READ | PROT_WRITE, granularity_mask );
     assert( ptr != MAP_FAILED );
@@ -4422,6 +4671,9 @@ void virtual_alloc_first_teb(void)
     struct thread_data *data = get_thread_data();
 
     set_large_address_space();
+#ifdef _WIN64
+    publish_guest_layout();
+#endif
     set_data_execution_prevention();
     randomize_address_space();
 
@@ -4552,7 +4804,7 @@ void virtual_free_thread_data( struct thread_data *data )
         NtFreeVirtualMemory( GetCurrentProcess(), (void **)&teb->ChpeV2CpuAreaInfo, &size, MEM_RELEASE );
     }
 #endif
-    if ((wow_teb = get_wow_teb( teb )) && (ptr = ULongToPtr( wow_teb->DeallocationStack )))
+    if ((wow_teb = get_wow_teb( teb )) && (ptr = guest_wow_pointer( wow_teb->DeallocationStack )))
     {
         size = 0;
         NtFreeVirtualMemory( GetCurrentProcess(), &ptr, &size, MEM_RELEASE );
@@ -4735,7 +4987,7 @@ NTSTATUS virtual_clear_tls_index( ULONG index )
             if (wow_teb)
             {
                 if (wow_teb->TlsExpansionSlots)
-                    ((ULONG *)ULongToPtr( wow_teb->TlsExpansionSlots ))[index] = 0;
+                    ((ULONG *)guest_wow_pointer( wow_teb->TlsExpansionSlots ))[index] = 0;
             }
             else
 #endif
@@ -4800,10 +5052,18 @@ done:
 static const WCHAR shared_data_nameW[] = {'\\','K','e','r','n','e','l','O','b','j','e','c','t','s',
                                           '\\','_','_','w','i','n','e','_','u','s','e','r','_','s','h','a','r','e','d','_','d','a','t','a',0};
 
+static NTSTATUS map_shared_page( void *address, int fd )
+{
+    if (address != mmap( address, page_size, PROT_READ, MAP_SHARED|MAP_FIXED, fd, 0 ))
+        return errno_to_status( errno );
+    return STATUS_SUCCESS;
+}
+
+
 /***********************************************************************
- *           virtual_map_user_shared_data
+ *           map_shared_section
  */
-void virtual_map_user_shared_data(void)
+static NTSTATUS map_shared_section( void *address )
 {
     UNICODE_STRING name_str = RTL_CONSTANT_STRING( shared_data_nameW );
     OBJECT_ATTRIBUTES attr = { sizeof(attr), 0, &name_str };
@@ -4812,18 +5072,26 @@ void virtual_map_user_shared_data(void)
     int res, fd, needs_close;
 
     if ((status = NtOpenSection( &section, SECTION_ALL_ACCESS, &attr )))
+        return status;
+    if ((res = server_get_unix_fd( section, 0, &fd, &needs_close, NULL, NULL )))
     {
-        ERR( "failed to open the USD section: %08x\n", status );
-        exit(1);
+        NtClose( section );
+        return res;
     }
-    if ((res = server_get_unix_fd( section, 0, &fd, &needs_close, NULL, NULL )) ||
-        (user_shared_data != mmap( user_shared_data, page_size, PROT_READ, MAP_SHARED|MAP_FIXED, fd, 0 )))
-    {
-        ERR( "failed to remap the process USD: %d\n", res );
-        exit(1);
-    }
+    status = map_shared_page( address, fd );
     if (needs_close) close( fd );
     NtClose( section );
+    return status;
+}
+
+void virtual_map_user_shared_data(void)
+{
+    NTSTATUS status = map_shared_section( user_shared_data );
+    if (status) guest_failure( status, UMESHU_GUEST_SHARED_ADDRESS, "shared_remap" );
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    if ((guest_relocated || guest_window_requested) && !guest_check_thread_abi())
+        guest_failure( STATUS_NOT_SUPPORTED, 0, "guest_thread_abi" );
+#endif
 }
 
 
@@ -4906,9 +5174,9 @@ static BOOL is_inside_thread_stack( struct thread_data *data, void *ptr, struct 
     if ((char *)ptr >= stack->start && (char *)ptr < stack->end) return TRUE;
 
     if (!(wow_teb = get_wow_teb( teb ))) return FALSE;
-    stack->start = ULongToPtr( wow_teb->DeallocationStack );
-    stack->limit = ULongToPtr( wow_teb->Tib.StackLimit );
-    stack->end   = ULongToPtr( wow_teb->Tib.StackBase );
+    stack->start = guest_wow_pointer( wow_teb->DeallocationStack );
+    stack->limit = guest_wow_pointer( wow_teb->Tib.StackLimit );
+    stack->end   = guest_wow_pointer( wow_teb->Tib.StackBase );
     stack->guaranteed = max( wow_teb->GuaranteedStackBytes, min_guaranteed );
     stack->is_wow = TRUE;
     return ((char *)ptr >= stack->start && (char *)ptr < stack->end);
@@ -4940,7 +5208,7 @@ static NTSTATUS grow_thread_stack( struct thread_data *data, char *page, struct 
     if (stack_info->is_wow)
     {
         WOW_TEB *wow_teb = get_wow_teb( data->teb );
-        wow_teb->Tib.StackLimit = PtrToUlong( page );
+        wow_teb->Tib.StackLimit = guest_wow_address( page );
     }
     else data->teb->Tib.StackLimit = page;
     return ret;
@@ -5492,6 +5760,7 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
             }
         }
     }
+    else if (is_shared_alias( base )) status = STATUS_CONFLICTING_ADDRESSES;
     else if (type & MEM_RESET)
     {
         if (!(view = find_view( base, size ))) status = STATUS_NOT_MAPPED_VIEW;
@@ -5791,6 +6060,7 @@ NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *si
 #endif
         status = STATUS_INVALID_PARAMETER;
     }
+    else if (is_shared_alias( base )) status = STATUS_INVALID_PARAMETER;
     else if (!(view = find_view( base, 0 ))) status = STATUS_MEMORY_NOT_ALLOCATED;
     else if (!is_view_valloc( view )) status = STATUS_INVALID_PARAMETER;
     else if (!size && base != view->base) status = STATUS_FREE_VM_NOT_AT_BASE;
@@ -5881,7 +6151,8 @@ NTSTATUS WINAPI NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T 
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
 
-    if ((view = find_view( base, size )))
+    if (is_shared_alias( base )) status = STATUS_INVALID_PAGE_PROTECTION;
+    else if ((view = find_view( base, size )))
     {
         /* Make sure all the pages are committed */
         if (get_committed_size( view, base, size, &vprot, VPROT_COMMITTED ) >= size && (vprot & VPROT_COMMITTED))
@@ -6025,6 +6296,30 @@ static unsigned int fill_basic_memory_info( const void *addr, MEMORY_BASIC_INFOR
 
     if (is_beyond_limit( base, 1, working_set_limit )) return STATUS_INVALID_PARAMETER;
 
+    if (guest_relocated)
+    {
+        if (!guest_window_base && (UINT_PTR)base == UMESHU_GUEST_SHARED_ADDRESS)
+        {
+            info->BaseAddress = info->AllocationBase = base;
+            info->RegionSize = page_size;
+            info->AllocationProtect = info->Protect = PAGE_READONLY;
+            info->State = MEM_COMMIT;
+            info->Type = MEM_PRIVATE;
+            return STATUS_SUCCESS;
+        }
+        if (in_private_shared_view( base ))
+        {
+            info->BaseAddress = base;
+            info->AllocationBase = user_shared_data;
+            info->RegionSize = UMESHU_GUEST_SHARED_RESERVATION_SIZE - ((UINT_PTR)base - (UINT_PTR)user_shared_data);
+            info->AllocationProtect = PAGE_NOACCESS;
+            info->Protect = 0;
+            info->State = MEM_RESERVE;
+            info->Type = MEM_PRIVATE;
+            return STATUS_SUCCESS;
+        }
+    }
+
     /* Find the view containing the address */
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
@@ -6034,6 +6329,18 @@ static unsigned int fill_basic_memory_info( const void *addr, MEMORY_BASIC_INFOR
 
     info->BaseAddress = base;
     info->RegionSize  = alloc_end - base;
+    if (guest_relocated && !guest_window_base && (UINT_PTR)base < UMESHU_GUEST_SHARED_ADDRESS)
+        info->RegionSize = min( info->RegionSize, UMESHU_GUEST_SHARED_ADDRESS - (UINT_PTR)base );
+    if (in_guest_window( base ) && guest_layout.abi_version)
+    {
+        UINT_PTR guest = (UINT_PTR)base - guest_window_base;
+        if (guest >= guest_layout.guest_end)
+        {
+            server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+            return STATUS_INVALID_PARAMETER;
+        }
+        info->RegionSize = min( info->RegionSize, guest_layout.guest_end - guest );
+    }
 
     if (!view)
     {
@@ -6141,6 +6448,21 @@ static unsigned int get_memory_region_info( HANDLE process, LPCVOID addr, MEMORY
     base = ROUND_ADDR( addr, page_mask );
 
     if (is_beyond_limit( base, 1, working_set_limit )) return STATUS_INVALID_PARAMETER;
+
+    if (guest_relocated)
+    {
+        if (in_private_shared_view( base )) return STATUS_INVALID_ADDRESS;
+        if (!guest_window_base && (UINT_PTR)base == UMESHU_GUEST_SHARED_ADDRESS)
+        {
+            info->AllocationBase = base;
+            info->AllocationProtect = PAGE_READONLY;
+            info->RegionType = 0;
+            info->RegionSize = page_size;
+            if (len >= FIELD_OFFSET(MEMORY_REGION_INFORMATION, PartitionId)) info->CommitSize = page_size;
+            if (res_len) *res_len = sizeof(*info);
+            return STATUS_SUCCESS;
+        }
+    }
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
 
@@ -6658,10 +6980,13 @@ NTSTATUS WINAPI NtMapViewOfSection( HANDLE handle, HANDLE process, PVOID *addr_p
         return STATUS_INVALID_PARAMETER_4;
 
     /* If both addr_ptr and zero_bits are passed, they have match */
-    if (zero_bits && zero_bits < 32 && ((UINT_PTR)*addr_ptr >> (32 - zero_bits)))
-        return STATUS_INVALID_PARAMETER_4;
-    if (zero_bits >= 32 && ((UINT_PTR)*addr_ptr & ~zero_bits))
-        return STATUS_INVALID_PARAMETER_4;
+    if (zero_bits)
+    {
+        UINT_PTR addr = (UINT_PTR)*addr_ptr;
+        if (process == NtCurrentProcess() && in_guest_window( *addr_ptr )) addr -= guest_window_base;
+        if (zero_bits < 32 && (addr >> (32 - zero_bits))) return STATUS_INVALID_PARAMETER_4;
+        if (zero_bits >= 32 && (addr & ~zero_bits)) return STATUS_INVALID_PARAMETER_4;
+    }
 
     if (!is_win64 && !is_wow64())
     {
@@ -7114,6 +7439,110 @@ NTSTATUS WINAPI NtResetWriteWatch( HANDLE process, PVOID base, SIZE_T size )
 }
 
 
+/* The server never needs B or S. A nonzero generation asks it to send
+ * translated VM operations back to the target process. */
+UINT64 guest_memory_generation(void)
+{
+    return guest_window_base || guest_relocated ? guest_layout.generation : 0;
+}
+
+/* Only the target decodes addresses from process APCs. Native pointers and
+ * optional NULL allocation hints retain their normal Wine interpretation. */
+BOOL guest_target_hidden( const void *ptr )
+{
+    return is_shared_alias( ptr ) || in_guest_window( ptr );
+}
+
+void *guest_target_pointer( void *ptr, BOOL self, BOOL optional )
+{
+    if (self || (optional && !ptr) || (UINT_PTR)ptr > UINT32_MAX) return ptr;
+    return (void *)(guest_window_base + (UINT_PTR)ptr);
+}
+
+ULONG_PTR guest_target_limit( BOOL self )
+{
+    return !self && guest_window_base ? user_space_wow_limit : 0;
+}
+
+client_ptr_t guest_target_address( void *ptr, BOOL self )
+{
+    return !self && in_guest_window( ptr ) ? (UINT_PTR)ptr - guest_window_base : wine_server_client_ptr( ptr );
+}
+
+NTSTATUS guest_memory_apc( const union apc_call *call, union apc_result *result, BOOL self )
+{
+    UINT64 g = call->guest_memory.addr;
+    SIZE_T size = call->guest_memory.size;
+    BOOL write = call->type == APC_GUEST_WRITE;
+    uint64_t host;
+    enum umeshu_guest_access access;
+    NTSTATUS status;
+
+    if (!guest_memory_generation() || guest_memory_generation() != call->guest_memory.generation)
+        return STATUS_PROCESS_IS_TERMINATING;
+    if (!size || size > sizeof(call->guest_memory.data) || g > UINTPTR_MAX ||
+        size > page_size - (g & page_mask)) return STATUS_INVALID_PARAMETER;
+    if (self && in_guest_window( (void *)(UINT_PTR)g )) g -= guest_window_base;
+    if (guest_target_hidden( (void *)(UINT_PTR)g ) || in_relocated_shared_padding( g ))
+        return STATUS_PARTIAL_COPY;
+    if (guest_window_base)
+    {
+        if (umeshu_guest_decode_span32( &guest_layout, g, size, &host ))
+            return STATUS_PARTIAL_COPY;
+    }
+    else if (umeshu_guest_classify_shared_access( &guest_layout, g, size, write, &access, &host ) ||
+             access == UMESHU_GUEST_CROSSING || access == UMESHU_GUEST_WRITE_FAULT)
+        return STATUS_PARTIAL_COPY;
+
+    if (write)
+    {
+        status = virtual_uninterrupted_write_memory( (void *)(UINT_PTR)host, call->guest_memory.data, size );
+        if (status) return status;
+        result->guest_memory.transferred = size;
+    }
+    else
+    {
+        result->guest_memory.transferred = virtual_uninterrupted_read_memory( (void *)(UINT_PTR)host,
+                                                                            result->guest_memory.data, size );
+        if (result->guest_memory.transferred != size) return STATUS_PARTIAL_COPY;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Bounded copies keep pointers and transient native buffers out of the
+ * server protocol. Every transfer revalidates handle access and generation.
+ * Restrict each chunk to a Windows page to preserve partial-copy counts. */
+static NTSTATUS copy_remote_guest( HANDLE process, UINT64 addr, void *buffer, SIZE_T size,
+                                    UINT64 generation, BOOL write, SIZE_T *done )
+{
+    union apc_call call = {0};
+    union apc_result result;
+    NTSTATUS status;
+
+    *done = 0;
+    call.type = write ? APC_GUEST_WRITE : APC_GUEST_READ;
+    call.guest_memory.generation = generation;
+    while (*done < size)
+    {
+        SIZE_T count = min( size - *done, sizeof(call.guest_memory.data) );
+        if (addr > UINT64_MAX - count) return STATUS_PARTIAL_COPY;
+        count = min( count, page_size - (addr & page_mask) );
+        call.guest_memory.addr = addr;
+        call.guest_memory.size = count;
+        if (write) memcpy( call.guest_memory.data, (char *)buffer + *done, count );
+        status = server_queue_process_apc( process, &call, &result );
+        if (status) return *done ? STATUS_PARTIAL_COPY : status;
+        if (result.type != call.type || result.guest_memory.transferred > count)
+            return STATUS_PARTIAL_COPY;
+        if (!write) memcpy( (char *)buffer + *done, result.guest_memory.data, result.guest_memory.transferred );
+        *done += result.guest_memory.transferred;
+        if ((status = result.guest_memory.status)) return *done ? STATUS_PARTIAL_COPY : status;
+        if (result.guest_memory.transferred != count) return STATUS_PARTIAL_COPY;
+        addr += count;
+    }
+    return STATUS_SUCCESS;
+}
+
 /***********************************************************************
  *             NtReadVirtualMemory   (NTDLL.@)
  *             ZwReadVirtualMemory   (NTDLL.@)
@@ -7122,6 +7551,8 @@ NTSTATUS WINAPI NtReadVirtualMemory( HANDLE process, const void *addr, void *buf
                                      SIZE_T size, SIZE_T *bytes_read )
 {
     unsigned int status;
+    UINT64 generation = 0;
+    SIZE_T done;
 
     if (!virtual_check_buffer_for_write( buffer, size ))
     {
@@ -7130,10 +7561,29 @@ NTSTATUS WINAPI NtReadVirtualMemory( HANDLE process, const void *addr, void *buf
     }
     else if (process == GetCurrentProcess())
     {
+        SIZE_T requested = size;
+        if (guest_relocated && size)
+        {
+            UINT_PTR guest = (UINT_PTR)addr;
+            if (in_private_shared_view( addr ) || in_relocated_shared_padding( guest )) size = 0;
+            else
+            {
+                if (guest < (UINT_PTR)user_shared_data)
+                    size = min( size, (UINT_PTR)user_shared_data - guest );
+                if (!guest_window_base && guest < UMESHU_GUEST_SHARED_ADDRESS)
+                    size = min( size, UMESHU_GUEST_SHARED_ADDRESS - guest );
+                else if (!guest_window_base && guest - UMESHU_GUEST_SHARED_ADDRESS < page_size)
+                {
+                    UINT_PTR offset = guest - UMESHU_GUEST_SHARED_ADDRESS;
+                    addr = (const char *)user_shared_data + offset;
+                    size = min( size, page_size - offset );
+                }
+            }
+        }
         __TRY
         {
             memmove( buffer, addr, size );
-            status = STATUS_SUCCESS;
+            status = size == requested ? STATUS_SUCCESS : STATUS_PARTIAL_COPY;
         }
         __EXCEPT
         {
@@ -7150,8 +7600,14 @@ NTSTATUS WINAPI NtReadVirtualMemory( HANDLE process, const void *addr, void *buf
             req->addr   = wine_server_client_ptr( addr );
             wine_server_set_reply( req, buffer, size );
             if ((status = wine_server_call( req ))) size = 0;
+            else generation = reply->guest_generation;
         }
         SERVER_END_REQ;
+        if (generation)
+        {
+            status = copy_remote_guest( process, (UINT_PTR)addr, buffer, size, generation, FALSE, &done );
+            size = done;
+        }
     }
     if (bytes_read) *bytes_read = size;
     return status;
@@ -7166,8 +7622,15 @@ NTSTATUS WINAPI NtWriteVirtualMemory( HANDLE process, void *addr, const void *bu
                                       SIZE_T size, SIZE_T *bytes_written )
 {
     unsigned int status;
+    UINT64 generation = 0;
+    SIZE_T done;
 
-    if (virtual_check_buffer_for_read( buffer, size ))
+    if (process == NtCurrentProcess() && size && is_shared_alias( addr ))
+    {
+        status = STATUS_PARTIAL_COPY;
+        size = 0;
+    }
+    else if (virtual_check_buffer_for_read( buffer, size ))
     {
         SERVER_START_REQ( write_process_memory )
         {
@@ -7175,9 +7638,14 @@ NTSTATUS WINAPI NtWriteVirtualMemory( HANDLE process, void *addr, const void *bu
             req->addr       = wine_server_client_ptr( addr );
             wine_server_add_data( req, buffer, size );
             status = wine_server_call( req );
-            size = reply->written;
+            if (status || !(generation = reply->guest_generation)) size = reply->written;
         }
         SERVER_END_REQ;
+        if (generation)
+        {
+            status = copy_remote_guest( process, (UINT_PTR)addr, (void *)buffer, size, generation, TRUE, &done );
+            size = done;
+        }
     }
     else
     {
@@ -7495,6 +7963,8 @@ NTSTATUS WINAPI NtWow64ReadVirtualMemory64( HANDLE process, ULONG64 addr, void *
                                             ULONG64 size, ULONG64 *bytes_read )
 {
     unsigned int status;
+    UINT64 generation = 0;
+    SIZE_T done;
 
     if (size > MAXLONG) size = MAXLONG;
 
@@ -7506,8 +7976,14 @@ NTSTATUS WINAPI NtWow64ReadVirtualMemory64( HANDLE process, ULONG64 addr, void *
             req->addr   = addr;
             wine_server_set_reply( req, buffer, size );
             if ((status = wine_server_call( req ))) size = 0;
+            else generation = reply->guest_generation;
         }
         SERVER_END_REQ;
+        if (generation)
+        {
+            status = copy_remote_guest( process, addr, buffer, size, generation, FALSE, &done );
+            size = done;
+        }
     }
     else
     {
@@ -7527,6 +8003,8 @@ NTSTATUS WINAPI NtWow64WriteVirtualMemory64( HANDLE process, ULONG64 addr, const
                                              ULONG64 size, ULONG64 *bytes_written )
 {
     unsigned int status;
+    UINT64 generation = 0;
+    SIZE_T done;
 
     if (size > MAXLONG) size = MAXLONG;
 
@@ -7538,8 +8016,14 @@ NTSTATUS WINAPI NtWow64WriteVirtualMemory64( HANDLE process, ULONG64 addr, const
             req->addr       = addr;
             wine_server_add_data( req, buffer, size );
             if ((status = wine_server_call( req ))) size = 0;
+            else generation = reply->guest_generation;
         }
         SERVER_END_REQ;
+        if (generation)
+        {
+            status = copy_remote_guest( process, addr, (void *)buffer, size, generation, TRUE, &done );
+            size = done;
+        }
     }
     else
     {

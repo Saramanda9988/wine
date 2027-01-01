@@ -36,10 +36,9 @@
 #include "ddk/wdm.h"
 #include "wine/asm.h"
 #include "wine/debug.h"
+#include "wine/umeshu_guest_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(process);
-
-static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
 
 typedef struct
 {
@@ -549,7 +548,7 @@ DWORD WINAPI WTSGetActiveConsoleSessionId(void)
  */
 DEP_SYSTEM_POLICY_TYPE WINAPI GetSystemDEPPolicy(void)
 {
-    return user_shared_data->NXSupportPolicy;
+    return guest_user_shared_data()->NXSupportPolicy;
 }
 
 /**********************************************************************
