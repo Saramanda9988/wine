@@ -958,10 +958,13 @@ static struct unix_face *unix_face_create( const char *unix_name, void *data_ptr
         {
             length = lstrlenW( This->family_name ) + lstrlenW( space_w ) + lstrlenW( This->style_name ) + 1;
             This->full_name = malloc( length * sizeof(WCHAR) );
-            lstrcpyW( This->full_name, This->family_name );
-            lstrcatW( This->full_name, space_w );
-            lstrcatW( This->full_name, This->style_name );
-            WARN( "full name not found, using %s instead\n", debugstr_w(This->full_name) );
+            if (This->full_name)
+            {
+                lstrcpyW( This->full_name, This->family_name );
+                lstrcatW( This->full_name, space_w );
+                lstrcatW( This->full_name, This->style_name );
+                WARN( "full name not found, using %s instead\n", debugstr_w(This->full_name) );
+            }
         }
     }
     else if ((This->ft_face = new_ft_face( unix_name, data_ptr, data_size, face_index, flags & ADDFONT_ALLOW_BITMAP )))
