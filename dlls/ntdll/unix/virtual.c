@@ -4683,7 +4683,7 @@ void virtual_alloc_first_teb(void)
 
     status = map_view( &view, NULL, 16 * teb_block_size, 0, VPROT_READ | VPROT_WRITE,
                        0, user_space_wow_limit & ~granularity_mask, 0 );
-    assert( !status );
+    if (status) guest_failure( status, 0, "guest_thread_abi" );
     teb_block = view->base;
     teb_block_pos = 14;
     ptr = (char *)teb_block + 14 * teb_block_size;
@@ -4697,7 +4697,8 @@ void virtual_alloc_first_teb(void)
         peb = (PEB *)((char *)peb + page_size);
 #endif
     }
-    set_protection( view, ptr, 2 * teb_block_size, PAGE_READWRITE );
+    if ((status = set_protection( view, ptr, 2 * teb_block_size, PAGE_READWRITE )))
+        guest_failure( status, 0, "guest_thread_abi" );
 
     if (arm64ec_view) peb->EcCodeBitMap = arm64ec_view->base;
     init_teb( data, ptr );
@@ -4737,10 +4738,19 @@ NTSTATUS virtual_alloc_teb( struct thread_data *data )
             teb_block = view->base;
             teb_block_pos = 32;
         }
-        ptr = ((char *)teb_block + --teb_block_pos * teb_block_size);
+        /* See k33bs' Madeira patch e8646572. Keep the slot available for
+         * retry until it is writable. Never enter init_teb on a failed
+         * commit while holding the virtual memory lock. */
+        ptr = (char *)teb_block + (teb_block_pos - 1) * teb_block_size;
         size = teb_block_size;
-        NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&ptr, 0, &size,
-                                 MEM_COMMIT, PAGE_READWRITE );
+        if ((status = NtAllocateVirtualMemory( NtCurrentProcess(), &ptr, 0, &size,
+                                                MEM_COMMIT, PAGE_READWRITE )))
+        {
+            server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+            ERR( "failed to commit TEB block, status %08x\n", (unsigned int)status );
+            return status;
+        }
+        teb_block_pos--;
     }
     init_teb( data, ptr );
 
