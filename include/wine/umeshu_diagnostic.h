@@ -13,6 +13,10 @@
 #define UMESHU_DIAGNOSTIC_TRUNCATED 2u
 #define UMESHU_DIAGNOSTIC_VK_RESULT 4u
 #define UMESHU_DIAGNOSTIC_AUDIO_UNDERRUNS 8u
+#define UMESHU_DIAG_GUEST_WINDOW 16u
+#define UMESHU_DIAG_GUEST_RELOCATED 32u
+#define UMESHU_DIAG_GUEST_32 64u
+#define UMESHU_DIAG_GUEST_64 128u
 
 enum umeshu_diagnostic_kind
 {
@@ -31,11 +35,24 @@ enum umeshu_diagnostic_kind
     UMESHU_DIAG_MEDIA_DECODER_FAILED = 13,
     UMESHU_DIAG_GRAPHICS_FAILED = 14,
     UMESHU_DIAG_PRESENT_FAILED = 15,
+    /* Guest address-space setup/capability failure: address = K (0x7FFE0000) or
+     * failed guest address (never a real host base), module = "ntdll",
+     * detail = optional ASCII stage identifier (shared_reserve, shared_remap,
+     * guest_config, guest_window_reserve, guest_window_alias, guest_abi,
+     * guest_page_protection, guest_thread_abi, guest_window_unsupported,
+     * guest_fex_abi, guest_bridge_unsupported, guest_address_range).
+     * For guest_address_range no guest address could be encoded. Always
+     * leave address zero, never include the rejected native pointer. */
     UMESHU_DIAG_GUEST_ADDRESS_SPACE_UNAVAILABLE = 16,
     UMESHU_DIAG_WINDOW_SHOWN = 17,
     /* Per-process totals: address = non-silent channel samples, status = ring
      * underruns when the AUDIO_UNDERRUNS flag is set. No sample data. */
-    UMESHU_DIAG_AUDIO_METRICS = 18
+    UMESHU_DIAG_AUDIO_METRICS = 18,
+    /* Guest layout state: detail = "requested" or "active", module = "ntdll",
+     * status = host page size in bytes, address = 0 (never a real host base),
+     * flags = UMESHU_DIAG_GUEST_{WINDOW,RELOCATED,32,64} (32 and 64 both 0
+     * before guest architecture is confirmed). */
+    UMESHU_DIAG_GUEST_LAYOUT = 19
 };
 
 struct umeshu_diagnostic

@@ -969,6 +969,8 @@ SOURCES = \
 	uiautomationcoreapi.h \
 	uiribbon.idl \
 	uiviewsettingsinterop.idl \
+	umeshu_guest.h \
+	umeshu_guest_media.h \
 	unexposeenums2managed.h \
 	unknwn.idl \
 	urlhist.idl \
@@ -1154,6 +1156,7 @@ SOURCES = \
 	wine/umeshu_diagnostic.h \
 	wine/umeshu_diagnostic_pe.h \
 	wine/umeshu_diagnostic_unix.h \
+	wine/umeshu_guest_private.h \
 	wine/unixlib.h \
 	wine/video_rect.h \
 	wine/vulkan.h \
