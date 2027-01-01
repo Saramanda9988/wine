@@ -141,7 +141,7 @@ struct opengl_wow64_str
 #include "wine/gdi_driver.h"
 
 /* Wine internal opengl driver version, needs to be bumped upon opengl_funcs changes. */
-#define WINE_OPENGL_DRIVER_VERSION 43
+#define WINE_OPENGL_DRIVER_VERSION 44
 
 struct opengl_drawable;
 
@@ -208,6 +208,7 @@ struct opengl_funcs
     BOOL (*p_make_current)( HDC draw_hdc, HDC read_hdc, struct opengl_context *context );
     BOOL (*p_pbuffer_create)( HDC hdc, int format, SIZE size, const int *attribs, HPBUFFERARB client_pbuffer );
     void *egl_handle;
+    BOOLEAN guest_buffer_memory;  /* driver maps buffers in the WoW64 address space */
 };
 
 struct egl_platform
@@ -322,6 +323,7 @@ struct opengl_driver_funcs
     BOOL (*p_cleanup_thread)(void);
     BOOL broken_sharing;
     BOOL context_format;
+    BOOL handles_virtual_size; /* driver provides a surface at the client pixel size */
 };
 
 #endif /* WINE_UNIX_LIB */

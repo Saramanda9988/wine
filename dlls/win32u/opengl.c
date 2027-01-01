@@ -2400,7 +2400,9 @@ static struct opengl_drawable *get_window_unused_drawable( HWND hwnd, int format
     if (!drawable)
     {
         const struct wgl_pixel_format *desc = pixel_formats + format - 1;
-        BOOL use_framebuffer = emulate_modeset || desc->visual_mismatch;
+        /* Some offscreen drivers already render in guest coordinates and
+         * let the host compositor scale. Do not wrap their default framebuffer. */
+        BOOL use_framebuffer = (emulate_modeset && !driver_funcs->handles_virtual_size) || desc->visual_mismatch;
         int surface_format = use_framebuffer ? 0 : format;
         struct client_surface *client;
 
