@@ -28,6 +28,7 @@
 #include "mmddk.h"
 #include "wine/debug.h"
 #include "../mmdevapi/unixlib.h"
+#include "umeshu_guest_media.h"
 #include "midi.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(aaudio);
@@ -97,6 +98,7 @@ static AAudioStream *output;
 static unsigned int rate, period_frames;
 static aaudio_performance_mode_t mode;
 static struct notify_context client;
+static umeshu_guest_media_owner midi_guest_owner;
 static BYTE running_status;
 static atomic_uint volume = 0xffffffff;
 
@@ -203,6 +205,7 @@ static void close_device(void)
     if (synth) api.synth_free(synth);
     synth = NULL;
     running_status = 0;
+    umeshu_guest_media_owner_bind(&midi_guest_owner, NULL);
 }
 
 NTSTATUS aaudio_midi_init(void *args)
@@ -411,42 +414,154 @@ struct notify_context32
 NTSTATUS aaudio_wow64_midi_out_message(void *args)
 {
     struct { UINT dev_id, msg, user, param_1, param_2, err, notify; } *p = args;
-    struct notify_context32 *n32 = ULongToPtr(p->notify);
+    umeshu_guest_layout_v1 layout;
+    void *err_ptr = NULL, *notify_ptr = NULL;
+    struct notify_context32 *n32;
     struct notify_context n;
-    struct midi_out_message_params native = {p->dev_id, p->msg, p->user, p->param_1, p->param_2,
-                                             ULongToPtr(p->err), &n};
-    struct { UINT device, callback, instance; } *desc32 = ULongToPtr(p->param_1);
+    struct midi_out_message_params native;
+    struct { UINT device, callback, instance; } *desc32 = NULL;
     struct midi_hdr32 *hdr32 = NULL;
     MIDIOPENDESC desc;
     MIDIHDR hdr;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    if ((gst = umeshu_guest_media_decode_required32(&layout, p->err, sizeof(UINT), &err_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, p->notify, sizeof(*n32), &notify_ptr)) != UMESHU_GUEST_OK)
+        return umeshu_guest_media_status_to_nt(gst);
+
+    n32 = notify_ptr;
+    memset(&n, 0, sizeof(n));
+    native.dev_id = p->dev_id;
+    native.msg = p->msg;
+    native.user = p->user;
+    native.param_1 = p->param_1;
+    native.param_2 = p->param_2;
+    native.err = err_ptr;
+    native.notify = &n;
 
     pthread_mutex_lock(&lock);
+    n32->send_notify = FALSE;
+
+    if (synth && midi_guest_owner.active &&
+        (p->msg == MODM_CLOSE || p->msg == MODM_DATA || p->msg == MODM_PREPARE ||
+         p->msg == MODM_UNPREPARE || p->msg == MODM_LONGDATA || p->msg == MODM_RESET))
+    {
+        status = umeshu_guest_media_owner_check(&midi_guest_owner, &layout);
+        if (status)
+        {
+            *native.err = MMSYSERR_INVALHANDLE;
+            pthread_mutex_unlock(&lock);
+            return status;
+        }
+    }
+
     switch (p->msg)
     {
+    case MODM_GETDEVCAPS:
+        if (p->param_1)
+        {
+            void *caps_ptr = NULL;
+            uint64_t cap_len = p->param_2 < sizeof(MIDIOUTCAPSW) ? p->param_2 : sizeof(MIDIOUTCAPSW);
+
+            gst = umeshu_guest_media_decode_required32(&layout, p->param_1, cap_len ? cap_len : 1u, &caps_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *native.err = MMSYSERR_INVALPARAM;
+                pthread_mutex_unlock(&lock);
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            native.param_1 = (UINT_PTR)caps_ptr;
+        }
+        break;
+    case MODM_GETVOLUME:
+        if (p->param_1)
+        {
+            void *vol_ptr = NULL;
+
+            gst = umeshu_guest_media_decode_required32(&layout, p->param_1, sizeof(DWORD), &vol_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *native.err = MMSYSERR_INVALPARAM;
+                pthread_mutex_unlock(&lock);
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            native.param_1 = (UINT_PTR)vol_ptr;
+        }
+        break;
     case MODM_OPEN:
-        if (!desc32) break;
+        if (!p->param_1)
+        {
+            native.param_1 = 0;
+            break;
+        }
+        {
+            void *desc_ptr = NULL;
+
+            gst = umeshu_guest_media_decode_required32(&layout, p->param_1, sizeof(*desc32), &desc_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *native.err = MMSYSERR_INVALPARAM;
+                pthread_mutex_unlock(&lock);
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            desc32 = desc_ptr;
+        }
+        memset(&desc, 0, sizeof(desc));
         desc.hMidi = ULongToHandle(desc32->device);
         desc.dwCallback = desc32->callback;
         desc.dwInstance = desc32->instance;
         native.param_1 = (UINT_PTR)&desc;
         break;
-    case MODM_PREPARE: case MODM_UNPREPARE: case MODM_LONGDATA:
+    case MODM_PREPARE:
+    case MODM_UNPREPARE:
+    case MODM_LONGDATA:
         native.param_1 = 0;
         if (!p->param_1 || p->param_2 < offsetof(struct midi_hdr32, offset)) break;
-        hdr32 = ULongToPtr(p->param_1);
-        hdr.lpData = ULongToPtr(hdr32->data);
-        hdr.dwBufferLength = hdr32->length;
-        hdr.dwFlags = hdr32->flags;
-        hdr.lpNext = ULongToPtr(hdr32->next);
-        native.param_1 = (UINT_PTR)&hdr;
-        native.param_2 = sizeof(hdr);
+        {
+            void *hdr_ptr = NULL, *data_ptr = NULL;
+
+            gst = umeshu_guest_media_decode_required32(&layout, p->param_1,
+                                                       offsetof(struct midi_hdr32, offset), &hdr_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *native.err = MMSYSERR_INVALPARAM;
+                pthread_mutex_unlock(&lock);
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            hdr32 = hdr_ptr;
+            if (hdr32->data)
+            {
+                uint64_t data_len = hdr32->length ? (uint64_t)hdr32->length : 1u;
+
+                gst = umeshu_guest_media_decode_required32(&layout, hdr32->data, data_len, &data_ptr);
+                if (gst != UMESHU_GUEST_OK)
+                {
+                    *native.err = MMSYSERR_INVALPARAM;
+                    pthread_mutex_unlock(&lock);
+                    return umeshu_guest_media_status_to_nt(gst);
+                }
+            }
+            memset(&hdr, 0, sizeof(hdr));
+            hdr.lpData = data_ptr;
+            hdr.dwBufferLength = hdr32->length;
+            hdr.dwFlags = hdr32->flags;
+            hdr.lpNext = NULL;
+            native.param_1 = (UINT_PTR)&hdr;
+            native.param_2 = sizeof(hdr);
+        }
         break;
     }
+
     *native.err = dispatch(&native);
+    if (p->msg == MODM_OPEN && !*native.err)
+        umeshu_guest_media_owner_bind(&midi_guest_owner, &layout);
     if (hdr32 && !*native.err)
     {
         hdr32->flags = hdr.dwFlags;
-        hdr32->next = PtrToUlong(hdr.lpNext);
+        if (p->msg == MODM_PREPARE) hdr32->next = 0;
     }
     n32->send_notify = n.send_notify;
     if (n.send_notify)

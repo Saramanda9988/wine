@@ -89,6 +89,7 @@
 
 #include "coreaudio.h"
 #include "unixlib.h"
+#include "umeshu_guest_media.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(midi);
 
@@ -104,6 +105,7 @@ struct midi_dest
     MIDIOPENDESC midiDesc;
     BYTE runningStatus;
     WORD wFlags;
+    umeshu_guest_media_owner guest_owner;
 };
 
 struct midi_src
@@ -117,6 +119,7 @@ struct midi_src
     LPMIDIHDR lpQueueHdr;
     WORD wFlags;
     UINT startTime;
+    umeshu_guest_media_owner guest_owner;
 };
 
 static MIDIClientRef midi_client;
@@ -1273,10 +1276,18 @@ NTSTATUS unix_wow64_midi_init(void *args)
     {
         PTR32 err;
     } *params32 = args;
-    struct midi_init_params params =
-    {
-        .err = ULongToPtr(params32->err)
-    };
+    umeshu_guest_layout_v1 layout;
+    void *err_ptr = NULL;
+    struct midi_init_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    gst = umeshu_guest_media_decode_required32(&layout, params32->err, sizeof(UINT), &err_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.err = err_ptr;
     return unix_midi_init(&params);
 }
 
@@ -1372,30 +1383,103 @@ NTSTATUS unix_wow64_midi_out_message(void *args)
         PTR32 err;
         PTR32 notify;
     } *params32 = args;
-    struct notify_context32 *notify32 = ULongToPtr(params32->notify);
+    umeshu_guest_layout_v1 layout;
+    void *err_ptr = NULL, *notify_ptr = NULL;
+    struct notify_context32 *notify32;
     struct midi_open_desc32 *desc32;
-    struct midi_hdr32 *hdr32;
+    struct midi_hdr32 *hdr32 = NULL;
     struct notify_context notify;
     MIDIOPENDESC open_desc;
     MIDIHDR hdr;
-    struct midi_out_message_params params =
-    {
-        .dev_id = params32->dev_id,
-        .msg = params32->msg,
-        .user = params32->user,
-        .param_1 = params32->param_1,
-        .param_2 = params32->param_2,
-        .err = ULongToPtr(params32->err),
-        .notify = &notify
-    };
+    struct midi_out_message_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    if ((gst = umeshu_guest_media_decode_required32(&layout, params32->err, sizeof(UINT), &err_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->notify, sizeof(*notify32),
+                                                    &notify_ptr)) != UMESHU_GUEST_OK)
+        return umeshu_guest_media_status_to_nt(gst);
+
+    notify32 = notify_ptr;
+    memset(&notify, 0, sizeof(notify));
+    params.dev_id = params32->dev_id;
+    params.msg = params32->msg;
+    params.user = params32->user;
+    params.param_1 = params32->param_1;
+    params.param_2 = params32->param_2;
+    params.err = err_ptr;
+    params.notify = &notify;
     notify32->send_notify = FALSE;
+
+    if (dests && params32->dev_id < num_dests && dests[params32->dev_id].midiDesc.hMidi &&
+        dests[params32->dev_id].guest_owner.active &&
+        (params32->msg == MODM_CLOSE || params32->msg == MODM_DATA || params32->msg == MODM_LONGDATA ||
+         params32->msg == MODM_PREPARE || params32->msg == MODM_UNPREPARE ||
+         params32->msg == MODM_GETVOLUME || params32->msg == MODM_SETVOLUME || params32->msg == MODM_RESET))
+    {
+        status = umeshu_guest_media_owner_check(&dests[params32->dev_id].guest_owner, &layout);
+        if (status)
+        {
+            *params.err = MMSYSERR_INVALHANDLE;
+            return status;
+        }
+    }
 
     switch (params32->msg)
     {
-    case MODM_OPEN:
-        desc32 = ULongToPtr(params32->param_1);
+    case MODM_GETDEVCAPS:
+        if (params32->param_1)
+        {
+            void *caps_ptr = NULL;
+            uint64_t cap_len = params32->param_2 < sizeof(MIDIOUTCAPSW) ? params32->param_2 : sizeof(MIDIOUTCAPSW);
 
-        open_desc.hMidi = ULongToPtr(desc32->hMidi);
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1,
+                                                       cap_len ? cap_len : 1u, &caps_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            params.param_1 = (UINT_PTR)caps_ptr;
+        }
+        break;
+
+    case MODM_GETVOLUME:
+        if (params32->param_1)
+        {
+            void *vol_ptr = NULL;
+
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1, sizeof(UINT), &vol_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            params.param_1 = (UINT_PTR)vol_ptr;
+        }
+        break;
+
+    case MODM_OPEN:
+        if (!params32->param_1)
+        {
+            params.param_1 = 0;
+            break;
+        }
+        {
+            void *desc_ptr = NULL;
+
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1, sizeof(*desc32), &desc_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            desc32 = desc_ptr;
+        }
+
+        open_desc.hMidi = ULongToHandle(desc32->hMidi);
         open_desc.dwCallback = desc32->dwCallback;
         open_desc.dwInstance = desc32->dwInstance;
         open_desc.dnDevNode = desc32->dnDevNode;
@@ -1407,38 +1491,93 @@ NTSTATUS unix_wow64_midi_out_message(void *args)
         break;
 
     case MODM_LONGDATA:
-        hdr32 = ULongToPtr(params32->param_1);
+        if (!params32->param_1 || params32->param_2 < offsetof(struct midi_hdr32, dwOffset))
+        {
+            *params.err = MMSYSERR_INVALPARAM;
+            return STATUS_SUCCESS;
+        }
+        {
+            void *hdr_ptr = NULL, *data_ptr = NULL;
 
-        memset(&hdr, 0, sizeof(hdr));
-        hdr.lpData = ULongToPtr(hdr32->lpData);
-        hdr.dwBufferLength = hdr32->dwBufferLength;
-        hdr.dwFlags = hdr32->dwFlags;
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1,
+                                                       offsetof(struct midi_hdr32, dwOffset), &hdr_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            hdr32 = hdr_ptr;
+            if (hdr32->lpData)
+            {
+                if (!hdr32->dwBufferLength)
+                {
+                    *params.err = MMSYSERR_INVALPARAM;
+                    return STATUS_SUCCESS;
+                }
+                gst = umeshu_guest_media_decode_required32(&layout, hdr32->lpData,
+                                                           hdr32->dwBufferLength, &data_ptr);
+                if (gst != UMESHU_GUEST_OK)
+                {
+                    *params.err = MMSYSERR_INVALPARAM;
+                    return umeshu_guest_media_status_to_nt(gst);
+                }
+            }
+            memset(&hdr, 0, sizeof(hdr));
+            hdr.lpData = data_ptr;
+            hdr.dwBufferLength = hdr32->dwBufferLength;
+            hdr.dwFlags = hdr32->dwFlags;
+        }
 
         params.param_1 = (UINT_PTR)&hdr;
         params.param_2 = sizeof(hdr);
         break;
 
     case MODM_PREPARE: /* prepare and unprepare are easier to handle explicitly */
-        hdr32 = ULongToPtr(params32->param_1);
-
-        *params.err = wow64_midi_out_prepare(params32->dev_id, hdr32, params32->param_2);
-        return STATUS_SUCCESS;
-
     case MODM_UNPREPARE:
-        hdr32 = ULongToPtr(params32->param_1);
+        if (!params32->param_1 || params32->param_2 < offsetof(struct midi_hdr32, dwOffset))
+        {
+            *params.err = MMSYSERR_INVALPARAM;
+            return STATUS_SUCCESS;
+        }
+        {
+            void *hdr_ptr = NULL, *data_ptr = NULL;
 
-        *params.err = wow64_midi_out_unprepare(params32->dev_id, hdr32, params32->param_2);
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1,
+                                                       offsetof(struct midi_hdr32, dwOffset), &hdr_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            hdr32 = hdr_ptr;
+            if (hdr32->lpData)
+            {
+                uint64_t check_len = hdr32->dwBufferLength ? (uint64_t)hdr32->dwBufferLength : 1u;
+                gst = umeshu_guest_media_decode_required32(&layout, hdr32->lpData, check_len, &data_ptr);
+                if (gst != UMESHU_GUEST_OK)
+                {
+                    *params.err = MMSYSERR_INVALPARAM;
+                    return umeshu_guest_media_status_to_nt(gst);
+                }
+            }
+        }
+        *params.err = params32->msg == MODM_PREPARE ?
+            wow64_midi_out_prepare(params32->dev_id, hdr32, params32->param_2) :
+            wow64_midi_out_unprepare(params32->dev_id, hdr32, params32->param_2);
         return STATUS_SUCCESS;
     }
 
     unix_midi_out_message(&params);
 
+    if (params32->msg == MODM_OPEN && !*params.err && dests && params32->dev_id < num_dests)
+        umeshu_guest_media_owner_bind(&dests[params32->dev_id].guest_owner, &layout);
+    else if (params32->msg == MODM_CLOSE && !*params.err && dests && params32->dev_id < num_dests)
+        umeshu_guest_media_owner_bind(&dests[params32->dev_id].guest_owner, NULL);
+
     switch (params32->msg)
     {
     case MODM_LONGDATA:
-        hdr32 = ULongToPtr(params32->param_1);
-
-        hdr32->dwFlags = hdr.dwFlags;
+        if (hdr32) hdr32->dwFlags = hdr.dwFlags;
         break;
     }
 
@@ -1496,30 +1635,89 @@ NTSTATUS unix_wow64_midi_in_message(void *args)
         PTR32 err;
         PTR32 notify;
     } *params32 = args;
-    struct notify_context32 *notify32 = ULongToPtr(params32->notify);
+    umeshu_guest_layout_v1 layout;
+    void *err_ptr = NULL, *notify_ptr = NULL;
+    struct notify_context32 *notify32;
     struct midi_open_desc32 *desc32;
-    struct midi_hdr32 *hdr32;
+    struct midi_hdr32 *hdr32 = NULL;
     struct notify_context notify;
     MIDIOPENDESC open_desc;
     MIDIHDR *hdr = NULL;
-    struct midi_in_message_params params =
-    {
-        .dev_id = params32->dev_id,
-        .msg = params32->msg,
-        .user = params32->user,
-        .param_1 = params32->param_1,
-        .param_2 = params32->param_2,
-        .err = ULongToPtr(params32->err),
-        .notify = &notify
-    };
+    struct midi_in_message_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    C_ASSERT(sizeof(hdr->dwReserved[0]) >= sizeof(uint64_t));
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    if ((gst = umeshu_guest_media_decode_required32(&layout, params32->err, sizeof(UINT), &err_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->notify, sizeof(*notify32),
+                                                    &notify_ptr)) != UMESHU_GUEST_OK)
+        return umeshu_guest_media_status_to_nt(gst);
+
+    notify32 = notify_ptr;
+    memset(&notify, 0, sizeof(notify));
+    params.dev_id = params32->dev_id;
+    params.msg = params32->msg;
+    params.user = params32->user;
+    params.param_1 = params32->param_1;
+    params.param_2 = params32->param_2;
+    params.err = err_ptr;
+    params.notify = &notify;
     notify32->send_notify = FALSE;
+
+    if (srcs && params32->dev_id < num_srcs && srcs[params32->dev_id].midiDesc.hMidi &&
+        srcs[params32->dev_id].guest_owner.active &&
+        (params32->msg == MIDM_CLOSE || params32->msg == MIDM_ADDBUFFER ||
+         params32->msg == MIDM_START || params32->msg == MIDM_STOP || params32->msg == MIDM_RESET))
+    {
+        status = umeshu_guest_media_owner_check(&srcs[params32->dev_id].guest_owner, &layout);
+        if (status)
+        {
+            *params.err = MMSYSERR_INVALHANDLE;
+            return status;
+        }
+    }
 
     switch (params32->msg)
     {
-    case MIDM_OPEN:
-        desc32 = ULongToPtr(params32->param_1);
+    case MIDM_GETDEVCAPS:
+        if (params32->param_1)
+        {
+            void *caps_ptr = NULL;
+            uint64_t cap_len = params32->param_2 < sizeof(MIDIINCAPSW) ? params32->param_2 : sizeof(MIDIINCAPSW);
 
-        open_desc.hMidi = ULongToPtr(desc32->hMidi);
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1,
+                                                       cap_len ? cap_len : 1u, &caps_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            params.param_1 = (UINT_PTR)caps_ptr;
+        }
+        break;
+
+    case MIDM_OPEN:
+        if (!params32->param_1)
+        {
+            params.param_1 = 0;
+            break;
+        }
+        {
+            void *desc_ptr = NULL;
+
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1, sizeof(*desc32), &desc_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            desc32 = desc_ptr;
+        }
+
+        open_desc.hMidi = ULongToHandle(desc32->hMidi);
         open_desc.dwCallback = desc32->dwCallback;
         open_desc.dwInstance = desc32->dwInstance;
         open_desc.dnDevNode = desc32->dnDevNode;
@@ -1531,38 +1729,97 @@ NTSTATUS unix_wow64_midi_in_message(void *args)
         break;
 
     case MIDM_ADDBUFFER:
-        hdr32 = ULongToPtr(params32->param_1);
+        if (!params32->param_1 || params32->param_2 < offsetof(struct midi_hdr32, dwOffset))
+        {
+            *params.err = MMSYSERR_INVALPARAM;
+            return STATUS_SUCCESS;
+        }
+        {
+            void *hdr_ptr = NULL, *data_ptr = NULL;
 
-        hdr = calloc(1, sizeof(*hdr));
-        hdr->lpData = ULongToPtr(hdr32->lpData);
-        hdr->dwBufferLength = hdr32->dwBufferLength;
-        hdr->dwFlags = hdr32->dwFlags;
-        hdr->dwReserved[7] = params32->param_1; /* keep hdr32 for MIM_LONGDATA notification */
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1,
+                                                       offsetof(struct midi_hdr32, dwOffset), &hdr_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            hdr32 = hdr_ptr;
+            if (!hdr32->dwBufferLength)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return STATUS_SUCCESS;
+            }
+            gst = umeshu_guest_media_decode_required32(&layout, hdr32->lpData,
+                                                       hdr32->dwBufferLength, &data_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            hdr = calloc(1, sizeof(*hdr));
+            if (!hdr)
+            {
+                *params.err = MMSYSERR_NOMEM;
+                return STATUS_SUCCESS;
+            }
+            hdr->lpData = data_ptr;
+            hdr->dwBufferLength = hdr32->dwBufferLength;
+            hdr->dwFlags = hdr32->dwFlags;
+            hdr->dwReserved[5] = layout.instance_id;
+            hdr->dwReserved[6] = layout.generation;
+            hdr->dwReserved[7] = params32->param_1; /* keep hdr32 for MIM_LONGDATA notification */
+        }
 
         params.param_1 = (UINT_PTR)hdr;
         params.param_2 = sizeof(*hdr);
         break;
 
     case MIDM_PREPARE: /* prepare and unprepare are easier to handle explicitly */
-        hdr32 = ULongToPtr(params32->param_1);
-
-        *params.err = wow64_midi_in_prepare(params32->dev_id, hdr32, params32->param_2);
-        return STATUS_SUCCESS;
-
     case MIDM_UNPREPARE:
-        hdr32 = ULongToPtr(params32->param_1);
+        if (!params32->param_1 || params32->param_2 < offsetof(struct midi_hdr32, dwOffset))
+        {
+            *params.err = MMSYSERR_INVALPARAM;
+            return STATUS_SUCCESS;
+        }
+        {
+            void *hdr_ptr = NULL, *data_ptr = NULL;
 
-        *params.err = wow64_midi_in_unprepare(params32->dev_id, hdr32, params32->param_2);
+            gst = umeshu_guest_media_decode_required32(&layout, params32->param_1,
+                                                       offsetof(struct midi_hdr32, dwOffset), &hdr_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                *params.err = MMSYSERR_INVALPARAM;
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            hdr32 = hdr_ptr;
+            if (hdr32->lpData)
+            {
+                uint64_t check_len = hdr32->dwBufferLength ? (uint64_t)hdr32->dwBufferLength : 1u;
+                gst = umeshu_guest_media_decode_required32(&layout, hdr32->lpData, check_len, &data_ptr);
+                if (gst != UMESHU_GUEST_OK)
+                {
+                    *params.err = MMSYSERR_INVALPARAM;
+                    return umeshu_guest_media_status_to_nt(gst);
+                }
+            }
+        }
+        *params.err = params32->msg == MIDM_PREPARE ?
+            wow64_midi_in_prepare(params32->dev_id, hdr32, params32->param_2) :
+            wow64_midi_in_unprepare(params32->dev_id, hdr32, params32->param_2);
         return STATUS_SUCCESS;
     }
 
     unix_midi_in_message(&params);
 
+    if (params32->msg == MIDM_OPEN && !*params.err && srcs && params32->dev_id < num_srcs)
+        umeshu_guest_media_owner_bind(&srcs[params32->dev_id].guest_owner, &layout);
+    else if (params32->msg == MIDM_CLOSE && !*params.err && srcs && params32->dev_id < num_srcs)
+        umeshu_guest_media_owner_bind(&srcs[params32->dev_id].guest_owner, NULL);
+
     switch (params32->msg)
     {
     case MIDM_ADDBUFFER:
-        hdr32 = ULongToPtr(params32->param_1);
-
         if (!*params.err)
         {
             hdr32->dwFlags = hdr->dwFlags;
@@ -1580,9 +1837,22 @@ NTSTATUS unix_wow64_midi_in_message(void *args)
 
         if (notify.msg == MIM_LONGDATA)
         {
+            void *ret_hdr_ptr = NULL;
+
             hdr = (MIDIHDR *)notify.param_1;
-            notify32->param_1 = hdr->dwReserved[7];
-            hdr32 = ULongToPtr(notify32->param_1);
+            gst = umeshu_guest_check_instance(&layout, hdr->dwReserved[5], hdr->dwReserved[6]);
+            if (gst == UMESHU_GUEST_OK)
+                gst = umeshu_guest_media_decode_required32(&layout, hdr->dwReserved[7],
+                                                           offsetof(struct midi_hdr32, dwOffset),
+                                                           &ret_hdr_ptr);
+            if (gst != UMESHU_GUEST_OK)
+            {
+                notify32->send_notify = FALSE;
+                free(hdr);
+                return umeshu_guest_media_status_to_nt(gst);
+            }
+            notify32->param_1 = (UINT)hdr->dwReserved[7];
+            hdr32 = ret_hdr_ptr;
             hdr32->dwBytesRecorded = hdr->dwBytesRecorded;
             hdr32->dwFlags = hdr->dwFlags;
             free(hdr);
@@ -1598,31 +1868,73 @@ NTSTATUS unix_wow64_midi_notify_wait(void *args)
         PTR32 quit;
         PTR32 notify;
     } *params32 = args;
-    struct notify_context32 *notify32 = ULongToPtr(params32->notify);
+    umeshu_guest_layout_v1 layout;
+    void *quit_ptr = NULL, *notify_ptr = NULL;
+    struct notify_context32 *notify32;
     struct midi_hdr32 *hdr32;
     struct notify_context notify;
     MIDIHDR *hdr;
-    struct midi_notify_wait_params params =
-    {
-        .quit = ULongToPtr(params32->quit),
-        .notify = &notify
-    };
+    BOOL quit_val = FALSE;
+    struct midi_notify_wait_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    if ((gst = umeshu_guest_media_decode_required32(&layout, params32->quit, sizeof(BOOL), &quit_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->notify, sizeof(*notify32),
+                                                    &notify_ptr)) != UMESHU_GUEST_OK)
+        return umeshu_guest_media_status_to_nt(gst);
+
+    notify32 = notify_ptr;
+    memset(&notify, 0, sizeof(notify));
+    params.quit = &quit_val;
+    params.notify = &notify;
     notify32->send_notify = FALSE;
 
     unix_midi_notify_wait(&params);
 
-    if (!*params.quit && notify.send_notify)
     {
-        notify_to_notify32(notify32, &notify);
+        umeshu_guest_layout_v1 live_layout;
 
-        if (notify.msg == MIM_LONGDATA)
+        status = umeshu_guest_media_get_layout(&live_layout, 1);
+        if (!status)
+            status = umeshu_guest_media_status_to_nt(
+                umeshu_guest_check_instance(&live_layout, layout.instance_id, layout.generation));
+        if (status)
         {
-            hdr = (MIDIHDR *)notify.param_1;
-            notify32->param_1 = hdr->dwReserved[7];
-            hdr32 = ULongToPtr(notify32->param_1);
-            hdr32->dwBytesRecorded = hdr->dwBytesRecorded;
-            hdr32->dwFlags = hdr->dwFlags;
-            free(hdr);
+            if (!quit_val && notify.send_notify && notify.msg == MIM_LONGDATA)
+                free((MIDIHDR *)notify.param_1);
+            return status;
+        }
+
+        *(BOOL *)quit_ptr = quit_val;
+        if (!quit_val && notify.send_notify)
+        {
+            notify_to_notify32(notify32, &notify);
+
+            if (notify.msg == MIM_LONGDATA)
+            {
+                void *ret_hdr_ptr = NULL;
+
+                hdr = (MIDIHDR *)notify.param_1;
+                gst = umeshu_guest_check_instance(&live_layout, hdr->dwReserved[5], hdr->dwReserved[6]);
+                if (gst == UMESHU_GUEST_OK)
+                    gst = umeshu_guest_media_decode_required32(&live_layout, hdr->dwReserved[7],
+                                                               offsetof(struct midi_hdr32, dwOffset),
+                                                               &ret_hdr_ptr);
+                if (gst != UMESHU_GUEST_OK)
+                {
+                    notify32->send_notify = FALSE;
+                    free(hdr);
+                    return umeshu_guest_media_status_to_nt(gst);
+                }
+                notify32->param_1 = (UINT)hdr->dwReserved[7];
+                hdr32 = ret_hdr_ptr;
+                hdr32->dwBytesRecorded = hdr->dwBytesRecorded;
+                hdr32->dwFlags = hdr->dwFlags;
+                free(hdr);
+            }
         }
     }
     return STATUS_SUCCESS;

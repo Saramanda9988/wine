@@ -46,6 +46,7 @@
 #include "wine/debug.h"
 #include "wine/unixlib.h"
 #include "../mmdevapi/unixlib.h"
+#include "umeshu_guest_media.h"
 #include "pcm.h"
 #include "wine/umeshu_audio_metrics.h"
 
@@ -215,6 +216,7 @@ struct stream
     UINT64 device_base, device_position, reported_underruns, last_reported_frames;
     BOOL started, invalid, quit;
     BYTE *local_buffer, *wrap_buffer;
+    umeshu_guest_media_owner guest_owner;
 
     /* One producer (ReleaseBuffer), one consumer (the AAudio callback).
      * Publish samples before advancing written, and finish copying before
@@ -262,6 +264,13 @@ static BOOL is_output(EDataFlow flow, const char *device)
 static NTSTATUS aaudio_noop(void *args)
 {
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_process_attach(void *args)
+{
+    umeshu_guest_layout_v1 layout;
+    (void)args;
+    return umeshu_guest_media_get_layout(&layout, 0);
 }
 
 static NTSTATUS aaudio_test_connect(void *args)
@@ -874,9 +883,9 @@ static void destroy_stream(struct stream *s)
     free(s);
 }
 
-static NTSTATUS aaudio_create_stream(void *args)
+static NTSTATUS aaudio_create_stream_impl(struct create_stream_params *p,
+                                          const umeshu_guest_layout_v1 *wow64_layout)
 {
-    struct create_stream_params *p = args;
     const WAVEFORMATEX *fmt = p->fmt;
     REFERENCE_TIME def_period = configured_default_period();
     REFERENCE_TIME min_period = configured_minimum_period();
@@ -989,8 +998,10 @@ static NTSTATUS aaudio_create_stream(void *args)
     s->capacity = (unsigned int)frames;
     s->burst_frames = burst > 0 ? (unsigned int)burst : 0;
     size = (SIZE_T)frames * s->align * 2;
-    if (NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&s->local_buffer, zero_bits, &size,
-                                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) goto failed;
+    if (umeshu_guest_media_alloc_buffer(wow64_layout, zero_bits, size, (void **)&s->local_buffer))
+        goto failed;
+    if (wow64_layout)
+        umeshu_guest_media_owner_bind(&s->guest_owner, wow64_layout);
     s->wrap_buffer = s->local_buffer + (SIZE_T)frames * s->align;
     if (s->bus)
         mixer_publish_stream(s->bus, s->bus_slot, s);
@@ -1003,6 +1014,11 @@ static NTSTATUS aaudio_create_stream(void *args)
 failed:
     destroy_stream(s);
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_create_stream(void *args)
+{
+    return aaudio_create_stream_impl(args, NULL);
 }
 
 static NTSTATUS aaudio_release_stream(void *args)
@@ -1594,7 +1610,7 @@ static NTSTATUS aaudio_aux_message(void *args)
 
 const unixlib_entry_t __wine_unix_call_funcs[] =
 {
-    [process_attach] = aaudio_noop,
+    [process_attach] = aaudio_process_attach,
     [process_detach] = aaudio_noop,
     [main_loop_start] = aaudio_noop,
     [main_loop_stop] = aaudio_noop,
@@ -1639,12 +1655,45 @@ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
 
 typedef UINT PTR32;
 
+struct notify_context32_layout
+{
+    BOOL send_notify;
+    WORD dev_id, msg;
+    PTR32 param_1, param_2, callback, flags, device, instance;
+};
+
+static NTSTATUS aaudio_wow64_check_stream(stream_handle handle, const umeshu_guest_layout_v1 *layout,
+                                          struct stream **stream_out)
+{
+    struct stream *s = get_stream(handle);
+    NTSTATUS status;
+
+    if (!s) return STATUS_INVALID_HANDLE;
+    status = umeshu_guest_media_owner_check(&s->guest_owner, layout);
+    if (status) return status;
+    if (stream_out) *stream_out = s;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS aaudio_wow64_process_attach(void *args)
 {
-    SYSTEM_BASIC_INFORMATION info;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
 
-    NtQuerySystemInformation(SystemEmulationBasicInformation, &info, sizeof(info), NULL);
-    zero_bits = (ULONG_PTR)info.HighestUserAddress | 0x7fffffff;
+    (void)args;
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+
+    if (!umeshu_guest_media_is_window32(&layout))
+    {
+        SYSTEM_BASIC_INFORMATION info;
+        NtQuerySystemInformation(SystemEmulationBasicInformation, &info, sizeof(info), NULL);
+        zero_bits = (ULONG_PTR)info.HighestUserAddress | 0x7fffffff;
+    }
+    else
+    {
+        zero_bits = 0;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1659,12 +1708,25 @@ static NTSTATUS aaudio_wow64_get_endpoint_ids(void *args)
         unsigned int num;
         unsigned int default_idx;
     } *params32 = args;
-    struct get_endpoint_ids_params params =
+    umeshu_guest_layout_v1 layout;
+    void *endpoints_ptr = NULL;
+    struct get_endpoint_ids_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = E_FAIL; return status; }
+
+    gst = umeshu_guest_media_decode_buffer32(&layout, params32->endpoints, params32->size, 0, &endpoints_ptr);
+    if (gst != UMESHU_GUEST_OK)
     {
-        .flow = params32->flow,
-        .endpoints = ULongToPtr(params32->endpoints),
-        .size = params32->size
-    };
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+
+    params.flow = params32->flow;
+    params.endpoints = endpoints_ptr;
+    params.size = params32->size;
     aaudio_get_endpoint_ids(&params);
     params32->size = params.size;
     params32->result = params.result;
@@ -1689,20 +1751,43 @@ static NTSTATUS aaudio_wow64_create_stream(void *args)
         PTR32 channel_count;
         PTR32 stream;
     } *params32 = args;
-    struct create_stream_params params =
+    umeshu_guest_layout_v1 layout;
+    const WCHAR *name_ptr = NULL;
+    const char *device_ptr = NULL;
+    const WAVEFORMATEX *fmt_ptr = NULL;
+    void *channel_count_ptr = NULL, *stream_ptr = NULL;
+    struct create_stream_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = E_FAIL; return status; }
+
+    if ((gst = umeshu_guest_media_decode_wstr32(&layout, params32->name, 1,
+                                                UMESHU_GUEST_MEDIA_MAX_WSTR_CHARS, &name_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_cstr32(&layout, params32->device, 0,
+                                                UMESHU_GUEST_MEDIA_MAX_STR_BYTES, &device_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_waveformat32(&layout, params32->fmt, &fmt_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->channel_count, sizeof(UINT32),
+                                                    &channel_count_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->stream, sizeof(stream_handle),
+                                                    &stream_ptr)) != UMESHU_GUEST_OK)
     {
-        .name = ULongToPtr(params32->name),
-        .device = ULongToPtr(params32->device),
-        .flow = params32->flow,
-        .share = params32->share,
-        .flags = params32->flags,
-        .duration = params32->duration,
-        .period = params32->period,
-        .fmt = ULongToPtr(params32->fmt),
-        .channel_count = ULongToPtr(params32->channel_count),
-        .stream = ULongToPtr(params32->stream)
-    };
-    aaudio_create_stream(&params);
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+
+    params.name = name_ptr;
+    params.device = device_ptr;
+    params.flow = params32->flow;
+    params.share = params32->share;
+    params.flags = params32->flags;
+    params.duration = params32->duration;
+    params.period = params32->period;
+    params.fmt = fmt_ptr;
+    params.channel_count = channel_count_ptr;
+    params.stream = stream_ptr;
+    aaudio_create_stream_impl(&params, &layout);
     params32->result = params.result;
     return STATUS_SUCCESS;
 }
@@ -1714,13 +1799,58 @@ static NTSTATUS aaudio_wow64_release_stream(void *args)
         stream_handle stream;
         HRESULT result;
     } *params32 = args;
-    struct release_stream_params params =
-    {
-        .stream = params32->stream,
-    };
+    umeshu_guest_layout_v1 layout;
+    struct release_stream_params params;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    params.stream = params32->stream;
     aaudio_release_stream(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_start(void *args)
+{
+    struct start_params *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    return aaudio_start(params32);
+}
+
+static NTSTATUS aaudio_wow64_stop(void *args)
+{
+    struct stop_params *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    return aaudio_stop(params32);
+}
+
+static NTSTATUS aaudio_wow64_reset(void *args)
+{
+    struct reset_params *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    return aaudio_reset(params32);
 }
 
 static NTSTATUS aaudio_wow64_get_render_buffer(void *args)
@@ -1732,17 +1862,68 @@ static NTSTATUS aaudio_wow64_get_render_buffer(void *args)
         HRESULT result;
         PTR32 data;
     } *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    struct stream *s = NULL;
+    void *data_slot_ptr = NULL;
+    PTR32 *data_slot;
     BYTE *data = NULL;
-    struct get_render_buffer_params params =
+    struct get_render_buffer_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, &s);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    gst = umeshu_guest_media_decode_required32(&layout, params32->data, sizeof(PTR32), &data_slot_ptr);
+    if (gst != UMESHU_GUEST_OK)
     {
-        .stream = params32->stream,
-        .frames = params32->frames,
-        .data = &data
-    };
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+    data_slot = data_slot_ptr;
+
+    params.stream = params32->stream;
+    params.frames = params32->frames;
+    params.data = &data;
     aaudio_get_render_buffer(&params);
+    if (data)
+    {
+        uint32_t guest_buf = 0;
+        uint64_t span_bytes = (uint64_t)params32->frames * s->align;
+
+        gst = umeshu_guest_media_encode_span32(&layout, data, span_bytes, &guest_buf);
+        if (gst != UMESHU_GUEST_OK)
+        {
+            pthread_mutex_lock(&s->lock);
+            s->reserved = 0;
+            pthread_mutex_unlock(&s->lock);
+            *data_slot = 0;
+            params32->result = E_OUTOFMEMORY;
+            return umeshu_guest_media_status_to_nt(gst);
+        }
+        *data_slot = guest_buf;
+    }
+    else
+    {
+        *data_slot = 0;
+    }
     params32->result = params.result;
-    *(unsigned int *)ULongToPtr(params32->data) = PtrToUlong(data);
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_release_render_buffer(void *args)
+{
+    struct release_render_buffer_params *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    return aaudio_release_render_buffer(params32);
 }
 
 static NTSTATUS aaudio_wow64_get_capture_buffer(void *args)
@@ -1757,20 +1938,60 @@ static NTSTATUS aaudio_wow64_get_capture_buffer(void *args)
         PTR32 devpos;
         PTR32 qpcpos;
     } *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    void *data_slot_ptr = NULL, *frames_ptr = NULL, *flags_ptr = NULL;
+    void *devpos_ptr = NULL, *qpcpos_ptr = NULL;
+    PTR32 *data_slot;
     BYTE *data = NULL;
-    struct get_capture_buffer_params params =
+    struct get_capture_buffer_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    if (params32->stream)
     {
-        .stream = params32->stream,
-        .data = &data,
-        .frames = ULongToPtr(params32->frames),
-        .flags = ULongToPtr(params32->flags),
-        .devpos = ULongToPtr(params32->devpos),
-        .qpcpos = ULongToPtr(params32->qpcpos)
-    };
+        status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+        if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    }
+
+    if ((gst = umeshu_guest_media_decode_required32(&layout, params32->data, sizeof(PTR32), &data_slot_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->frames, sizeof(UINT32), &frames_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->flags, sizeof(UINT), &flags_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_optional32(&layout, params32->devpos, sizeof(UINT64), &devpos_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_optional32(&layout, params32->qpcpos, sizeof(UINT64), &qpcpos_ptr)) != UMESHU_GUEST_OK)
+    {
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+    data_slot = data_slot_ptr;
+
+    params.stream = params32->stream;
+    params.data = &data;
+    params.frames = frames_ptr;
+    params.flags = flags_ptr;
+    params.devpos = devpos_ptr;
+    params.qpcpos = qpcpos_ptr;
     aaudio_get_capture_buffer(&params);
     params32->result = params.result;
-    *(unsigned int *)ULongToPtr(params32->data) = PtrToUlong(data);
+    *data_slot = 0;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_release_capture_buffer(void *args)
+{
+    struct release_capture_buffer_params *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    if (params32->stream)
+    {
+        status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+        if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    }
+    return aaudio_release_capture_buffer(params32);
 }
 
 static NTSTATUS aaudio_wow64_is_format_supported(void *args)
@@ -1783,13 +2004,28 @@ static NTSTATUS aaudio_wow64_is_format_supported(void *args)
         PTR32 fmt_in;
         HRESULT result;
     } *params32 = args;
-    struct is_format_supported_params params =
+    umeshu_guest_layout_v1 layout;
+    const char *device_ptr = NULL;
+    const WAVEFORMATEX *fmt_ptr = NULL;
+    struct is_format_supported_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = E_FAIL; return status; }
+
+    if ((gst = umeshu_guest_media_decode_cstr32(&layout, params32->device, 0,
+                                                UMESHU_GUEST_MEDIA_MAX_STR_BYTES, &device_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_waveformat32(&layout, params32->fmt_in, &fmt_ptr)) != UMESHU_GUEST_OK)
     {
-        .device = ULongToPtr(params32->device),
-        .flow = params32->flow,
-        .share = params32->share,
-        .fmt_in = ULongToPtr(params32->fmt_in),
-    };
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+
+    params.device = device_ptr;
+    params.flow = params32->flow;
+    params.share = params32->share;
+    params.fmt_in = fmt_ptr;
     aaudio_is_format_supported(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1805,15 +2041,32 @@ static NTSTATUS aaudio_wow64_get_loopback_capture_device(void *args)
         UINT32 ret_device_len;
         HRESULT result;
     } *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    const WCHAR *name_ptr = NULL;
+    const char *device_ptr = NULL;
+    void *ret_device_ptr = NULL;
+    struct get_loopback_capture_device_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
 
-    struct get_loopback_capture_device_params params =
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    if ((gst = umeshu_guest_media_decode_wstr32(&layout, params32->name, 1,
+                                                UMESHU_GUEST_MEDIA_MAX_WSTR_CHARS, &name_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_cstr32(&layout, params32->device, 0,
+                                                UMESHU_GUEST_MEDIA_MAX_STR_BYTES, &device_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_buffer32(&layout, params32->ret_device, params32->ret_device_len,
+                                                  1, &ret_device_ptr)) != UMESHU_GUEST_OK)
     {
-        .name = ULongToPtr(params32->name),
-        .device = ULongToPtr(params32->device),
-        .ret_device = ULongToPtr(params32->ret_device),
-        .ret_device_len = params32->ret_device_len,
-    };
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
 
+    params.name = name_ptr;
+    params.device = device_ptr;
+    params.ret_device = ret_device_ptr;
+    params.ret_device_len = params32->ret_device_len;
     aaudio_get_loopback_capture_device(&params);
     params32->result = params.result;
     params32->ret_device_len = params.ret_device_len;
@@ -1829,12 +2082,28 @@ static NTSTATUS aaudio_wow64_get_mix_format(void *args)
         PTR32 fmt;
         HRESULT result;
     } *params32 = args;
-    struct get_mix_format_params params =
+    umeshu_guest_layout_v1 layout;
+    const char *device_ptr = NULL;
+    void *fmt_ptr = NULL;
+    struct get_mix_format_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = E_FAIL; return status; }
+
+    if ((gst = umeshu_guest_media_decode_cstr32(&layout, params32->device, 0,
+                                                UMESHU_GUEST_MEDIA_MAX_STR_BYTES, &device_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->fmt, sizeof(WAVEFORMATEXTENSIBLE),
+                                                    &fmt_ptr)) != UMESHU_GUEST_OK)
     {
-        .device = ULongToPtr(params32->device),
-        .flow = params32->flow,
-        .fmt = ULongToPtr(params32->fmt),
-    };
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+
+    params.device = device_ptr;
+    params.flow = params32->flow;
+    params.fmt = fmt_ptr;
     aaudio_get_mix_format(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1850,13 +2119,31 @@ static NTSTATUS aaudio_wow64_get_device_period(void *args)
         PTR32 def_period;
         PTR32 min_period;
     } *params32 = args;
-    struct get_device_period_params params =
+    umeshu_guest_layout_v1 layout;
+    const char *device_ptr = NULL;
+    void *def_ptr = NULL, *min_ptr = NULL;
+    struct get_device_period_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = E_FAIL; return status; }
+
+    if ((gst = umeshu_guest_media_decode_cstr32(&layout, params32->device, 0,
+                                                UMESHU_GUEST_MEDIA_MAX_STR_BYTES, &device_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_optional32(&layout, params32->def_period, sizeof(REFERENCE_TIME),
+                                                    &def_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_optional32(&layout, params32->min_period, sizeof(REFERENCE_TIME),
+                                                    &min_ptr)) != UMESHU_GUEST_OK)
     {
-        .device = ULongToPtr(params32->device),
-        .flow = params32->flow,
-        .def_period = ULongToPtr(params32->def_period),
-        .min_period = ULongToPtr(params32->min_period),
-    };
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+
+    params.device = device_ptr;
+    params.flow = params32->flow;
+    params.def_period = def_ptr;
+    params.min_period = min_ptr;
     aaudio_get_device_period(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1870,11 +2157,22 @@ static NTSTATUS aaudio_wow64_get_buffer_size(void *args)
         HRESULT result;
         PTR32 frames;
     } *params32 = args;
-    struct get_buffer_size_params params =
-    {
-        .stream = params32->stream,
-        .frames = ULongToPtr(params32->frames)
-    };
+    umeshu_guest_layout_v1 layout;
+    void *frames_ptr = NULL;
+    struct get_buffer_size_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    gst = umeshu_guest_media_decode_required32(&layout, params32->frames, sizeof(UINT32), &frames_ptr);
+    if (gst != UMESHU_GUEST_OK) { params32->result = E_POINTER; return umeshu_guest_media_status_to_nt(gst); }
+
+    params.stream = params32->stream;
+    params.frames = frames_ptr;
     aaudio_get_buffer_size(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1888,11 +2186,22 @@ static NTSTATUS aaudio_wow64_get_latency(void *args)
         HRESULT result;
         PTR32 latency;
     } *params32 = args;
-    struct get_latency_params params =
-    {
-        .stream = params32->stream,
-        .latency = ULongToPtr(params32->latency)
-    };
+    umeshu_guest_layout_v1 layout;
+    void *latency_ptr = NULL;
+    struct get_latency_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    gst = umeshu_guest_media_decode_required32(&layout, params32->latency, sizeof(REFERENCE_TIME), &latency_ptr);
+    if (gst != UMESHU_GUEST_OK) { params32->result = E_POINTER; return umeshu_guest_media_status_to_nt(gst); }
+
+    params.stream = params32->stream;
+    params.latency = latency_ptr;
     aaudio_get_latency(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1906,11 +2215,22 @@ static NTSTATUS aaudio_wow64_get_current_padding(void *args)
         HRESULT result;
         PTR32 padding;
     } *params32 = args;
-    struct get_current_padding_params params =
-    {
-        .stream = params32->stream,
-        .padding = ULongToPtr(params32->padding)
-    };
+    umeshu_guest_layout_v1 layout;
+    void *padding_ptr = NULL;
+    struct get_current_padding_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    gst = umeshu_guest_media_decode_required32(&layout, params32->padding, sizeof(UINT32), &padding_ptr);
+    if (gst != UMESHU_GUEST_OK) { params32->result = E_POINTER; return umeshu_guest_media_status_to_nt(gst); }
+
+    params.stream = params32->stream;
+    params.padding = padding_ptr;
     aaudio_get_current_padding(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1924,11 +2244,25 @@ static NTSTATUS aaudio_wow64_get_next_packet_size(void *args)
         HRESULT result;
         PTR32 frames;
     } *params32 = args;
-    struct get_next_packet_size_params params =
+    umeshu_guest_layout_v1 layout;
+    void *frames_ptr = NULL;
+    struct get_next_packet_size_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    if (params32->stream)
     {
-        .stream = params32->stream,
-        .frames = ULongToPtr(params32->frames)
-    };
+        status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+        if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    }
+
+    gst = umeshu_guest_media_decode_required32(&layout, params32->frames, sizeof(UINT32), &frames_ptr);
+    if (gst != UMESHU_GUEST_OK) { params32->result = E_POINTER; return umeshu_guest_media_status_to_nt(gst); }
+
+    params.stream = params32->stream;
+    params.frames = frames_ptr;
     aaudio_get_next_packet_size(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1942,11 +2276,22 @@ static NTSTATUS aaudio_wow64_get_frequency(void *args)
         HRESULT result;
         PTR32 freq;
     } *params32 = args;
-    struct get_frequency_params params =
-    {
-        .stream = params32->stream,
-        .freq = ULongToPtr(params32->freq)
-    };
+    umeshu_guest_layout_v1 layout;
+    void *freq_ptr = NULL;
+    struct get_frequency_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    gst = umeshu_guest_media_decode_required32(&layout, params32->freq, sizeof(UINT64), &freq_ptr);
+    if (gst != UMESHU_GUEST_OK) { params32->result = E_POINTER; return umeshu_guest_media_status_to_nt(gst); }
+
+    params.stream = params32->stream;
+    params.freq = freq_ptr;
     aaudio_get_frequency(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1962,13 +2307,28 @@ static NTSTATUS aaudio_wow64_get_position(void *args)
         PTR32 pos;
         PTR32 qpctime;
     } *params32 = args;
-    struct get_position_params params =
+    umeshu_guest_layout_v1 layout;
+    void *pos_ptr = NULL, *qpc_ptr = NULL;
+    struct get_position_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    if ((gst = umeshu_guest_media_decode_required32(&layout, params32->pos, sizeof(UINT64), &pos_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_optional32(&layout, params32->qpctime, sizeof(UINT64), &qpc_ptr)) != UMESHU_GUEST_OK)
     {
-        .stream = params32->stream,
-        .device = params32->device,
-        .pos = ULongToPtr(params32->pos),
-        .qpctime = ULongToPtr(params32->qpctime)
-    };
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+
+    params.stream = params32->stream;
+    params.device = params32->device;
+    params.pos = pos_ptr;
+    params.qpctime = qpc_ptr;
     aaudio_get_position(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
@@ -1983,13 +2343,28 @@ static NTSTATUS aaudio_wow64_set_volumes(void *args)
         PTR32 volumes;
         PTR32 session_volumes;
     } *params32 = args;
-    struct set_volumes_params params =
-    {
-        .stream = params32->stream,
-        .master_volume = params32->master_volume,
-        .volumes = ULongToPtr(params32->volumes),
-        .session_volumes = ULongToPtr(params32->session_volumes),
-    };
+    umeshu_guest_layout_v1 layout;
+    struct stream *s = NULL;
+    void *volumes_ptr = NULL, *session_ptr = NULL;
+    struct set_volumes_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    status = aaudio_wow64_check_stream(params32->stream, &layout, &s);
+    if (status) return status;
+
+    if ((gst = umeshu_guest_media_decode_array32(&layout, params32->volumes, s->channels,
+                                                 sizeof(float), 0, &volumes_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_array32(&layout, params32->session_volumes, s->channels,
+                                                 sizeof(float), 0, &session_ptr)) != UMESHU_GUEST_OK)
+        return umeshu_guest_media_status_to_nt(gst);
+
+    params.stream = params32->stream;
+    params.master_volume = params32->master_volume;
+    params.volumes = volumes_ptr;
+    params.session_volumes = session_ptr;
     return aaudio_set_volumes(&params);
 }
 
@@ -2001,14 +2376,34 @@ static NTSTATUS aaudio_wow64_set_event_handle(void *args)
         PTR32 event;
         HRESULT result;
     } *params32 = args;
-    struct set_event_handle_params params =
-    {
-        .stream = params32->stream,
-        .event = ULongToHandle(params32->event)
-    };
+    umeshu_guest_layout_v1 layout;
+    struct set_event_handle_params params;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+
+    /* event is a Windows HANDLE value, not a guest memory address. */
+    params.stream = params32->stream;
+    params.event = ULongToHandle(params32->event);
     aaudio_set_event_handle(&params);
     params32->result = params.result;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_set_sample_rate(void *args)
+{
+    struct set_sample_rate_params *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = E_NOTIMPL; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    return aaudio_set_sample_rate(params32);
 }
 
 static NTSTATUS aaudio_wow64_test_connect(void *args)
@@ -2018,13 +2413,40 @@ static NTSTATUS aaudio_wow64_test_connect(void *args)
         PTR32 name;
         enum driver_priority priority;
     } *params32 = args;
-    struct test_connect_params params =
+    umeshu_guest_layout_v1 layout;
+    const WCHAR *name_ptr = NULL;
+    struct test_connect_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->priority = Priority_Unavailable; return status; }
+
+    gst = umeshu_guest_media_decode_wstr32(&layout, params32->name, 1,
+                                           UMESHU_GUEST_MEDIA_MAX_WSTR_CHARS, &name_ptr);
+    if (gst != UMESHU_GUEST_OK)
     {
-        .name = ULongToPtr(params32->name),
-    };
+        params32->priority = Priority_Unavailable;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+
+    params.name = name_ptr;
     aaudio_test_connect(&params);
     params32->priority = params.priority;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS aaudio_wow64_is_started(void *args)
+{
+    struct is_started_params *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    status = aaudio_wow64_check_stream(params32->stream, &layout, NULL);
+    if (status) { params32->result = AUDCLNT_E_DEVICE_INVALIDATED; return status; }
+    return aaudio_is_started(params32);
 }
 
 static NTSTATUS aaudio_wow64_get_prop_value(void *args)
@@ -2051,22 +2473,51 @@ static NTSTATUS aaudio_wow64_get_prop_value(void *args)
         PTR32 buffer; /* caller allocated buffer to hold value's strings */
         PTR32 buffer_size;
     } *params32 = args;
+    umeshu_guest_layout_v1 layout;
+    const char *device_ptr = NULL;
+    void *guid_ptr = NULL, *prop_ptr = NULL, *value_ptr = NULL;
+    void *buffer_ptr = NULL, *buffer_size_ptr = NULL;
+    unsigned int *buf_size;
     PROPVARIANT value;
-    struct get_prop_value_params params =
+    struct get_prop_value_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) { params32->result = E_FAIL; return status; }
+
+    if ((gst = umeshu_guest_media_decode_cstr32(&layout, params32->device, 0,
+                                                UMESHU_GUEST_MEDIA_MAX_STR_BYTES, &device_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_optional32(&layout, params32->guid, sizeof(GUID), &guid_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->prop, sizeof(PROPERTYKEY), &prop_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->value, sizeof(*value32), &value_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, params32->buffer_size, sizeof(unsigned int),
+                                                    &buffer_size_ptr)) != UMESHU_GUEST_OK)
     {
-        .device = ULongToPtr(params32->device),
-        .flow = params32->flow,
-        .guid = ULongToPtr(params32->guid),
-        .prop = ULongToPtr(params32->prop),
-        .value = &value,
-        .buffer = ULongToPtr(params32->buffer),
-        .buffer_size = ULongToPtr(params32->buffer_size)
-    };
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+    buf_size = buffer_size_ptr;
+    gst = umeshu_guest_media_decode_buffer32(&layout, params32->buffer, *buf_size, 0, &buffer_ptr);
+    if (gst != UMESHU_GUEST_OK)
+    {
+        params32->result = E_POINTER;
+        return umeshu_guest_media_status_to_nt(gst);
+    }
+
+    memset(&value, 0, sizeof(value));
+    params.device = device_ptr;
+    params.flow = params32->flow;
+    params.guid = guid_ptr;
+    params.prop = prop_ptr;
+    params.value = &value;
+    params.buffer = buffer_ptr;
+    params.buffer_size = buf_size;
     aaudio_get_prop_value(&params);
     params32->result = params.result;
     if (SUCCEEDED(params.result))
     {
-        value32 = UlongToPtr(params32->value);
+        value32 = value_ptr;
         value32->vt = value.vt;
         switch (value.vt)
         {
@@ -2083,18 +2534,64 @@ static NTSTATUS aaudio_wow64_get_prop_value(void *args)
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS aaudio_wow64_midi_get_driver(void *args)
+{
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    return aaudio_midi_get_driver(args);
+}
+
 static NTSTATUS aaudio_wow64_midi_init(void *args)
 {
     struct { PTR32 err; } *p = args;
-    struct midi_init_params params = { ULongToPtr(p->err) };
+    umeshu_guest_layout_v1 layout;
+    void *err_ptr = NULL;
+    struct midi_init_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    gst = umeshu_guest_media_decode_required32(&layout, p->err, sizeof(UINT), &err_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    params.err = err_ptr;
     return aaudio_midi_init(&params);
 }
 
 static NTSTATUS aaudio_wow64_midi_notify_wait(void *args)
 {
     struct { PTR32 quit, notify; } *p = args;
-    struct midi_notify_wait_params params = { ULongToPtr(p->quit), NULL };
-    return aaudio_midi_notify_wait(&params);
+    umeshu_guest_layout_v1 layout, live_layout;
+    void *quit_ptr = NULL, *notify_ptr = NULL;
+    BOOL quit_val = FALSE;
+    struct midi_notify_wait_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    if ((gst = umeshu_guest_media_decode_required32(&layout, p->quit, sizeof(BOOL), &quit_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_optional32(&layout, p->notify, sizeof(struct notify_context32_layout),
+                                                    &notify_ptr)) != UMESHU_GUEST_OK)
+        return umeshu_guest_media_status_to_nt(gst);
+
+    params.quit = &quit_val;
+    params.notify = NULL;
+    status = aaudio_midi_notify_wait(&params);
+    if (status) return status;
+
+    status = umeshu_guest_media_get_layout(&live_layout, 1);
+    if (!status)
+        status = umeshu_guest_media_status_to_nt(
+            umeshu_guest_check_instance(&live_layout, layout.instance_id, layout.generation));
+    if (status) return status;
+
+    *(BOOL *)quit_ptr = quit_val;
+    return STATUS_SUCCESS;
 }
 
 struct midi_message32
@@ -2106,17 +2603,46 @@ struct midi_message32
 static NTSTATUS aaudio_wow64_midi_in_message(void *args)
 {
     struct midi_message32 *p = args;
+    umeshu_guest_layout_v1 layout;
+    void *err_ptr = NULL, *notify_ptr = NULL;
     struct notify_context notify;
-    struct midi_in_message_params params = { .msg = p->msg, .err = ULongToPtr(p->err), .notify = &notify };
+    struct midi_in_message_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    if ((gst = umeshu_guest_media_decode_required32(&layout, p->err, sizeof(UINT), &err_ptr)) != UMESHU_GUEST_OK ||
+        (gst = umeshu_guest_media_decode_required32(&layout, p->notify, sizeof(struct notify_context32_layout),
+                                                    &notify_ptr)) != UMESHU_GUEST_OK)
+        return umeshu_guest_media_status_to_nt(gst);
+
+    memset(&params, 0, sizeof(params));
+    params.msg = p->msg;
+    params.err = err_ptr;
+    params.notify = &notify;
     aaudio_midi_in_message(&params);
-    *(BOOL *)ULongToPtr(p->notify) = notify.send_notify;
+    ((struct notify_context32_layout *)notify_ptr)->send_notify = notify.send_notify;
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS aaudio_wow64_aux_message(void *args)
 {
     struct { UINT dev_id, msg; PTR32 user, param_1, param_2, err; } *p = args;
-    struct aux_message_params params = { .msg = p->msg, .err = ULongToPtr(p->err) };
+    umeshu_guest_layout_v1 layout;
+    void *err_ptr = NULL;
+    struct aux_message_params params;
+    enum umeshu_guest_status gst;
+    NTSTATUS status;
+
+    status = umeshu_guest_media_get_layout(&layout, 1);
+    if (status) return status;
+    gst = umeshu_guest_media_decode_required32(&layout, p->err, sizeof(UINT), &err_ptr);
+    if (gst != UMESHU_GUEST_OK) return umeshu_guest_media_status_to_nt(gst);
+
+    memset(&params, 0, sizeof(params));
+    params.msg = p->msg;
+    params.err = err_ptr;
     return aaudio_aux_message(&params);
 }
 
@@ -2130,13 +2656,13 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     [get_endpoint_ids] = aaudio_wow64_get_endpoint_ids,
     [create_stream] = aaudio_wow64_create_stream,
     [release_stream] = aaudio_wow64_release_stream,
-    [start] = aaudio_start,
-    [stop] = aaudio_stop,
-    [reset] = aaudio_reset,
+    [start] = aaudio_wow64_start,
+    [stop] = aaudio_wow64_stop,
+    [reset] = aaudio_wow64_reset,
     [get_render_buffer] = aaudio_wow64_get_render_buffer,
-    [release_render_buffer] = aaudio_release_render_buffer,
+    [release_render_buffer] = aaudio_wow64_release_render_buffer,
     [get_capture_buffer] = aaudio_wow64_get_capture_buffer,
-    [release_capture_buffer] = aaudio_release_capture_buffer,
+    [release_capture_buffer] = aaudio_wow64_release_capture_buffer,
     [is_format_supported] = aaudio_wow64_is_format_supported,
     [get_loopback_capture_device] = aaudio_wow64_get_loopback_capture_device,
     [get_mix_format] = aaudio_wow64_get_mix_format,
@@ -2149,11 +2675,11 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     [get_position] = aaudio_wow64_get_position,
     [set_volumes] = aaudio_wow64_set_volumes,
     [set_event_handle] = aaudio_wow64_set_event_handle,
-    [set_sample_rate] = aaudio_set_sample_rate,
+    [set_sample_rate] = aaudio_wow64_set_sample_rate,
     [test_connect] = aaudio_wow64_test_connect,
-    [is_started] = aaudio_is_started,
+    [is_started] = aaudio_wow64_is_started,
     [get_prop_value] = aaudio_wow64_get_prop_value,
-    [midi_get_driver] = aaudio_midi_get_driver,
+    [midi_get_driver] = aaudio_wow64_midi_get_driver,
     [midi_init] = aaudio_wow64_midi_init,
     [midi_release] = aaudio_midi_release,
     [midi_out_message] = aaudio_wow64_midi_out_message,
