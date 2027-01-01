@@ -26,6 +26,9 @@
 #include "vulkan_thunks.h"
 
 #include "wine/rbtree.h"
+#ifdef _WIN64
+#include "wine/umeshu_guest_private.h"
+#endif
 
 extern const struct vulkan_funcs *vk_funcs;
 
@@ -45,10 +48,49 @@ struct wine_cmd_pool
     VULKAN_OBJECT_HEADER( VkCommandPool, command_pool );
 };
 
+#ifdef _WIN64
+extern NTSTATUS wine_vk_guest_get_layout(umeshu_guest_layout_v1 *out);
+extern BOOL wine_vk_guest_is_window(void);
+extern void *wine_vk_guest_decode_ptr(uint32_t guest);
+extern uint32_t wine_vk_guest_encode_ptr(const void *host, uint64_t len);
+extern NTSTATUS wine_vk_guest_decode_optional(const umeshu_guest_layout_v1 *layout, uint32_t guest, uint64_t len, void **out);
+extern NTSTATUS wine_vk_guest_decode_required(const umeshu_guest_layout_v1 *layout, uint32_t guest, uint64_t len, void **out);
+extern NTSTATUS wine_vk_guest_decode_cstring(const umeshu_guest_layout_v1 *layout, uint32_t guest, const char **out);
+extern NTSTATUS wine_vk_guest_encode_span(const umeshu_guest_layout_v1 *layout, const void *host, uint64_t len, uint32_t *out);
+extern struct vk_command_pool *wine_vk_command_pool_from_handle(VkCommandPool handle);
+extern NTSTATUS wine_vk_guest_call_perf(void (*fn)(void *), void *args, BOOL scalar, const char *name);
+extern NTSTATUS wine_vk_guest_call_unadapted(unixlib_entry_t fn, void *args, const char *name);
+extern NTSTATUS wine_vk_guest_call_adapted(unixlib_entry_t fn, void *args,
+                                           uint32_t req_mask, uint32_t pnext_mask,
+                                           const uint8_t *ptr_offsets, unsigned int ptr_count);
+extern NTSTATUS wine_vk_guest_call_cmdpool(unixlib_entry_t fn, void *args,
+                                           unsigned int cmdpool_offset,
+                                           uint32_t req_mask, uint32_t pnext_mask,
+                                           const uint8_t *ptr_offsets, unsigned int ptr_count);
+extern NTSTATUS wine_vk_guest_call_map_memory(unixlib_entry_t fn, void *args);
+extern NTSTATUS wine_vk_guest_call_map_memory2(unixlib_entry_t fn, void *args, BOOL is_khr);
+extern NTSTATUS wine_vk_guest_set_error(NTSTATUS err);
+
+static inline void *wine_vk_raw_ulong_to_ptr(uint32_t raw)
+{
+    return (void *)(uintptr_t)raw;
+}
+
+static inline uint32_t wine_vk_raw_ptr_to_ulong(const void *raw)
+{
+    return (uint32_t)(uintptr_t)raw;
+}
+#endif
+
 static inline struct wine_cmd_pool *wine_cmd_pool_from_handle(VkCommandPool handle)
 {
-    struct vulkan_client_object *client = &command_pool_from_handle(handle)->obj;
-    return (struct wine_cmd_pool *)(UINT_PTR)client->unix_handle;
+#ifdef _WIN64
+    struct vk_command_pool *pool = wine_vk_command_pool_from_handle(handle);
+#else
+    struct vk_command_pool *pool = command_pool_from_handle(handle);
+#endif
+    if (!pool) return NULL;
+    return (struct wine_cmd_pool *)(UINT_PTR)pool->obj.unix_handle;
 }
 
 BOOL wine_vk_is_type_wrapped(VkObjectType type);
@@ -129,7 +171,11 @@ static inline void *find_next_struct32(void *s, VkStructureType t)
 {
     VkBaseOutStructure32 *header;
 
+#ifdef _WIN64
+    for (header = s; header; header = wine_vk_guest_decode_ptr(header->pNext))
+#else
     for (header = s; header; header = UlongToPtr(header->pNext))
+#endif
     {
         if (header->sType == t)
             return header;

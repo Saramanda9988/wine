@@ -144,6 +144,11 @@ struct is_available_device_function_params
 };
 
 #define UNIX_CALL(code, params) WINE_UNIX_CALL(unix_ ## code, params)
+#if defined(__i386__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+#define UNIX_CALL_PERF(code, params) UNIX_CALL_CHECKED(code, params)
+#else
+#define UNIX_CALL_PERF(code, params) UNIX_CALL(code, params)
+#endif
 #define UNIX_CALL_CHECKED(code, params)                           \
     do {                                                          \
         NTSTATUS status = UNIX_CALL(code, params);                \

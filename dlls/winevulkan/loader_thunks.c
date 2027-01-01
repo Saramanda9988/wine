@@ -249,7 +249,7 @@ void WINAPI vkCmdBeginConditionalRendering2EXT(VkCommandBuffer commandBuffer, co
     struct vkCmdBeginConditionalRendering2EXT_params params;
     params.commandBuffer = commandBuffer;
     params.pConditionalRenderingBegin = pConditionalRenderingBegin;
-    UNIX_CALL(vkCmdBeginConditionalRendering2EXT, &params);
+    UNIX_CALL_PERF(vkCmdBeginConditionalRendering2EXT, &params);
 }
 
 void WINAPI vkCmdBeginConditionalRenderingEXT(VkCommandBuffer commandBuffer, const VkConditionalRenderingBeginInfoEXT *pConditionalRenderingBegin)
@@ -257,7 +257,7 @@ void WINAPI vkCmdBeginConditionalRenderingEXT(VkCommandBuffer commandBuffer, con
     struct vkCmdBeginConditionalRenderingEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pConditionalRenderingBegin = pConditionalRenderingBegin;
-    UNIX_CALL(vkCmdBeginConditionalRenderingEXT, &params);
+    UNIX_CALL_PERF(vkCmdBeginConditionalRenderingEXT, &params);
 }
 
 void WINAPI vkCmdBeginCustomResolveEXT(VkCommandBuffer commandBuffer, const VkBeginCustomResolveInfoEXT *pBeginCustomResolveInfo)
@@ -265,7 +265,7 @@ void WINAPI vkCmdBeginCustomResolveEXT(VkCommandBuffer commandBuffer, const VkBe
     struct vkCmdBeginCustomResolveEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pBeginCustomResolveInfo = pBeginCustomResolveInfo;
-    UNIX_CALL(vkCmdBeginCustomResolveEXT, &params);
+    UNIX_CALL_PERF(vkCmdBeginCustomResolveEXT, &params);
 }
 
 void WINAPI vkCmdBeginDebugUtilsLabelEXT(VkCommandBuffer commandBuffer, const VkDebugUtilsLabelEXT *pLabelInfo)
@@ -273,7 +273,7 @@ void WINAPI vkCmdBeginDebugUtilsLabelEXT(VkCommandBuffer commandBuffer, const Vk
     struct vkCmdBeginDebugUtilsLabelEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pLabelInfo = pLabelInfo;
-    UNIX_CALL(vkCmdBeginDebugUtilsLabelEXT, &params);
+    UNIX_CALL_PERF(vkCmdBeginDebugUtilsLabelEXT, &params);
 }
 
 VkResult WINAPI vkCmdBeginGpaSampleAMD(VkCommandBuffer commandBuffer, VkGpaSessionAMD gpaSession, const VkGpaSampleBeginInfoAMD *pGpaSampleBeginInfo, uint32_t *pSampleID)
@@ -301,7 +301,7 @@ void WINAPI vkCmdBeginPerTileExecutionQCOM(VkCommandBuffer commandBuffer, const 
     struct vkCmdBeginPerTileExecutionQCOM_params params;
     params.commandBuffer = commandBuffer;
     params.pPerTileBeginInfo = pPerTileBeginInfo;
-    UNIX_CALL(vkCmdBeginPerTileExecutionQCOM, &params);
+    UNIX_CALL_PERF(vkCmdBeginPerTileExecutionQCOM, &params);
 }
 
 void WINAPI vkCmdBeginQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t query, VkQueryControlFlags flags)
@@ -311,7 +311,7 @@ void WINAPI vkCmdBeginQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool
     params.queryPool = queryPool;
     params.query = query;
     params.flags = flags;
-    UNIX_CALL(vkCmdBeginQuery, &params);
+    UNIX_CALL_PERF(vkCmdBeginQuery, &params);
 }
 
 void WINAPI vkCmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t query, VkQueryControlFlags flags, uint32_t index)
@@ -322,7 +322,7 @@ void WINAPI vkCmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool
     params.query = query;
     params.flags = flags;
     params.index = index;
-    UNIX_CALL(vkCmdBeginQueryIndexedEXT, &params);
+    UNIX_CALL_PERF(vkCmdBeginQueryIndexedEXT, &params);
 }
 
 void WINAPI vkCmdBeginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo *pRenderPassBegin, VkSubpassContents contents)
@@ -331,7 +331,7 @@ void WINAPI vkCmdBeginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPa
     params.commandBuffer = commandBuffer;
     params.pRenderPassBegin = pRenderPassBegin;
     params.contents = contents;
-    UNIX_CALL(vkCmdBeginRenderPass, &params);
+    UNIX_CALL_PERF(vkCmdBeginRenderPass, &params);
 }
 
 void WINAPI vkCmdBeginRenderPass2(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo *pRenderPassBegin, const VkSubpassBeginInfo *pSubpassBeginInfo)
@@ -340,7 +340,7 @@ void WINAPI vkCmdBeginRenderPass2(VkCommandBuffer commandBuffer, const VkRenderP
     params.commandBuffer = commandBuffer;
     params.pRenderPassBegin = pRenderPassBegin;
     params.pSubpassBeginInfo = pSubpassBeginInfo;
-    UNIX_CALL(vkCmdBeginRenderPass2, &params);
+    UNIX_CALL_PERF(vkCmdBeginRenderPass2, &params);
 }
 
 void WINAPI vkCmdBeginRenderPass2KHR(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo *pRenderPassBegin, const VkSubpassBeginInfo *pSubpassBeginInfo)
@@ -349,7 +349,7 @@ void WINAPI vkCmdBeginRenderPass2KHR(VkCommandBuffer commandBuffer, const VkRend
     params.commandBuffer = commandBuffer;
     params.pRenderPassBegin = pRenderPassBegin;
     params.pSubpassBeginInfo = pSubpassBeginInfo;
-    UNIX_CALL(vkCmdBeginRenderPass2KHR, &params);
+    UNIX_CALL_PERF(vkCmdBeginRenderPass2KHR, &params);
 }
 
 void WINAPI vkCmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo *pRenderingInfo)
@@ -357,7 +357,7 @@ void WINAPI vkCmdBeginRendering(VkCommandBuffer commandBuffer, const VkRendering
     struct vkCmdBeginRendering_params params;
     params.commandBuffer = commandBuffer;
     params.pRenderingInfo = pRenderingInfo;
-    UNIX_CALL(vkCmdBeginRendering, &params);
+    UNIX_CALL_PERF(vkCmdBeginRendering, &params);
 }
 
 void WINAPI vkCmdBeginRenderingKHR(VkCommandBuffer commandBuffer, const VkRenderingInfo *pRenderingInfo)
@@ -365,7 +365,7 @@ void WINAPI vkCmdBeginRenderingKHR(VkCommandBuffer commandBuffer, const VkRender
     struct vkCmdBeginRenderingKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pRenderingInfo = pRenderingInfo;
-    UNIX_CALL(vkCmdBeginRenderingKHR, &params);
+    UNIX_CALL_PERF(vkCmdBeginRenderingKHR, &params);
 }
 
 void WINAPI vkCmdBeginShaderInstrumentationARM(VkCommandBuffer commandBuffer, VkShaderInstrumentationARM instrumentation)
@@ -373,7 +373,7 @@ void WINAPI vkCmdBeginShaderInstrumentationARM(VkCommandBuffer commandBuffer, Vk
     struct vkCmdBeginShaderInstrumentationARM_params params;
     params.commandBuffer = commandBuffer;
     params.instrumentation = instrumentation;
-    UNIX_CALL(vkCmdBeginShaderInstrumentationARM, &params);
+    UNIX_CALL_PERF(vkCmdBeginShaderInstrumentationARM, &params);
 }
 
 void WINAPI vkCmdBeginTransformFeedback2EXT(VkCommandBuffer commandBuffer, uint32_t firstCounterRange, uint32_t counterRangeCount, const VkBindTransformFeedbackBuffer2InfoEXT *pCounterInfos)
@@ -383,7 +383,7 @@ void WINAPI vkCmdBeginTransformFeedback2EXT(VkCommandBuffer commandBuffer, uint3
     params.firstCounterRange = firstCounterRange;
     params.counterRangeCount = counterRangeCount;
     params.pCounterInfos = pCounterInfos;
-    UNIX_CALL(vkCmdBeginTransformFeedback2EXT, &params);
+    UNIX_CALL_PERF(vkCmdBeginTransformFeedback2EXT, &params);
 }
 
 void WINAPI vkCmdBeginTransformFeedbackEXT(VkCommandBuffer commandBuffer, uint32_t firstCounterBuffer, uint32_t counterBufferCount, const VkBuffer *pCounterBuffers, const VkDeviceSize *pCounterBufferOffsets)
@@ -394,7 +394,7 @@ void WINAPI vkCmdBeginTransformFeedbackEXT(VkCommandBuffer commandBuffer, uint32
     params.counterBufferCount = counterBufferCount;
     params.pCounterBuffers = pCounterBuffers;
     params.pCounterBufferOffsets = pCounterBufferOffsets;
-    UNIX_CALL(vkCmdBeginTransformFeedbackEXT, &params);
+    UNIX_CALL_PERF(vkCmdBeginTransformFeedbackEXT, &params);
 }
 
 void WINAPI vkCmdBeginVideoCodingKHR(VkCommandBuffer commandBuffer, const VkVideoBeginCodingInfoKHR *pBeginInfo)
@@ -402,7 +402,7 @@ void WINAPI vkCmdBeginVideoCodingKHR(VkCommandBuffer commandBuffer, const VkVide
     struct vkCmdBeginVideoCodingKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pBeginInfo = pBeginInfo;
-    UNIX_CALL(vkCmdBeginVideoCodingKHR, &params);
+    UNIX_CALL_PERF(vkCmdBeginVideoCodingKHR, &params);
 }
 
 void WINAPI vkCmdBindDescriptorBufferEmbeddedSamplers2EXT(VkCommandBuffer commandBuffer, const VkBindDescriptorBufferEmbeddedSamplersInfoEXT *pBindDescriptorBufferEmbeddedSamplersInfo)
@@ -410,7 +410,7 @@ void WINAPI vkCmdBindDescriptorBufferEmbeddedSamplers2EXT(VkCommandBuffer comman
     struct vkCmdBindDescriptorBufferEmbeddedSamplers2EXT_params params;
     params.commandBuffer = commandBuffer;
     params.pBindDescriptorBufferEmbeddedSamplersInfo = pBindDescriptorBufferEmbeddedSamplersInfo;
-    UNIX_CALL(vkCmdBindDescriptorBufferEmbeddedSamplers2EXT, &params);
+    UNIX_CALL_PERF(vkCmdBindDescriptorBufferEmbeddedSamplers2EXT, &params);
 }
 
 void WINAPI vkCmdBindDescriptorBufferEmbeddedSamplersEXT(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipelineLayout layout, uint32_t set)
@@ -420,7 +420,7 @@ void WINAPI vkCmdBindDescriptorBufferEmbeddedSamplersEXT(VkCommandBuffer command
     params.pipelineBindPoint = pipelineBindPoint;
     params.layout = layout;
     params.set = set;
-    UNIX_CALL(vkCmdBindDescriptorBufferEmbeddedSamplersEXT, &params);
+    UNIX_CALL_PERF(vkCmdBindDescriptorBufferEmbeddedSamplersEXT, &params);
 }
 
 void WINAPI vkCmdBindDescriptorBuffersEXT(VkCommandBuffer commandBuffer, uint32_t bufferCount, const VkDescriptorBufferBindingInfoEXT *pBindingInfos)
@@ -429,7 +429,7 @@ void WINAPI vkCmdBindDescriptorBuffersEXT(VkCommandBuffer commandBuffer, uint32_
     params.commandBuffer = commandBuffer;
     params.bufferCount = bufferCount;
     params.pBindingInfos = pBindingInfos;
-    UNIX_CALL(vkCmdBindDescriptorBuffersEXT, &params);
+    UNIX_CALL_PERF(vkCmdBindDescriptorBuffersEXT, &params);
 }
 
 void WINAPI vkCmdBindDescriptorSets(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipelineLayout layout, uint32_t firstSet, uint32_t descriptorSetCount, const VkDescriptorSet *pDescriptorSets, uint32_t dynamicOffsetCount, const uint32_t *pDynamicOffsets)
@@ -443,7 +443,7 @@ void WINAPI vkCmdBindDescriptorSets(VkCommandBuffer commandBuffer, VkPipelineBin
     params.pDescriptorSets = pDescriptorSets;
     params.dynamicOffsetCount = dynamicOffsetCount;
     params.pDynamicOffsets = pDynamicOffsets;
-    UNIX_CALL(vkCmdBindDescriptorSets, &params);
+    UNIX_CALL_PERF(vkCmdBindDescriptorSets, &params);
 }
 
 void WINAPI vkCmdBindDescriptorSets2(VkCommandBuffer commandBuffer, const VkBindDescriptorSetsInfo *pBindDescriptorSetsInfo)
@@ -451,7 +451,7 @@ void WINAPI vkCmdBindDescriptorSets2(VkCommandBuffer commandBuffer, const VkBind
     struct vkCmdBindDescriptorSets2_params params;
     params.commandBuffer = commandBuffer;
     params.pBindDescriptorSetsInfo = pBindDescriptorSetsInfo;
-    UNIX_CALL(vkCmdBindDescriptorSets2, &params);
+    UNIX_CALL_PERF(vkCmdBindDescriptorSets2, &params);
 }
 
 void WINAPI vkCmdBindDescriptorSets2KHR(VkCommandBuffer commandBuffer, const VkBindDescriptorSetsInfo *pBindDescriptorSetsInfo)
@@ -459,7 +459,7 @@ void WINAPI vkCmdBindDescriptorSets2KHR(VkCommandBuffer commandBuffer, const VkB
     struct vkCmdBindDescriptorSets2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pBindDescriptorSetsInfo = pBindDescriptorSetsInfo;
-    UNIX_CALL(vkCmdBindDescriptorSets2KHR, &params);
+    UNIX_CALL_PERF(vkCmdBindDescriptorSets2KHR, &params);
 }
 
 void WINAPI vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkIndexType indexType)
@@ -469,7 +469,7 @@ void WINAPI vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer,
     params.buffer = buffer;
     params.offset = offset;
     params.indexType = indexType;
-    UNIX_CALL(vkCmdBindIndexBuffer, &params);
+    UNIX_CALL_PERF(vkCmdBindIndexBuffer, &params);
 }
 
 void WINAPI vkCmdBindIndexBuffer2(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, VkIndexType indexType)
@@ -480,7 +480,7 @@ void WINAPI vkCmdBindIndexBuffer2(VkCommandBuffer commandBuffer, VkBuffer buffer
     params.offset = offset;
     params.size = size;
     params.indexType = indexType;
-    UNIX_CALL(vkCmdBindIndexBuffer2, &params);
+    UNIX_CALL_PERF(vkCmdBindIndexBuffer2, &params);
 }
 
 void WINAPI vkCmdBindIndexBuffer2KHR(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, VkIndexType indexType)
@@ -491,7 +491,7 @@ void WINAPI vkCmdBindIndexBuffer2KHR(VkCommandBuffer commandBuffer, VkBuffer buf
     params.offset = offset;
     params.size = size;
     params.indexType = indexType;
-    UNIX_CALL(vkCmdBindIndexBuffer2KHR, &params);
+    UNIX_CALL_PERF(vkCmdBindIndexBuffer2KHR, &params);
 }
 
 void WINAPI vkCmdBindIndexBuffer3KHR(VkCommandBuffer commandBuffer, const VkBindIndexBuffer3InfoKHR *pInfo)
@@ -499,7 +499,7 @@ void WINAPI vkCmdBindIndexBuffer3KHR(VkCommandBuffer commandBuffer, const VkBind
     struct vkCmdBindIndexBuffer3KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdBindIndexBuffer3KHR, &params);
+    UNIX_CALL_PERF(vkCmdBindIndexBuffer3KHR, &params);
 }
 
 void WINAPI vkCmdBindInvocationMaskHUAWEI(VkCommandBuffer commandBuffer, VkImageView imageView, VkImageLayout imageLayout)
@@ -508,7 +508,7 @@ void WINAPI vkCmdBindInvocationMaskHUAWEI(VkCommandBuffer commandBuffer, VkImage
     params.commandBuffer = commandBuffer;
     params.imageView = imageView;
     params.imageLayout = imageLayout;
-    UNIX_CALL(vkCmdBindInvocationMaskHUAWEI, &params);
+    UNIX_CALL_PERF(vkCmdBindInvocationMaskHUAWEI, &params);
 }
 
 void WINAPI vkCmdBindPipeline(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipeline pipeline)
@@ -517,7 +517,7 @@ void WINAPI vkCmdBindPipeline(VkCommandBuffer commandBuffer, VkPipelineBindPoint
     params.commandBuffer = commandBuffer;
     params.pipelineBindPoint = pipelineBindPoint;
     params.pipeline = pipeline;
-    UNIX_CALL(vkCmdBindPipeline, &params);
+    UNIX_CALL_PERF(vkCmdBindPipeline, &params);
 }
 
 void WINAPI vkCmdBindPipelineShaderGroupNV(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipeline pipeline, uint32_t groupIndex)
@@ -527,7 +527,7 @@ void WINAPI vkCmdBindPipelineShaderGroupNV(VkCommandBuffer commandBuffer, VkPipe
     params.pipelineBindPoint = pipelineBindPoint;
     params.pipeline = pipeline;
     params.groupIndex = groupIndex;
-    UNIX_CALL(vkCmdBindPipelineShaderGroupNV, &params);
+    UNIX_CALL_PERF(vkCmdBindPipelineShaderGroupNV, &params);
 }
 
 void WINAPI vkCmdBindResourceHeapEXT(VkCommandBuffer commandBuffer, const VkBindHeapInfoEXT *pBindInfo)
@@ -535,7 +535,7 @@ void WINAPI vkCmdBindResourceHeapEXT(VkCommandBuffer commandBuffer, const VkBind
     struct vkCmdBindResourceHeapEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pBindInfo = pBindInfo;
-    UNIX_CALL(vkCmdBindResourceHeapEXT, &params);
+    UNIX_CALL_PERF(vkCmdBindResourceHeapEXT, &params);
 }
 
 void WINAPI vkCmdBindSamplerHeapEXT(VkCommandBuffer commandBuffer, const VkBindHeapInfoEXT *pBindInfo)
@@ -543,7 +543,7 @@ void WINAPI vkCmdBindSamplerHeapEXT(VkCommandBuffer commandBuffer, const VkBindH
     struct vkCmdBindSamplerHeapEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pBindInfo = pBindInfo;
-    UNIX_CALL(vkCmdBindSamplerHeapEXT, &params);
+    UNIX_CALL_PERF(vkCmdBindSamplerHeapEXT, &params);
 }
 
 void WINAPI vkCmdBindShadersEXT(VkCommandBuffer commandBuffer, uint32_t stageCount, const VkShaderStageFlagBits *pStages, const VkShaderEXT *pShaders)
@@ -553,7 +553,7 @@ void WINAPI vkCmdBindShadersEXT(VkCommandBuffer commandBuffer, uint32_t stageCou
     params.stageCount = stageCount;
     params.pStages = pStages;
     params.pShaders = pShaders;
-    UNIX_CALL(vkCmdBindShadersEXT, &params);
+    UNIX_CALL_PERF(vkCmdBindShadersEXT, &params);
 }
 
 void WINAPI vkCmdBindShadingRateImageNV(VkCommandBuffer commandBuffer, VkImageView imageView, VkImageLayout imageLayout)
@@ -562,7 +562,7 @@ void WINAPI vkCmdBindShadingRateImageNV(VkCommandBuffer commandBuffer, VkImageVi
     params.commandBuffer = commandBuffer;
     params.imageView = imageView;
     params.imageLayout = imageLayout;
-    UNIX_CALL(vkCmdBindShadingRateImageNV, &params);
+    UNIX_CALL_PERF(vkCmdBindShadingRateImageNV, &params);
 }
 
 void WINAPI vkCmdBindTileMemoryQCOM(VkCommandBuffer commandBuffer, const VkTileMemoryBindInfoQCOM *pTileMemoryBindInfo)
@@ -570,7 +570,7 @@ void WINAPI vkCmdBindTileMemoryQCOM(VkCommandBuffer commandBuffer, const VkTileM
     struct vkCmdBindTileMemoryQCOM_params params;
     params.commandBuffer = commandBuffer;
     params.pTileMemoryBindInfo = pTileMemoryBindInfo;
-    UNIX_CALL(vkCmdBindTileMemoryQCOM, &params);
+    UNIX_CALL_PERF(vkCmdBindTileMemoryQCOM, &params);
 }
 
 void WINAPI vkCmdBindTransformFeedbackBuffers2EXT(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBindTransformFeedbackBuffer2InfoEXT *pBindingInfos)
@@ -580,7 +580,7 @@ void WINAPI vkCmdBindTransformFeedbackBuffers2EXT(VkCommandBuffer commandBuffer,
     params.firstBinding = firstBinding;
     params.bindingCount = bindingCount;
     params.pBindingInfos = pBindingInfos;
-    UNIX_CALL(vkCmdBindTransformFeedbackBuffers2EXT, &params);
+    UNIX_CALL_PERF(vkCmdBindTransformFeedbackBuffers2EXT, &params);
 }
 
 void WINAPI vkCmdBindTransformFeedbackBuffersEXT(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer *pBuffers, const VkDeviceSize *pOffsets, const VkDeviceSize *pSizes)
@@ -592,7 +592,7 @@ void WINAPI vkCmdBindTransformFeedbackBuffersEXT(VkCommandBuffer commandBuffer, 
     params.pBuffers = pBuffers;
     params.pOffsets = pOffsets;
     params.pSizes = pSizes;
-    UNIX_CALL(vkCmdBindTransformFeedbackBuffersEXT, &params);
+    UNIX_CALL_PERF(vkCmdBindTransformFeedbackBuffersEXT, &params);
 }
 
 void WINAPI vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer *pBuffers, const VkDeviceSize *pOffsets)
@@ -603,7 +603,7 @@ void WINAPI vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t first
     params.bindingCount = bindingCount;
     params.pBuffers = pBuffers;
     params.pOffsets = pOffsets;
-    UNIX_CALL(vkCmdBindVertexBuffers, &params);
+    UNIX_CALL_PERF(vkCmdBindVertexBuffers, &params);
 }
 
 void WINAPI vkCmdBindVertexBuffers2(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer *pBuffers, const VkDeviceSize *pOffsets, const VkDeviceSize *pSizes, const VkDeviceSize *pStrides)
@@ -616,7 +616,7 @@ void WINAPI vkCmdBindVertexBuffers2(VkCommandBuffer commandBuffer, uint32_t firs
     params.pOffsets = pOffsets;
     params.pSizes = pSizes;
     params.pStrides = pStrides;
-    UNIX_CALL(vkCmdBindVertexBuffers2, &params);
+    UNIX_CALL_PERF(vkCmdBindVertexBuffers2, &params);
 }
 
 void WINAPI vkCmdBindVertexBuffers2EXT(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer *pBuffers, const VkDeviceSize *pOffsets, const VkDeviceSize *pSizes, const VkDeviceSize *pStrides)
@@ -629,7 +629,7 @@ void WINAPI vkCmdBindVertexBuffers2EXT(VkCommandBuffer commandBuffer, uint32_t f
     params.pOffsets = pOffsets;
     params.pSizes = pSizes;
     params.pStrides = pStrides;
-    UNIX_CALL(vkCmdBindVertexBuffers2EXT, &params);
+    UNIX_CALL_PERF(vkCmdBindVertexBuffers2EXT, &params);
 }
 
 void WINAPI vkCmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBindVertexBuffer3InfoKHR *pBindingInfos)
@@ -639,7 +639,7 @@ void WINAPI vkCmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer, uint32_t f
     params.firstBinding = firstBinding;
     params.bindingCount = bindingCount;
     params.pBindingInfos = pBindingInfos;
-    UNIX_CALL(vkCmdBindVertexBuffers3KHR, &params);
+    UNIX_CALL_PERF(vkCmdBindVertexBuffers3KHR, &params);
 }
 
 void WINAPI vkCmdBlitImage(VkCommandBuffer commandBuffer, VkImage srcImage, VkImageLayout srcImageLayout, VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount, const VkImageBlit *pRegions, VkFilter filter)
@@ -653,7 +653,7 @@ void WINAPI vkCmdBlitImage(VkCommandBuffer commandBuffer, VkImage srcImage, VkIm
     params.regionCount = regionCount;
     params.pRegions = pRegions;
     params.filter = filter;
-    UNIX_CALL(vkCmdBlitImage, &params);
+    UNIX_CALL_PERF(vkCmdBlitImage, &params);
 }
 
 void WINAPI vkCmdBlitImage2(VkCommandBuffer commandBuffer, const VkBlitImageInfo2 *pBlitImageInfo)
@@ -661,7 +661,7 @@ void WINAPI vkCmdBlitImage2(VkCommandBuffer commandBuffer, const VkBlitImageInfo
     struct vkCmdBlitImage2_params params;
     params.commandBuffer = commandBuffer;
     params.pBlitImageInfo = pBlitImageInfo;
-    UNIX_CALL(vkCmdBlitImage2, &params);
+    UNIX_CALL_PERF(vkCmdBlitImage2, &params);
 }
 
 void WINAPI vkCmdBlitImage2KHR(VkCommandBuffer commandBuffer, const VkBlitImageInfo2 *pBlitImageInfo)
@@ -669,7 +669,7 @@ void WINAPI vkCmdBlitImage2KHR(VkCommandBuffer commandBuffer, const VkBlitImageI
     struct vkCmdBlitImage2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pBlitImageInfo = pBlitImageInfo;
-    UNIX_CALL(vkCmdBlitImage2KHR, &params);
+    UNIX_CALL_PERF(vkCmdBlitImage2KHR, &params);
 }
 
 void WINAPI vkCmdBuildAccelerationStructureNV(VkCommandBuffer commandBuffer, const VkAccelerationStructureInfoNV *pInfo, VkBuffer instanceData, VkDeviceSize instanceOffset, VkBool32 update, VkAccelerationStructureNV dst, VkAccelerationStructureNV src, VkBuffer scratch, VkDeviceSize scratchOffset)
@@ -684,7 +684,7 @@ void WINAPI vkCmdBuildAccelerationStructureNV(VkCommandBuffer commandBuffer, con
     params.src = src;
     params.scratch = scratch;
     params.scratchOffset = scratchOffset;
-    UNIX_CALL(vkCmdBuildAccelerationStructureNV, &params);
+    UNIX_CALL_PERF(vkCmdBuildAccelerationStructureNV, &params);
 }
 
 void WINAPI vkCmdBuildAccelerationStructuresIndirectKHR(VkCommandBuffer commandBuffer, uint32_t infoCount, const VkAccelerationStructureBuildGeometryInfoKHR *pInfos, const VkDeviceAddress *pIndirectDeviceAddresses, const uint32_t *pIndirectStrides, const uint32_t * const*ppMaxPrimitiveCounts)
@@ -696,7 +696,7 @@ void WINAPI vkCmdBuildAccelerationStructuresIndirectKHR(VkCommandBuffer commandB
     params.pIndirectDeviceAddresses = pIndirectDeviceAddresses;
     params.pIndirectStrides = pIndirectStrides;
     params.ppMaxPrimitiveCounts = ppMaxPrimitiveCounts;
-    UNIX_CALL(vkCmdBuildAccelerationStructuresIndirectKHR, &params);
+    UNIX_CALL_PERF(vkCmdBuildAccelerationStructuresIndirectKHR, &params);
 }
 
 void WINAPI vkCmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t infoCount, const VkAccelerationStructureBuildGeometryInfoKHR *pInfos, const VkAccelerationStructureBuildRangeInfoKHR * const*ppBuildRangeInfos)
@@ -706,7 +706,7 @@ void WINAPI vkCmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, u
     params.infoCount = infoCount;
     params.pInfos = pInfos;
     params.ppBuildRangeInfos = ppBuildRangeInfos;
-    UNIX_CALL(vkCmdBuildAccelerationStructuresKHR, &params);
+    UNIX_CALL_PERF(vkCmdBuildAccelerationStructuresKHR, &params);
 }
 
 void WINAPI vkCmdBuildClusterAccelerationStructureIndirectNV(VkCommandBuffer commandBuffer, const VkClusterAccelerationStructureCommandsInfoNV *pCommandInfos)
@@ -714,7 +714,7 @@ void WINAPI vkCmdBuildClusterAccelerationStructureIndirectNV(VkCommandBuffer com
     struct vkCmdBuildClusterAccelerationStructureIndirectNV_params params;
     params.commandBuffer = commandBuffer;
     params.pCommandInfos = pCommandInfos;
-    UNIX_CALL(vkCmdBuildClusterAccelerationStructureIndirectNV, &params);
+    UNIX_CALL_PERF(vkCmdBuildClusterAccelerationStructureIndirectNV, &params);
 }
 
 void WINAPI vkCmdBuildMicromapsEXT(VkCommandBuffer commandBuffer, uint32_t infoCount, const VkMicromapBuildInfoEXT *pInfos)
@@ -723,7 +723,7 @@ void WINAPI vkCmdBuildMicromapsEXT(VkCommandBuffer commandBuffer, uint32_t infoC
     params.commandBuffer = commandBuffer;
     params.infoCount = infoCount;
     params.pInfos = pInfos;
-    UNIX_CALL(vkCmdBuildMicromapsEXT, &params);
+    UNIX_CALL_PERF(vkCmdBuildMicromapsEXT, &params);
 }
 
 void WINAPI vkCmdBuildPartitionedAccelerationStructuresNV(VkCommandBuffer commandBuffer, const VkBuildPartitionedAccelerationStructureInfoNV *pBuildInfo)
@@ -731,7 +731,7 @@ void WINAPI vkCmdBuildPartitionedAccelerationStructuresNV(VkCommandBuffer comman
     struct vkCmdBuildPartitionedAccelerationStructuresNV_params params;
     params.commandBuffer = commandBuffer;
     params.pBuildInfo = pBuildInfo;
-    UNIX_CALL(vkCmdBuildPartitionedAccelerationStructuresNV, &params);
+    UNIX_CALL_PERF(vkCmdBuildPartitionedAccelerationStructuresNV, &params);
 }
 
 void WINAPI vkCmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount, const VkClearAttachment *pAttachments, uint32_t rectCount, const VkClearRect *pRects)
@@ -742,7 +742,7 @@ void WINAPI vkCmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attach
     params.pAttachments = pAttachments;
     params.rectCount = rectCount;
     params.pRects = pRects;
-    UNIX_CALL(vkCmdClearAttachments, &params);
+    UNIX_CALL_PERF(vkCmdClearAttachments, &params);
 }
 
 void WINAPI vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout imageLayout, const VkClearColorValue *pColor, uint32_t rangeCount, const VkImageSubresourceRange *pRanges)
@@ -754,7 +754,7 @@ void WINAPI vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image, V
     params.pColor = pColor;
     params.rangeCount = rangeCount;
     params.pRanges = pRanges;
-    UNIX_CALL(vkCmdClearColorImage, &params);
+    UNIX_CALL_PERF(vkCmdClearColorImage, &params);
 }
 
 void WINAPI vkCmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout imageLayout, const VkClearDepthStencilValue *pDepthStencil, uint32_t rangeCount, const VkImageSubresourceRange *pRanges)
@@ -766,7 +766,7 @@ void WINAPI vkCmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage i
     params.pDepthStencil = pDepthStencil;
     params.rangeCount = rangeCount;
     params.pRanges = pRanges;
-    UNIX_CALL(vkCmdClearDepthStencilImage, &params);
+    UNIX_CALL_PERF(vkCmdClearDepthStencilImage, &params);
 }
 
 void WINAPI vkCmdControlVideoCodingKHR(VkCommandBuffer commandBuffer, const VkVideoCodingControlInfoKHR *pCodingControlInfo)
@@ -774,7 +774,7 @@ void WINAPI vkCmdControlVideoCodingKHR(VkCommandBuffer commandBuffer, const VkVi
     struct vkCmdControlVideoCodingKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCodingControlInfo = pCodingControlInfo;
-    UNIX_CALL(vkCmdControlVideoCodingKHR, &params);
+    UNIX_CALL_PERF(vkCmdControlVideoCodingKHR, &params);
 }
 
 void WINAPI vkCmdConvertCooperativeVectorMatrixEXT(VkCommandBuffer commandBuffer, uint32_t infoCount, const VkConvertCooperativeVectorMatrixInfoEXT *pInfos)
@@ -783,7 +783,7 @@ void WINAPI vkCmdConvertCooperativeVectorMatrixEXT(VkCommandBuffer commandBuffer
     params.commandBuffer = commandBuffer;
     params.infoCount = infoCount;
     params.pInfos = pInfos;
-    UNIX_CALL(vkCmdConvertCooperativeVectorMatrixEXT, &params);
+    UNIX_CALL_PERF(vkCmdConvertCooperativeVectorMatrixEXT, &params);
 }
 
 void WINAPI vkCmdConvertCooperativeVectorMatrixNV(VkCommandBuffer commandBuffer, uint32_t infoCount, const VkConvertCooperativeVectorMatrixInfoEXT *pInfos)
@@ -792,7 +792,7 @@ void WINAPI vkCmdConvertCooperativeVectorMatrixNV(VkCommandBuffer commandBuffer,
     params.commandBuffer = commandBuffer;
     params.infoCount = infoCount;
     params.pInfos = pInfos;
-    UNIX_CALL(vkCmdConvertCooperativeVectorMatrixNV, &params);
+    UNIX_CALL_PERF(vkCmdConvertCooperativeVectorMatrixNV, &params);
 }
 
 void WINAPI vkCmdCopyAccelerationStructureKHR(VkCommandBuffer commandBuffer, const VkCopyAccelerationStructureInfoKHR *pInfo)
@@ -800,7 +800,7 @@ void WINAPI vkCmdCopyAccelerationStructureKHR(VkCommandBuffer commandBuffer, con
     struct vkCmdCopyAccelerationStructureKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdCopyAccelerationStructureKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyAccelerationStructureKHR, &params);
 }
 
 void WINAPI vkCmdCopyAccelerationStructureNV(VkCommandBuffer commandBuffer, VkAccelerationStructureNV dst, VkAccelerationStructureNV src, VkCopyAccelerationStructureModeKHR mode)
@@ -810,7 +810,7 @@ void WINAPI vkCmdCopyAccelerationStructureNV(VkCommandBuffer commandBuffer, VkAc
     params.dst = dst;
     params.src = src;
     params.mode = mode;
-    UNIX_CALL(vkCmdCopyAccelerationStructureNV, &params);
+    UNIX_CALL_PERF(vkCmdCopyAccelerationStructureNV, &params);
 }
 
 void WINAPI vkCmdCopyAccelerationStructureToMemoryKHR(VkCommandBuffer commandBuffer, const VkCopyAccelerationStructureToMemoryInfoKHR *pInfo)
@@ -818,7 +818,7 @@ void WINAPI vkCmdCopyAccelerationStructureToMemoryKHR(VkCommandBuffer commandBuf
     struct vkCmdCopyAccelerationStructureToMemoryKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdCopyAccelerationStructureToMemoryKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyAccelerationStructureToMemoryKHR, &params);
 }
 
 void WINAPI vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBuffer dstBuffer, uint32_t regionCount, const VkBufferCopy *pRegions)
@@ -829,7 +829,7 @@ void WINAPI vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, V
     params.dstBuffer = dstBuffer;
     params.regionCount = regionCount;
     params.pRegions = pRegions;
-    UNIX_CALL(vkCmdCopyBuffer, &params);
+    UNIX_CALL_PERF(vkCmdCopyBuffer, &params);
 }
 
 void WINAPI vkCmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCopyBufferInfo)
@@ -837,7 +837,7 @@ void WINAPI vkCmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferIn
     struct vkCmdCopyBuffer2_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyBufferInfo = pCopyBufferInfo;
-    UNIX_CALL(vkCmdCopyBuffer2, &params);
+    UNIX_CALL_PERF(vkCmdCopyBuffer2, &params);
 }
 
 void WINAPI vkCmdCopyBuffer2KHR(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCopyBufferInfo)
@@ -845,7 +845,7 @@ void WINAPI vkCmdCopyBuffer2KHR(VkCommandBuffer commandBuffer, const VkCopyBuffe
     struct vkCmdCopyBuffer2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyBufferInfo = pCopyBufferInfo;
-    UNIX_CALL(vkCmdCopyBuffer2KHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyBuffer2KHR, &params);
 }
 
 void WINAPI vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount, const VkBufferImageCopy *pRegions)
@@ -857,7 +857,7 @@ void WINAPI vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBu
     params.dstImageLayout = dstImageLayout;
     params.regionCount = regionCount;
     params.pRegions = pRegions;
-    UNIX_CALL(vkCmdCopyBufferToImage, &params);
+    UNIX_CALL_PERF(vkCmdCopyBufferToImage, &params);
 }
 
 void WINAPI vkCmdCopyBufferToImage2(VkCommandBuffer commandBuffer, const VkCopyBufferToImageInfo2 *pCopyBufferToImageInfo)
@@ -865,7 +865,7 @@ void WINAPI vkCmdCopyBufferToImage2(VkCommandBuffer commandBuffer, const VkCopyB
     struct vkCmdCopyBufferToImage2_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyBufferToImageInfo = pCopyBufferToImageInfo;
-    UNIX_CALL(vkCmdCopyBufferToImage2, &params);
+    UNIX_CALL_PERF(vkCmdCopyBufferToImage2, &params);
 }
 
 void WINAPI vkCmdCopyBufferToImage2KHR(VkCommandBuffer commandBuffer, const VkCopyBufferToImageInfo2 *pCopyBufferToImageInfo)
@@ -873,7 +873,7 @@ void WINAPI vkCmdCopyBufferToImage2KHR(VkCommandBuffer commandBuffer, const VkCo
     struct vkCmdCopyBufferToImage2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyBufferToImageInfo = pCopyBufferToImageInfo;
-    UNIX_CALL(vkCmdCopyBufferToImage2KHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyBufferToImage2KHR, &params);
 }
 
 void WINAPI vkCmdCopyGpaSessionResultsAMD(VkCommandBuffer commandBuffer, VkGpaSessionAMD gpaSession)
@@ -881,7 +881,7 @@ void WINAPI vkCmdCopyGpaSessionResultsAMD(VkCommandBuffer commandBuffer, VkGpaSe
     struct vkCmdCopyGpaSessionResultsAMD_params params;
     params.commandBuffer = commandBuffer;
     params.gpaSession = gpaSession;
-    UNIX_CALL(vkCmdCopyGpaSessionResultsAMD, &params);
+    UNIX_CALL_PERF(vkCmdCopyGpaSessionResultsAMD, &params);
 }
 
 void WINAPI vkCmdCopyImage(VkCommandBuffer commandBuffer, VkImage srcImage, VkImageLayout srcImageLayout, VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount, const VkImageCopy *pRegions)
@@ -894,7 +894,7 @@ void WINAPI vkCmdCopyImage(VkCommandBuffer commandBuffer, VkImage srcImage, VkIm
     params.dstImageLayout = dstImageLayout;
     params.regionCount = regionCount;
     params.pRegions = pRegions;
-    UNIX_CALL(vkCmdCopyImage, &params);
+    UNIX_CALL_PERF(vkCmdCopyImage, &params);
 }
 
 void WINAPI vkCmdCopyImage2(VkCommandBuffer commandBuffer, const VkCopyImageInfo2 *pCopyImageInfo)
@@ -902,7 +902,7 @@ void WINAPI vkCmdCopyImage2(VkCommandBuffer commandBuffer, const VkCopyImageInfo
     struct vkCmdCopyImage2_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyImageInfo = pCopyImageInfo;
-    UNIX_CALL(vkCmdCopyImage2, &params);
+    UNIX_CALL_PERF(vkCmdCopyImage2, &params);
 }
 
 void WINAPI vkCmdCopyImage2KHR(VkCommandBuffer commandBuffer, const VkCopyImageInfo2 *pCopyImageInfo)
@@ -910,7 +910,7 @@ void WINAPI vkCmdCopyImage2KHR(VkCommandBuffer commandBuffer, const VkCopyImageI
     struct vkCmdCopyImage2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyImageInfo = pCopyImageInfo;
-    UNIX_CALL(vkCmdCopyImage2KHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyImage2KHR, &params);
 }
 
 void WINAPI vkCmdCopyImageToBuffer(VkCommandBuffer commandBuffer, VkImage srcImage, VkImageLayout srcImageLayout, VkBuffer dstBuffer, uint32_t regionCount, const VkBufferImageCopy *pRegions)
@@ -922,7 +922,7 @@ void WINAPI vkCmdCopyImageToBuffer(VkCommandBuffer commandBuffer, VkImage srcIma
     params.dstBuffer = dstBuffer;
     params.regionCount = regionCount;
     params.pRegions = pRegions;
-    UNIX_CALL(vkCmdCopyImageToBuffer, &params);
+    UNIX_CALL_PERF(vkCmdCopyImageToBuffer, &params);
 }
 
 void WINAPI vkCmdCopyImageToBuffer2(VkCommandBuffer commandBuffer, const VkCopyImageToBufferInfo2 *pCopyImageToBufferInfo)
@@ -930,7 +930,7 @@ void WINAPI vkCmdCopyImageToBuffer2(VkCommandBuffer commandBuffer, const VkCopyI
     struct vkCmdCopyImageToBuffer2_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyImageToBufferInfo = pCopyImageToBufferInfo;
-    UNIX_CALL(vkCmdCopyImageToBuffer2, &params);
+    UNIX_CALL_PERF(vkCmdCopyImageToBuffer2, &params);
 }
 
 void WINAPI vkCmdCopyImageToBuffer2KHR(VkCommandBuffer commandBuffer, const VkCopyImageToBufferInfo2 *pCopyImageToBufferInfo)
@@ -938,7 +938,7 @@ void WINAPI vkCmdCopyImageToBuffer2KHR(VkCommandBuffer commandBuffer, const VkCo
     struct vkCmdCopyImageToBuffer2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyImageToBufferInfo = pCopyImageToBufferInfo;
-    UNIX_CALL(vkCmdCopyImageToBuffer2KHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyImageToBuffer2KHR, &params);
 }
 
 void WINAPI vkCmdCopyImageToMemoryKHR(VkCommandBuffer commandBuffer, const VkCopyDeviceMemoryImageInfoKHR *pCopyMemoryInfo)
@@ -946,7 +946,7 @@ void WINAPI vkCmdCopyImageToMemoryKHR(VkCommandBuffer commandBuffer, const VkCop
     struct vkCmdCopyImageToMemoryKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyMemoryInfo = pCopyMemoryInfo;
-    UNIX_CALL(vkCmdCopyImageToMemoryKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyImageToMemoryKHR, &params);
 }
 
 void WINAPI vkCmdCopyMemoryIndirectKHR(VkCommandBuffer commandBuffer, const VkCopyMemoryIndirectInfoKHR *pCopyMemoryIndirectInfo)
@@ -954,7 +954,7 @@ void WINAPI vkCmdCopyMemoryIndirectKHR(VkCommandBuffer commandBuffer, const VkCo
     struct vkCmdCopyMemoryIndirectKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyMemoryIndirectInfo = pCopyMemoryIndirectInfo;
-    UNIX_CALL(vkCmdCopyMemoryIndirectKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyMemoryIndirectKHR, &params);
 }
 
 void WINAPI vkCmdCopyMemoryIndirectNV(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride)
@@ -964,7 +964,7 @@ void WINAPI vkCmdCopyMemoryIndirectNV(VkCommandBuffer commandBuffer, VkDeviceAdd
     params.copyBufferAddress = copyBufferAddress;
     params.copyCount = copyCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdCopyMemoryIndirectNV, &params);
+    UNIX_CALL_PERF(vkCmdCopyMemoryIndirectNV, &params);
 }
 
 void WINAPI vkCmdCopyMemoryKHR(VkCommandBuffer commandBuffer, const VkCopyDeviceMemoryInfoKHR *pCopyMemoryInfo)
@@ -972,7 +972,7 @@ void WINAPI vkCmdCopyMemoryKHR(VkCommandBuffer commandBuffer, const VkCopyDevice
     struct vkCmdCopyMemoryKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyMemoryInfo = pCopyMemoryInfo;
-    UNIX_CALL(vkCmdCopyMemoryKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyMemoryKHR, &params);
 }
 
 void WINAPI vkCmdCopyMemoryToAccelerationStructureKHR(VkCommandBuffer commandBuffer, const VkCopyMemoryToAccelerationStructureInfoKHR *pInfo)
@@ -980,7 +980,7 @@ void WINAPI vkCmdCopyMemoryToAccelerationStructureKHR(VkCommandBuffer commandBuf
     struct vkCmdCopyMemoryToAccelerationStructureKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdCopyMemoryToAccelerationStructureKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyMemoryToAccelerationStructureKHR, &params);
 }
 
 void WINAPI vkCmdCopyMemoryToImageIndirectKHR(VkCommandBuffer commandBuffer, const VkCopyMemoryToImageIndirectInfoKHR *pCopyMemoryToImageIndirectInfo)
@@ -988,7 +988,7 @@ void WINAPI vkCmdCopyMemoryToImageIndirectKHR(VkCommandBuffer commandBuffer, con
     struct vkCmdCopyMemoryToImageIndirectKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyMemoryToImageIndirectInfo = pCopyMemoryToImageIndirectInfo;
-    UNIX_CALL(vkCmdCopyMemoryToImageIndirectKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyMemoryToImageIndirectKHR, &params);
 }
 
 void WINAPI vkCmdCopyMemoryToImageIndirectNV(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride, VkImage dstImage, VkImageLayout dstImageLayout, const VkImageSubresourceLayers *pImageSubresources)
@@ -1001,7 +1001,7 @@ void WINAPI vkCmdCopyMemoryToImageIndirectNV(VkCommandBuffer commandBuffer, VkDe
     params.dstImage = dstImage;
     params.dstImageLayout = dstImageLayout;
     params.pImageSubresources = pImageSubresources;
-    UNIX_CALL(vkCmdCopyMemoryToImageIndirectNV, &params);
+    UNIX_CALL_PERF(vkCmdCopyMemoryToImageIndirectNV, &params);
 }
 
 void WINAPI vkCmdCopyMemoryToImageKHR(VkCommandBuffer commandBuffer, const VkCopyDeviceMemoryImageInfoKHR *pCopyMemoryInfo)
@@ -1009,7 +1009,7 @@ void WINAPI vkCmdCopyMemoryToImageKHR(VkCommandBuffer commandBuffer, const VkCop
     struct vkCmdCopyMemoryToImageKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyMemoryInfo = pCopyMemoryInfo;
-    UNIX_CALL(vkCmdCopyMemoryToImageKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyMemoryToImageKHR, &params);
 }
 
 void WINAPI vkCmdCopyMemoryToMicromapEXT(VkCommandBuffer commandBuffer, const VkCopyMemoryToMicromapInfoEXT *pInfo)
@@ -1017,7 +1017,7 @@ void WINAPI vkCmdCopyMemoryToMicromapEXT(VkCommandBuffer commandBuffer, const Vk
     struct vkCmdCopyMemoryToMicromapEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdCopyMemoryToMicromapEXT, &params);
+    UNIX_CALL_PERF(vkCmdCopyMemoryToMicromapEXT, &params);
 }
 
 void WINAPI vkCmdCopyMicromapEXT(VkCommandBuffer commandBuffer, const VkCopyMicromapInfoEXT *pInfo)
@@ -1025,7 +1025,7 @@ void WINAPI vkCmdCopyMicromapEXT(VkCommandBuffer commandBuffer, const VkCopyMicr
     struct vkCmdCopyMicromapEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdCopyMicromapEXT, &params);
+    UNIX_CALL_PERF(vkCmdCopyMicromapEXT, &params);
 }
 
 void WINAPI vkCmdCopyMicromapToMemoryEXT(VkCommandBuffer commandBuffer, const VkCopyMicromapToMemoryInfoEXT *pInfo)
@@ -1033,7 +1033,7 @@ void WINAPI vkCmdCopyMicromapToMemoryEXT(VkCommandBuffer commandBuffer, const Vk
     struct vkCmdCopyMicromapToMemoryEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdCopyMicromapToMemoryEXT, &params);
+    UNIX_CALL_PERF(vkCmdCopyMicromapToMemoryEXT, &params);
 }
 
 void WINAPI vkCmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount, VkBuffer dstBuffer, VkDeviceSize dstOffset, VkDeviceSize stride, VkQueryResultFlags flags)
@@ -1047,7 +1047,7 @@ void WINAPI vkCmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool
     params.dstOffset = dstOffset;
     params.stride = stride;
     params.flags = flags;
-    UNIX_CALL(vkCmdCopyQueryPoolResults, &params);
+    UNIX_CALL_PERF(vkCmdCopyQueryPoolResults, &params);
 }
 
 void WINAPI vkCmdCopyQueryPoolResultsToMemoryKHR(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount, const VkStridedDeviceAddressRangeKHR *pDstRange, VkAddressCommandFlagsKHR dstFlags, VkQueryResultFlags queryResultFlags)
@@ -1060,7 +1060,7 @@ void WINAPI vkCmdCopyQueryPoolResultsToMemoryKHR(VkCommandBuffer commandBuffer, 
     params.pDstRange = pDstRange;
     params.dstFlags = dstFlags;
     params.queryResultFlags = queryResultFlags;
-    UNIX_CALL(vkCmdCopyQueryPoolResultsToMemoryKHR, &params);
+    UNIX_CALL_PERF(vkCmdCopyQueryPoolResultsToMemoryKHR, &params);
 }
 
 void WINAPI vkCmdCopyTensorARM(VkCommandBuffer commandBuffer, const VkCopyTensorInfoARM *pCopyTensorInfo)
@@ -1068,7 +1068,7 @@ void WINAPI vkCmdCopyTensorARM(VkCommandBuffer commandBuffer, const VkCopyTensor
     struct vkCmdCopyTensorARM_params params;
     params.commandBuffer = commandBuffer;
     params.pCopyTensorInfo = pCopyTensorInfo;
-    UNIX_CALL(vkCmdCopyTensorARM, &params);
+    UNIX_CALL_PERF(vkCmdCopyTensorARM, &params);
 }
 
 void WINAPI vkCmdCuLaunchKernelNVX(VkCommandBuffer commandBuffer, const VkCuLaunchInfoNVX *pLaunchInfo)
@@ -1076,7 +1076,7 @@ void WINAPI vkCmdCuLaunchKernelNVX(VkCommandBuffer commandBuffer, const VkCuLaun
     struct vkCmdCuLaunchKernelNVX_params params;
     params.commandBuffer = commandBuffer;
     params.pLaunchInfo = pLaunchInfo;
-    UNIX_CALL(vkCmdCuLaunchKernelNVX, &params);
+    UNIX_CALL_PERF(vkCmdCuLaunchKernelNVX, &params);
 }
 
 void WINAPI vkCmdDebugMarkerBeginEXT(VkCommandBuffer commandBuffer, const VkDebugMarkerMarkerInfoEXT *pMarkerInfo)
@@ -1084,14 +1084,14 @@ void WINAPI vkCmdDebugMarkerBeginEXT(VkCommandBuffer commandBuffer, const VkDebu
     struct vkCmdDebugMarkerBeginEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pMarkerInfo = pMarkerInfo;
-    UNIX_CALL(vkCmdDebugMarkerBeginEXT, &params);
+    UNIX_CALL_PERF(vkCmdDebugMarkerBeginEXT, &params);
 }
 
 void WINAPI vkCmdDebugMarkerEndEXT(VkCommandBuffer commandBuffer)
 {
     struct vkCmdDebugMarkerEndEXT_params params;
     params.commandBuffer = commandBuffer;
-    UNIX_CALL(vkCmdDebugMarkerEndEXT, &params);
+    UNIX_CALL_PERF(vkCmdDebugMarkerEndEXT, &params);
 }
 
 void WINAPI vkCmdDebugMarkerInsertEXT(VkCommandBuffer commandBuffer, const VkDebugMarkerMarkerInfoEXT *pMarkerInfo)
@@ -1099,7 +1099,7 @@ void WINAPI vkCmdDebugMarkerInsertEXT(VkCommandBuffer commandBuffer, const VkDeb
     struct vkCmdDebugMarkerInsertEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pMarkerInfo = pMarkerInfo;
-    UNIX_CALL(vkCmdDebugMarkerInsertEXT, &params);
+    UNIX_CALL_PERF(vkCmdDebugMarkerInsertEXT, &params);
 }
 
 void WINAPI vkCmdDecodeVideoKHR(VkCommandBuffer commandBuffer, const VkVideoDecodeInfoKHR *pDecodeInfo)
@@ -1107,7 +1107,7 @@ void WINAPI vkCmdDecodeVideoKHR(VkCommandBuffer commandBuffer, const VkVideoDeco
     struct vkCmdDecodeVideoKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pDecodeInfo = pDecodeInfo;
-    UNIX_CALL(vkCmdDecodeVideoKHR, &params);
+    UNIX_CALL_PERF(vkCmdDecodeVideoKHR, &params);
 }
 
 void WINAPI vkCmdDecompressMemoryEXT(VkCommandBuffer commandBuffer, const VkDecompressMemoryInfoEXT *pDecompressMemoryInfoEXT)
@@ -1115,7 +1115,7 @@ void WINAPI vkCmdDecompressMemoryEXT(VkCommandBuffer commandBuffer, const VkDeco
     struct vkCmdDecompressMemoryEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pDecompressMemoryInfoEXT = pDecompressMemoryInfoEXT;
-    UNIX_CALL(vkCmdDecompressMemoryEXT, &params);
+    UNIX_CALL_PERF(vkCmdDecompressMemoryEXT, &params);
 }
 
 void WINAPI vkCmdDecompressMemoryIndirectCountEXT(VkCommandBuffer commandBuffer, VkMemoryDecompressionMethodFlagsEXT decompressionMethod, VkDeviceAddress indirectCommandsAddress, VkDeviceAddress indirectCommandsCountAddress, uint32_t maxDecompressionCount, uint32_t stride)
@@ -1127,7 +1127,7 @@ void WINAPI vkCmdDecompressMemoryIndirectCountEXT(VkCommandBuffer commandBuffer,
     params.indirectCommandsCountAddress = indirectCommandsCountAddress;
     params.maxDecompressionCount = maxDecompressionCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDecompressMemoryIndirectCountEXT, &params);
+    UNIX_CALL_PERF(vkCmdDecompressMemoryIndirectCountEXT, &params);
 }
 
 void WINAPI vkCmdDecompressMemoryIndirectCountNV(VkCommandBuffer commandBuffer, VkDeviceAddress indirectCommandsAddress, VkDeviceAddress indirectCommandsCountAddress, uint32_t stride)
@@ -1137,7 +1137,7 @@ void WINAPI vkCmdDecompressMemoryIndirectCountNV(VkCommandBuffer commandBuffer, 
     params.indirectCommandsAddress = indirectCommandsAddress;
     params.indirectCommandsCountAddress = indirectCommandsCountAddress;
     params.stride = stride;
-    UNIX_CALL(vkCmdDecompressMemoryIndirectCountNV, &params);
+    UNIX_CALL_PERF(vkCmdDecompressMemoryIndirectCountNV, &params);
 }
 
 void WINAPI vkCmdDecompressMemoryNV(VkCommandBuffer commandBuffer, uint32_t decompressRegionCount, const VkDecompressMemoryRegionNV *pDecompressMemoryRegions)
@@ -1146,7 +1146,7 @@ void WINAPI vkCmdDecompressMemoryNV(VkCommandBuffer commandBuffer, uint32_t deco
     params.commandBuffer = commandBuffer;
     params.decompressRegionCount = decompressRegionCount;
     params.pDecompressMemoryRegions = pDecompressMemoryRegions;
-    UNIX_CALL(vkCmdDecompressMemoryNV, &params);
+    UNIX_CALL_PERF(vkCmdDecompressMemoryNV, &params);
 }
 
 void WINAPI vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
@@ -1156,7 +1156,7 @@ void WINAPI vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX, u
     params.groupCountX = groupCountX;
     params.groupCountY = groupCountY;
     params.groupCountZ = groupCountZ;
-    UNIX_CALL(vkCmdDispatch, &params);
+    UNIX_CALL_PERF(vkCmdDispatch, &params);
 }
 
 void WINAPI vkCmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX, uint32_t baseGroupY, uint32_t baseGroupZ, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
@@ -1169,7 +1169,7 @@ void WINAPI vkCmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX
     params.groupCountX = groupCountX;
     params.groupCountY = groupCountY;
     params.groupCountZ = groupCountZ;
-    UNIX_CALL(vkCmdDispatchBase, &params);
+    UNIX_CALL_PERF(vkCmdDispatchBase, &params);
 }
 
 void WINAPI vkCmdDispatchBaseKHR(VkCommandBuffer commandBuffer, uint32_t baseGroupX, uint32_t baseGroupY, uint32_t baseGroupZ, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
@@ -1182,7 +1182,7 @@ void WINAPI vkCmdDispatchBaseKHR(VkCommandBuffer commandBuffer, uint32_t baseGro
     params.groupCountX = groupCountX;
     params.groupCountY = groupCountY;
     params.groupCountZ = groupCountZ;
-    UNIX_CALL(vkCmdDispatchBaseKHR, &params);
+    UNIX_CALL_PERF(vkCmdDispatchBaseKHR, &params);
 }
 
 void WINAPI vkCmdDispatchDataGraphARM(VkCommandBuffer commandBuffer, VkDataGraphPipelineSessionARM session, const VkDataGraphPipelineDispatchInfoARM *pInfo)
@@ -1191,7 +1191,7 @@ void WINAPI vkCmdDispatchDataGraphARM(VkCommandBuffer commandBuffer, VkDataGraph
     params.commandBuffer = commandBuffer;
     params.session = session;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdDispatchDataGraphARM, &params);
+    UNIX_CALL_PERF(vkCmdDispatchDataGraphARM, &params);
 }
 
 void WINAPI vkCmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset)
@@ -1200,7 +1200,7 @@ void WINAPI vkCmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer
     params.commandBuffer = commandBuffer;
     params.buffer = buffer;
     params.offset = offset;
-    UNIX_CALL(vkCmdDispatchIndirect, &params);
+    UNIX_CALL_PERF(vkCmdDispatchIndirect, &params);
 }
 
 void WINAPI vkCmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer, const VkDispatchIndirect2InfoKHR *pInfo)
@@ -1208,7 +1208,7 @@ void WINAPI vkCmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer, const VkDis
     struct vkCmdDispatchIndirect2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdDispatchIndirect2KHR, &params);
+    UNIX_CALL_PERF(vkCmdDispatchIndirect2KHR, &params);
 }
 
 void WINAPI vkCmdDispatchTileQCOM(VkCommandBuffer commandBuffer, const VkDispatchTileInfoQCOM *pDispatchTileInfo)
@@ -1216,7 +1216,7 @@ void WINAPI vkCmdDispatchTileQCOM(VkCommandBuffer commandBuffer, const VkDispatc
     struct vkCmdDispatchTileQCOM_params params;
     params.commandBuffer = commandBuffer;
     params.pDispatchTileInfo = pDispatchTileInfo;
-    UNIX_CALL(vkCmdDispatchTileQCOM, &params);
+    UNIX_CALL_PERF(vkCmdDispatchTileQCOM, &params);
 }
 
 void WINAPI vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)
@@ -1227,7 +1227,7 @@ void WINAPI vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint3
     params.instanceCount = instanceCount;
     params.firstVertex = firstVertex;
     params.firstInstance = firstInstance;
-    UNIX_CALL(vkCmdDraw, &params);
+    UNIX_CALL_PERF(vkCmdDraw, &params);
 }
 
 void WINAPI vkCmdDrawClusterHUAWEI(VkCommandBuffer commandBuffer, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
@@ -1237,7 +1237,7 @@ void WINAPI vkCmdDrawClusterHUAWEI(VkCommandBuffer commandBuffer, uint32_t group
     params.groupCountX = groupCountX;
     params.groupCountY = groupCountY;
     params.groupCountZ = groupCountZ;
-    UNIX_CALL(vkCmdDrawClusterHUAWEI, &params);
+    UNIX_CALL_PERF(vkCmdDrawClusterHUAWEI, &params);
 }
 
 void WINAPI vkCmdDrawClusterIndirectHUAWEI(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset)
@@ -1246,7 +1246,7 @@ void WINAPI vkCmdDrawClusterIndirectHUAWEI(VkCommandBuffer commandBuffer, VkBuff
     params.commandBuffer = commandBuffer;
     params.buffer = buffer;
     params.offset = offset;
-    UNIX_CALL(vkCmdDrawClusterIndirectHUAWEI, &params);
+    UNIX_CALL_PERF(vkCmdDrawClusterIndirectHUAWEI, &params);
 }
 
 void WINAPI vkCmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance)
@@ -1258,7 +1258,7 @@ void WINAPI vkCmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
     params.firstIndex = firstIndex;
     params.vertexOffset = vertexOffset;
     params.firstInstance = firstInstance;
-    UNIX_CALL(vkCmdDrawIndexed, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndexed, &params);
 }
 
 void WINAPI vkCmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride)
@@ -1269,7 +1269,7 @@ void WINAPI vkCmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer buf
     params.offset = offset;
     params.drawCount = drawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawIndexedIndirect, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndexedIndirect, &params);
 }
 
 void WINAPI vkCmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer, const VkDrawIndirect2InfoKHR *pInfo)
@@ -1277,7 +1277,7 @@ void WINAPI vkCmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer, const Vk
     struct vkCmdDrawIndexedIndirect2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdDrawIndexedIndirect2KHR, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndexedIndirect2KHR, &params);
 }
 
 void WINAPI vkCmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkBuffer countBuffer, VkDeviceSize countBufferOffset, uint32_t maxDrawCount, uint32_t stride)
@@ -1290,7 +1290,7 @@ void WINAPI vkCmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer, VkBuffe
     params.countBufferOffset = countBufferOffset;
     params.maxDrawCount = maxDrawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawIndexedIndirectCount, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndexedIndirectCount, &params);
 }
 
 void WINAPI vkCmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer, const VkDrawIndirectCount2InfoKHR *pInfo)
@@ -1298,7 +1298,7 @@ void WINAPI vkCmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer, con
     struct vkCmdDrawIndexedIndirectCount2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdDrawIndexedIndirectCount2KHR, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndexedIndirectCount2KHR, &params);
 }
 
 void WINAPI vkCmdDrawIndexedIndirectCountAMD(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkBuffer countBuffer, VkDeviceSize countBufferOffset, uint32_t maxDrawCount, uint32_t stride)
@@ -1311,7 +1311,7 @@ void WINAPI vkCmdDrawIndexedIndirectCountAMD(VkCommandBuffer commandBuffer, VkBu
     params.countBufferOffset = countBufferOffset;
     params.maxDrawCount = maxDrawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawIndexedIndirectCountAMD, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndexedIndirectCountAMD, &params);
 }
 
 void WINAPI vkCmdDrawIndexedIndirectCountKHR(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkBuffer countBuffer, VkDeviceSize countBufferOffset, uint32_t maxDrawCount, uint32_t stride)
@@ -1324,7 +1324,7 @@ void WINAPI vkCmdDrawIndexedIndirectCountKHR(VkCommandBuffer commandBuffer, VkBu
     params.countBufferOffset = countBufferOffset;
     params.maxDrawCount = maxDrawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawIndexedIndirectCountKHR, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndexedIndirectCountKHR, &params);
 }
 
 void WINAPI vkCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride)
@@ -1335,7 +1335,7 @@ void WINAPI vkCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, Vk
     params.offset = offset;
     params.drawCount = drawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawIndirect, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndirect, &params);
 }
 
 void WINAPI vkCmdDrawIndirect2KHR(VkCommandBuffer commandBuffer, const VkDrawIndirect2InfoKHR *pInfo)
@@ -1343,7 +1343,7 @@ void WINAPI vkCmdDrawIndirect2KHR(VkCommandBuffer commandBuffer, const VkDrawInd
     struct vkCmdDrawIndirect2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdDrawIndirect2KHR, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndirect2KHR, &params);
 }
 
 void WINAPI vkCmdDrawIndirectByteCount2EXT(VkCommandBuffer commandBuffer, uint32_t instanceCount, uint32_t firstInstance, const VkBindTransformFeedbackBuffer2InfoEXT *pCounterInfo, uint32_t counterOffset, uint32_t vertexStride)
@@ -1355,7 +1355,7 @@ void WINAPI vkCmdDrawIndirectByteCount2EXT(VkCommandBuffer commandBuffer, uint32
     params.pCounterInfo = pCounterInfo;
     params.counterOffset = counterOffset;
     params.vertexStride = vertexStride;
-    UNIX_CALL(vkCmdDrawIndirectByteCount2EXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndirectByteCount2EXT, &params);
 }
 
 void WINAPI vkCmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer, uint32_t instanceCount, uint32_t firstInstance, VkBuffer counterBuffer, VkDeviceSize counterBufferOffset, uint32_t counterOffset, uint32_t vertexStride)
@@ -1368,7 +1368,7 @@ void WINAPI vkCmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer, uint32_
     params.counterBufferOffset = counterBufferOffset;
     params.counterOffset = counterOffset;
     params.vertexStride = vertexStride;
-    UNIX_CALL(vkCmdDrawIndirectByteCountEXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndirectByteCountEXT, &params);
 }
 
 void WINAPI vkCmdDrawIndirectCount(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkBuffer countBuffer, VkDeviceSize countBufferOffset, uint32_t maxDrawCount, uint32_t stride)
@@ -1381,7 +1381,7 @@ void WINAPI vkCmdDrawIndirectCount(VkCommandBuffer commandBuffer, VkBuffer buffe
     params.countBufferOffset = countBufferOffset;
     params.maxDrawCount = maxDrawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawIndirectCount, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndirectCount, &params);
 }
 
 void WINAPI vkCmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer, const VkDrawIndirectCount2InfoKHR *pInfo)
@@ -1389,7 +1389,7 @@ void WINAPI vkCmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer, const VkDr
     struct vkCmdDrawIndirectCount2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdDrawIndirectCount2KHR, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndirectCount2KHR, &params);
 }
 
 void WINAPI vkCmdDrawIndirectCountAMD(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkBuffer countBuffer, VkDeviceSize countBufferOffset, uint32_t maxDrawCount, uint32_t stride)
@@ -1402,7 +1402,7 @@ void WINAPI vkCmdDrawIndirectCountAMD(VkCommandBuffer commandBuffer, VkBuffer bu
     params.countBufferOffset = countBufferOffset;
     params.maxDrawCount = maxDrawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawIndirectCountAMD, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndirectCountAMD, &params);
 }
 
 void WINAPI vkCmdDrawIndirectCountKHR(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkBuffer countBuffer, VkDeviceSize countBufferOffset, uint32_t maxDrawCount, uint32_t stride)
@@ -1415,7 +1415,7 @@ void WINAPI vkCmdDrawIndirectCountKHR(VkCommandBuffer commandBuffer, VkBuffer bu
     params.countBufferOffset = countBufferOffset;
     params.maxDrawCount = maxDrawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawIndirectCountKHR, &params);
+    UNIX_CALL_PERF(vkCmdDrawIndirectCountKHR, &params);
 }
 
 void WINAPI vkCmdDrawMeshTasksEXT(VkCommandBuffer commandBuffer, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
@@ -1425,7 +1425,7 @@ void WINAPI vkCmdDrawMeshTasksEXT(VkCommandBuffer commandBuffer, uint32_t groupC
     params.groupCountX = groupCountX;
     params.groupCountY = groupCountY;
     params.groupCountZ = groupCountZ;
-    UNIX_CALL(vkCmdDrawMeshTasksEXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawMeshTasksEXT, &params);
 }
 
 void WINAPI vkCmdDrawMeshTasksIndirect2EXT(VkCommandBuffer commandBuffer, const VkDrawIndirect2InfoKHR *pInfo)
@@ -1433,7 +1433,7 @@ void WINAPI vkCmdDrawMeshTasksIndirect2EXT(VkCommandBuffer commandBuffer, const 
     struct vkCmdDrawMeshTasksIndirect2EXT_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdDrawMeshTasksIndirect2EXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawMeshTasksIndirect2EXT, &params);
 }
 
 void WINAPI vkCmdDrawMeshTasksIndirectCount2EXT(VkCommandBuffer commandBuffer, const VkDrawIndirectCount2InfoKHR *pInfo)
@@ -1441,7 +1441,7 @@ void WINAPI vkCmdDrawMeshTasksIndirectCount2EXT(VkCommandBuffer commandBuffer, c
     struct vkCmdDrawMeshTasksIndirectCount2EXT_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdDrawMeshTasksIndirectCount2EXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawMeshTasksIndirectCount2EXT, &params);
 }
 
 void WINAPI vkCmdDrawMeshTasksIndirectCountEXT(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkBuffer countBuffer, VkDeviceSize countBufferOffset, uint32_t maxDrawCount, uint32_t stride)
@@ -1454,7 +1454,7 @@ void WINAPI vkCmdDrawMeshTasksIndirectCountEXT(VkCommandBuffer commandBuffer, Vk
     params.countBufferOffset = countBufferOffset;
     params.maxDrawCount = maxDrawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawMeshTasksIndirectCountEXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawMeshTasksIndirectCountEXT, &params);
 }
 
 void WINAPI vkCmdDrawMeshTasksIndirectCountNV(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, VkBuffer countBuffer, VkDeviceSize countBufferOffset, uint32_t maxDrawCount, uint32_t stride)
@@ -1467,7 +1467,7 @@ void WINAPI vkCmdDrawMeshTasksIndirectCountNV(VkCommandBuffer commandBuffer, VkB
     params.countBufferOffset = countBufferOffset;
     params.maxDrawCount = maxDrawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawMeshTasksIndirectCountNV, &params);
+    UNIX_CALL_PERF(vkCmdDrawMeshTasksIndirectCountNV, &params);
 }
 
 void WINAPI vkCmdDrawMeshTasksIndirectEXT(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride)
@@ -1478,7 +1478,7 @@ void WINAPI vkCmdDrawMeshTasksIndirectEXT(VkCommandBuffer commandBuffer, VkBuffe
     params.offset = offset;
     params.drawCount = drawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawMeshTasksIndirectEXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawMeshTasksIndirectEXT, &params);
 }
 
 void WINAPI vkCmdDrawMeshTasksIndirectNV(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride)
@@ -1489,7 +1489,7 @@ void WINAPI vkCmdDrawMeshTasksIndirectNV(VkCommandBuffer commandBuffer, VkBuffer
     params.offset = offset;
     params.drawCount = drawCount;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawMeshTasksIndirectNV, &params);
+    UNIX_CALL_PERF(vkCmdDrawMeshTasksIndirectNV, &params);
 }
 
 void WINAPI vkCmdDrawMeshTasksNV(VkCommandBuffer commandBuffer, uint32_t taskCount, uint32_t firstTask)
@@ -1498,7 +1498,7 @@ void WINAPI vkCmdDrawMeshTasksNV(VkCommandBuffer commandBuffer, uint32_t taskCou
     params.commandBuffer = commandBuffer;
     params.taskCount = taskCount;
     params.firstTask = firstTask;
-    UNIX_CALL(vkCmdDrawMeshTasksNV, &params);
+    UNIX_CALL_PERF(vkCmdDrawMeshTasksNV, &params);
 }
 
 void WINAPI vkCmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount, const VkMultiDrawInfoEXT *pVertexInfo, uint32_t instanceCount, uint32_t firstInstance, uint32_t stride)
@@ -1510,7 +1510,7 @@ void WINAPI vkCmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
     params.instanceCount = instanceCount;
     params.firstInstance = firstInstance;
     params.stride = stride;
-    UNIX_CALL(vkCmdDrawMultiEXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawMultiEXT, &params);
 }
 
 void WINAPI vkCmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t drawCount, const VkMultiDrawIndexedInfoEXT *pIndexInfo, uint32_t instanceCount, uint32_t firstInstance, uint32_t stride, const int32_t *pVertexOffset)
@@ -1523,7 +1523,7 @@ void WINAPI vkCmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t dra
     params.firstInstance = firstInstance;
     params.stride = stride;
     params.pVertexOffset = pVertexOffset;
-    UNIX_CALL(vkCmdDrawMultiIndexedEXT, &params);
+    UNIX_CALL_PERF(vkCmdDrawMultiIndexedEXT, &params);
 }
 
 void WINAPI vkCmdEncodeVideoKHR(VkCommandBuffer commandBuffer, const VkVideoEncodeInfoKHR *pEncodeInfo)
@@ -1531,21 +1531,21 @@ void WINAPI vkCmdEncodeVideoKHR(VkCommandBuffer commandBuffer, const VkVideoEnco
     struct vkCmdEncodeVideoKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pEncodeInfo = pEncodeInfo;
-    UNIX_CALL(vkCmdEncodeVideoKHR, &params);
+    UNIX_CALL_PERF(vkCmdEncodeVideoKHR, &params);
 }
 
 void WINAPI vkCmdEndConditionalRenderingEXT(VkCommandBuffer commandBuffer)
 {
     struct vkCmdEndConditionalRenderingEXT_params params;
     params.commandBuffer = commandBuffer;
-    UNIX_CALL(vkCmdEndConditionalRenderingEXT, &params);
+    UNIX_CALL_PERF(vkCmdEndConditionalRenderingEXT, &params);
 }
 
 void WINAPI vkCmdEndDebugUtilsLabelEXT(VkCommandBuffer commandBuffer)
 {
     struct vkCmdEndDebugUtilsLabelEXT_params params;
     params.commandBuffer = commandBuffer;
-    UNIX_CALL(vkCmdEndDebugUtilsLabelEXT, &params);
+    UNIX_CALL_PERF(vkCmdEndDebugUtilsLabelEXT, &params);
 }
 
 void WINAPI vkCmdEndGpaSampleAMD(VkCommandBuffer commandBuffer, VkGpaSessionAMD gpaSession, uint32_t sampleID)
@@ -1554,7 +1554,7 @@ void WINAPI vkCmdEndGpaSampleAMD(VkCommandBuffer commandBuffer, VkGpaSessionAMD 
     params.commandBuffer = commandBuffer;
     params.gpaSession = gpaSession;
     params.sampleID = sampleID;
-    UNIX_CALL(vkCmdEndGpaSampleAMD, &params);
+    UNIX_CALL_PERF(vkCmdEndGpaSampleAMD, &params);
 }
 
 VkResult WINAPI vkCmdEndGpaSessionAMD(VkCommandBuffer commandBuffer, VkGpaSessionAMD gpaSession)
@@ -1571,7 +1571,7 @@ void WINAPI vkCmdEndPerTileExecutionQCOM(VkCommandBuffer commandBuffer, const Vk
     struct vkCmdEndPerTileExecutionQCOM_params params;
     params.commandBuffer = commandBuffer;
     params.pPerTileEndInfo = pPerTileEndInfo;
-    UNIX_CALL(vkCmdEndPerTileExecutionQCOM, &params);
+    UNIX_CALL_PERF(vkCmdEndPerTileExecutionQCOM, &params);
 }
 
 void WINAPI vkCmdEndQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t query)
@@ -1580,7 +1580,7 @@ void WINAPI vkCmdEndQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool, 
     params.commandBuffer = commandBuffer;
     params.queryPool = queryPool;
     params.query = query;
-    UNIX_CALL(vkCmdEndQuery, &params);
+    UNIX_CALL_PERF(vkCmdEndQuery, &params);
 }
 
 void WINAPI vkCmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t query, uint32_t index)
@@ -1590,14 +1590,14 @@ void WINAPI vkCmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool q
     params.queryPool = queryPool;
     params.query = query;
     params.index = index;
-    UNIX_CALL(vkCmdEndQueryIndexedEXT, &params);
+    UNIX_CALL_PERF(vkCmdEndQueryIndexedEXT, &params);
 }
 
 void WINAPI vkCmdEndRenderPass(VkCommandBuffer commandBuffer)
 {
     struct vkCmdEndRenderPass_params params;
     params.commandBuffer = commandBuffer;
-    UNIX_CALL(vkCmdEndRenderPass, &params);
+    UNIX_CALL_PERF(vkCmdEndRenderPass, &params);
 }
 
 void WINAPI vkCmdEndRenderPass2(VkCommandBuffer commandBuffer, const VkSubpassEndInfo *pSubpassEndInfo)
@@ -1605,7 +1605,7 @@ void WINAPI vkCmdEndRenderPass2(VkCommandBuffer commandBuffer, const VkSubpassEn
     struct vkCmdEndRenderPass2_params params;
     params.commandBuffer = commandBuffer;
     params.pSubpassEndInfo = pSubpassEndInfo;
-    UNIX_CALL(vkCmdEndRenderPass2, &params);
+    UNIX_CALL_PERF(vkCmdEndRenderPass2, &params);
 }
 
 void WINAPI vkCmdEndRenderPass2KHR(VkCommandBuffer commandBuffer, const VkSubpassEndInfo *pSubpassEndInfo)
@@ -1613,14 +1613,14 @@ void WINAPI vkCmdEndRenderPass2KHR(VkCommandBuffer commandBuffer, const VkSubpas
     struct vkCmdEndRenderPass2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pSubpassEndInfo = pSubpassEndInfo;
-    UNIX_CALL(vkCmdEndRenderPass2KHR, &params);
+    UNIX_CALL_PERF(vkCmdEndRenderPass2KHR, &params);
 }
 
 void WINAPI vkCmdEndRendering(VkCommandBuffer commandBuffer)
 {
     struct vkCmdEndRendering_params params;
     params.commandBuffer = commandBuffer;
-    UNIX_CALL(vkCmdEndRendering, &params);
+    UNIX_CALL_PERF(vkCmdEndRendering, &params);
 }
 
 void WINAPI vkCmdEndRendering2EXT(VkCommandBuffer commandBuffer, const VkRenderingEndInfoKHR *pRenderingEndInfo)
@@ -1628,7 +1628,7 @@ void WINAPI vkCmdEndRendering2EXT(VkCommandBuffer commandBuffer, const VkRenderi
     struct vkCmdEndRendering2EXT_params params;
     params.commandBuffer = commandBuffer;
     params.pRenderingEndInfo = pRenderingEndInfo;
-    UNIX_CALL(vkCmdEndRendering2EXT, &params);
+    UNIX_CALL_PERF(vkCmdEndRendering2EXT, &params);
 }
 
 void WINAPI vkCmdEndRendering2KHR(VkCommandBuffer commandBuffer, const VkRenderingEndInfoKHR *pRenderingEndInfo)
@@ -1636,21 +1636,21 @@ void WINAPI vkCmdEndRendering2KHR(VkCommandBuffer commandBuffer, const VkRenderi
     struct vkCmdEndRendering2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pRenderingEndInfo = pRenderingEndInfo;
-    UNIX_CALL(vkCmdEndRendering2KHR, &params);
+    UNIX_CALL_PERF(vkCmdEndRendering2KHR, &params);
 }
 
 void WINAPI vkCmdEndRenderingKHR(VkCommandBuffer commandBuffer)
 {
     struct vkCmdEndRenderingKHR_params params;
     params.commandBuffer = commandBuffer;
-    UNIX_CALL(vkCmdEndRenderingKHR, &params);
+    UNIX_CALL_PERF(vkCmdEndRenderingKHR, &params);
 }
 
 void WINAPI vkCmdEndShaderInstrumentationARM(VkCommandBuffer commandBuffer)
 {
     struct vkCmdEndShaderInstrumentationARM_params params;
     params.commandBuffer = commandBuffer;
-    UNIX_CALL(vkCmdEndShaderInstrumentationARM, &params);
+    UNIX_CALL_PERF(vkCmdEndShaderInstrumentationARM, &params);
 }
 
 void WINAPI vkCmdEndTransformFeedback2EXT(VkCommandBuffer commandBuffer, uint32_t firstCounterRange, uint32_t counterRangeCount, const VkBindTransformFeedbackBuffer2InfoEXT *pCounterInfos)
@@ -1660,7 +1660,7 @@ void WINAPI vkCmdEndTransformFeedback2EXT(VkCommandBuffer commandBuffer, uint32_
     params.firstCounterRange = firstCounterRange;
     params.counterRangeCount = counterRangeCount;
     params.pCounterInfos = pCounterInfos;
-    UNIX_CALL(vkCmdEndTransformFeedback2EXT, &params);
+    UNIX_CALL_PERF(vkCmdEndTransformFeedback2EXT, &params);
 }
 
 void WINAPI vkCmdEndTransformFeedbackEXT(VkCommandBuffer commandBuffer, uint32_t firstCounterBuffer, uint32_t counterBufferCount, const VkBuffer *pCounterBuffers, const VkDeviceSize *pCounterBufferOffsets)
@@ -1671,7 +1671,7 @@ void WINAPI vkCmdEndTransformFeedbackEXT(VkCommandBuffer commandBuffer, uint32_t
     params.counterBufferCount = counterBufferCount;
     params.pCounterBuffers = pCounterBuffers;
     params.pCounterBufferOffsets = pCounterBufferOffsets;
-    UNIX_CALL(vkCmdEndTransformFeedbackEXT, &params);
+    UNIX_CALL_PERF(vkCmdEndTransformFeedbackEXT, &params);
 }
 
 void WINAPI vkCmdEndVideoCodingKHR(VkCommandBuffer commandBuffer, const VkVideoEndCodingInfoKHR *pEndCodingInfo)
@@ -1679,7 +1679,7 @@ void WINAPI vkCmdEndVideoCodingKHR(VkCommandBuffer commandBuffer, const VkVideoE
     struct vkCmdEndVideoCodingKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pEndCodingInfo = pEndCodingInfo;
-    UNIX_CALL(vkCmdEndVideoCodingKHR, &params);
+    UNIX_CALL_PERF(vkCmdEndVideoCodingKHR, &params);
 }
 
 void WINAPI vkCmdExecuteCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferCount, const VkCommandBuffer *pCommandBuffers)
@@ -1688,7 +1688,7 @@ void WINAPI vkCmdExecuteCommands(VkCommandBuffer commandBuffer, uint32_t command
     params.commandBuffer = commandBuffer;
     params.commandBufferCount = commandBufferCount;
     params.pCommandBuffers = pCommandBuffers;
-    UNIX_CALL(vkCmdExecuteCommands, &params);
+    UNIX_CALL_PERF(vkCmdExecuteCommands, &params);
 }
 
 void WINAPI vkCmdExecuteGeneratedCommandsEXT(VkCommandBuffer commandBuffer, VkBool32 isPreprocessed, const VkGeneratedCommandsInfoEXT *pGeneratedCommandsInfo)
@@ -1697,7 +1697,7 @@ void WINAPI vkCmdExecuteGeneratedCommandsEXT(VkCommandBuffer commandBuffer, VkBo
     params.commandBuffer = commandBuffer;
     params.isPreprocessed = isPreprocessed;
     params.pGeneratedCommandsInfo = pGeneratedCommandsInfo;
-    UNIX_CALL(vkCmdExecuteGeneratedCommandsEXT, &params);
+    UNIX_CALL_PERF(vkCmdExecuteGeneratedCommandsEXT, &params);
 }
 
 void WINAPI vkCmdExecuteGeneratedCommandsNV(VkCommandBuffer commandBuffer, VkBool32 isPreprocessed, const VkGeneratedCommandsInfoNV *pGeneratedCommandsInfo)
@@ -1706,7 +1706,7 @@ void WINAPI vkCmdExecuteGeneratedCommandsNV(VkCommandBuffer commandBuffer, VkBoo
     params.commandBuffer = commandBuffer;
     params.isPreprocessed = isPreprocessed;
     params.pGeneratedCommandsInfo = pGeneratedCommandsInfo;
-    UNIX_CALL(vkCmdExecuteGeneratedCommandsNV, &params);
+    UNIX_CALL_PERF(vkCmdExecuteGeneratedCommandsNV, &params);
 }
 
 void WINAPI vkCmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, VkDeviceSize dstOffset, VkDeviceSize size, uint32_t data)
@@ -1717,7 +1717,7 @@ void WINAPI vkCmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, V
     params.dstOffset = dstOffset;
     params.size = size;
     params.data = data;
-    UNIX_CALL(vkCmdFillBuffer, &params);
+    UNIX_CALL_PERF(vkCmdFillBuffer, &params);
 }
 
 void WINAPI vkCmdFillMemoryKHR(VkCommandBuffer commandBuffer, const VkDeviceAddressRangeKHR *pDstRange, VkAddressCommandFlagsKHR dstFlags, uint32_t data)
@@ -1727,7 +1727,7 @@ void WINAPI vkCmdFillMemoryKHR(VkCommandBuffer commandBuffer, const VkDeviceAddr
     params.pDstRange = pDstRange;
     params.dstFlags = dstFlags;
     params.data = data;
-    UNIX_CALL(vkCmdFillMemoryKHR, &params);
+    UNIX_CALL_PERF(vkCmdFillMemoryKHR, &params);
 }
 
 void WINAPI vkCmdInsertDebugUtilsLabelEXT(VkCommandBuffer commandBuffer, const VkDebugUtilsLabelEXT *pLabelInfo)
@@ -1735,7 +1735,7 @@ void WINAPI vkCmdInsertDebugUtilsLabelEXT(VkCommandBuffer commandBuffer, const V
     struct vkCmdInsertDebugUtilsLabelEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pLabelInfo = pLabelInfo;
-    UNIX_CALL(vkCmdInsertDebugUtilsLabelEXT, &params);
+    UNIX_CALL_PERF(vkCmdInsertDebugUtilsLabelEXT, &params);
 }
 
 void WINAPI vkCmdNextSubpass(VkCommandBuffer commandBuffer, VkSubpassContents contents)
@@ -1743,7 +1743,7 @@ void WINAPI vkCmdNextSubpass(VkCommandBuffer commandBuffer, VkSubpassContents co
     struct vkCmdNextSubpass_params params;
     params.commandBuffer = commandBuffer;
     params.contents = contents;
-    UNIX_CALL(vkCmdNextSubpass, &params);
+    UNIX_CALL_PERF(vkCmdNextSubpass, &params);
 }
 
 void WINAPI vkCmdNextSubpass2(VkCommandBuffer commandBuffer, const VkSubpassBeginInfo *pSubpassBeginInfo, const VkSubpassEndInfo *pSubpassEndInfo)
@@ -1752,7 +1752,7 @@ void WINAPI vkCmdNextSubpass2(VkCommandBuffer commandBuffer, const VkSubpassBegi
     params.commandBuffer = commandBuffer;
     params.pSubpassBeginInfo = pSubpassBeginInfo;
     params.pSubpassEndInfo = pSubpassEndInfo;
-    UNIX_CALL(vkCmdNextSubpass2, &params);
+    UNIX_CALL_PERF(vkCmdNextSubpass2, &params);
 }
 
 void WINAPI vkCmdNextSubpass2KHR(VkCommandBuffer commandBuffer, const VkSubpassBeginInfo *pSubpassBeginInfo, const VkSubpassEndInfo *pSubpassEndInfo)
@@ -1761,7 +1761,7 @@ void WINAPI vkCmdNextSubpass2KHR(VkCommandBuffer commandBuffer, const VkSubpassB
     params.commandBuffer = commandBuffer;
     params.pSubpassBeginInfo = pSubpassBeginInfo;
     params.pSubpassEndInfo = pSubpassEndInfo;
-    UNIX_CALL(vkCmdNextSubpass2KHR, &params);
+    UNIX_CALL_PERF(vkCmdNextSubpass2KHR, &params);
 }
 
 void WINAPI vkCmdOpticalFlowExecuteNV(VkCommandBuffer commandBuffer, VkOpticalFlowSessionNV session, const VkOpticalFlowExecuteInfoNV *pExecuteInfo)
@@ -1770,7 +1770,7 @@ void WINAPI vkCmdOpticalFlowExecuteNV(VkCommandBuffer commandBuffer, VkOpticalFl
     params.commandBuffer = commandBuffer;
     params.session = session;
     params.pExecuteInfo = pExecuteInfo;
-    UNIX_CALL(vkCmdOpticalFlowExecuteNV, &params);
+    UNIX_CALL_PERF(vkCmdOpticalFlowExecuteNV, &params);
 }
 
 void WINAPI vkCmdPipelineBarrier(VkCommandBuffer commandBuffer, VkPipelineStageFlags srcStageMask, VkPipelineStageFlags dstStageMask, VkDependencyFlags dependencyFlags, uint32_t memoryBarrierCount, const VkMemoryBarrier *pMemoryBarriers, uint32_t bufferMemoryBarrierCount, const VkBufferMemoryBarrier *pBufferMemoryBarriers, uint32_t imageMemoryBarrierCount, const VkImageMemoryBarrier *pImageMemoryBarriers)
@@ -1786,7 +1786,7 @@ void WINAPI vkCmdPipelineBarrier(VkCommandBuffer commandBuffer, VkPipelineStageF
     params.pBufferMemoryBarriers = pBufferMemoryBarriers;
     params.imageMemoryBarrierCount = imageMemoryBarrierCount;
     params.pImageMemoryBarriers = pImageMemoryBarriers;
-    UNIX_CALL(vkCmdPipelineBarrier, &params);
+    UNIX_CALL_PERF(vkCmdPipelineBarrier, &params);
 }
 
 void WINAPI vkCmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *pDependencyInfo)
@@ -1794,7 +1794,7 @@ void WINAPI vkCmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDepende
     struct vkCmdPipelineBarrier2_params params;
     params.commandBuffer = commandBuffer;
     params.pDependencyInfo = pDependencyInfo;
-    UNIX_CALL(vkCmdPipelineBarrier2, &params);
+    UNIX_CALL_PERF(vkCmdPipelineBarrier2, &params);
 }
 
 void WINAPI vkCmdPipelineBarrier2KHR(VkCommandBuffer commandBuffer, const VkDependencyInfo *pDependencyInfo)
@@ -1802,7 +1802,7 @@ void WINAPI vkCmdPipelineBarrier2KHR(VkCommandBuffer commandBuffer, const VkDepe
     struct vkCmdPipelineBarrier2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pDependencyInfo = pDependencyInfo;
-    UNIX_CALL(vkCmdPipelineBarrier2KHR, &params);
+    UNIX_CALL_PERF(vkCmdPipelineBarrier2KHR, &params);
 }
 
 void WINAPI vkCmdPreprocessGeneratedCommandsEXT(VkCommandBuffer commandBuffer, const VkGeneratedCommandsInfoEXT *pGeneratedCommandsInfo, VkCommandBuffer stateCommandBuffer)
@@ -1811,7 +1811,7 @@ void WINAPI vkCmdPreprocessGeneratedCommandsEXT(VkCommandBuffer commandBuffer, c
     params.commandBuffer = commandBuffer;
     params.pGeneratedCommandsInfo = pGeneratedCommandsInfo;
     params.stateCommandBuffer = stateCommandBuffer;
-    UNIX_CALL(vkCmdPreprocessGeneratedCommandsEXT, &params);
+    UNIX_CALL_PERF(vkCmdPreprocessGeneratedCommandsEXT, &params);
 }
 
 void WINAPI vkCmdPreprocessGeneratedCommandsNV(VkCommandBuffer commandBuffer, const VkGeneratedCommandsInfoNV *pGeneratedCommandsInfo)
@@ -1819,7 +1819,7 @@ void WINAPI vkCmdPreprocessGeneratedCommandsNV(VkCommandBuffer commandBuffer, co
     struct vkCmdPreprocessGeneratedCommandsNV_params params;
     params.commandBuffer = commandBuffer;
     params.pGeneratedCommandsInfo = pGeneratedCommandsInfo;
-    UNIX_CALL(vkCmdPreprocessGeneratedCommandsNV, &params);
+    UNIX_CALL_PERF(vkCmdPreprocessGeneratedCommandsNV, &params);
 }
 
 void WINAPI vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout, VkShaderStageFlags stageFlags, uint32_t offset, uint32_t size, const void *pValues)
@@ -1831,7 +1831,7 @@ void WINAPI vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout l
     params.offset = offset;
     params.size = size;
     params.pValues = pValues;
-    UNIX_CALL(vkCmdPushConstants, &params);
+    UNIX_CALL_PERF(vkCmdPushConstants, &params);
 }
 
 void WINAPI vkCmdPushConstants2(VkCommandBuffer commandBuffer, const VkPushConstantsInfo *pPushConstantsInfo)
@@ -1839,7 +1839,7 @@ void WINAPI vkCmdPushConstants2(VkCommandBuffer commandBuffer, const VkPushConst
     struct vkCmdPushConstants2_params params;
     params.commandBuffer = commandBuffer;
     params.pPushConstantsInfo = pPushConstantsInfo;
-    UNIX_CALL(vkCmdPushConstants2, &params);
+    UNIX_CALL_PERF(vkCmdPushConstants2, &params);
 }
 
 void WINAPI vkCmdPushConstants2KHR(VkCommandBuffer commandBuffer, const VkPushConstantsInfo *pPushConstantsInfo)
@@ -1847,7 +1847,7 @@ void WINAPI vkCmdPushConstants2KHR(VkCommandBuffer commandBuffer, const VkPushCo
     struct vkCmdPushConstants2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pPushConstantsInfo = pPushConstantsInfo;
-    UNIX_CALL(vkCmdPushConstants2KHR, &params);
+    UNIX_CALL_PERF(vkCmdPushConstants2KHR, &params);
 }
 
 void WINAPI vkCmdPushDataEXT(VkCommandBuffer commandBuffer, const VkPushDataInfoEXT *pPushDataInfo)
@@ -1855,7 +1855,7 @@ void WINAPI vkCmdPushDataEXT(VkCommandBuffer commandBuffer, const VkPushDataInfo
     struct vkCmdPushDataEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pPushDataInfo = pPushDataInfo;
-    UNIX_CALL(vkCmdPushDataEXT, &params);
+    UNIX_CALL_PERF(vkCmdPushDataEXT, &params);
 }
 
 void WINAPI vkCmdPushDescriptorSet(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipelineLayout layout, uint32_t set, uint32_t descriptorWriteCount, const VkWriteDescriptorSet *pDescriptorWrites)
@@ -1867,7 +1867,7 @@ void WINAPI vkCmdPushDescriptorSet(VkCommandBuffer commandBuffer, VkPipelineBind
     params.set = set;
     params.descriptorWriteCount = descriptorWriteCount;
     params.pDescriptorWrites = pDescriptorWrites;
-    UNIX_CALL(vkCmdPushDescriptorSet, &params);
+    UNIX_CALL_PERF(vkCmdPushDescriptorSet, &params);
 }
 
 void WINAPI vkCmdPushDescriptorSet2(VkCommandBuffer commandBuffer, const VkPushDescriptorSetInfo *pPushDescriptorSetInfo)
@@ -1875,7 +1875,7 @@ void WINAPI vkCmdPushDescriptorSet2(VkCommandBuffer commandBuffer, const VkPushD
     struct vkCmdPushDescriptorSet2_params params;
     params.commandBuffer = commandBuffer;
     params.pPushDescriptorSetInfo = pPushDescriptorSetInfo;
-    UNIX_CALL(vkCmdPushDescriptorSet2, &params);
+    UNIX_CALL_PERF(vkCmdPushDescriptorSet2, &params);
 }
 
 void WINAPI vkCmdPushDescriptorSet2KHR(VkCommandBuffer commandBuffer, const VkPushDescriptorSetInfo *pPushDescriptorSetInfo)
@@ -1883,7 +1883,7 @@ void WINAPI vkCmdPushDescriptorSet2KHR(VkCommandBuffer commandBuffer, const VkPu
     struct vkCmdPushDescriptorSet2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pPushDescriptorSetInfo = pPushDescriptorSetInfo;
-    UNIX_CALL(vkCmdPushDescriptorSet2KHR, &params);
+    UNIX_CALL_PERF(vkCmdPushDescriptorSet2KHR, &params);
 }
 
 void WINAPI vkCmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipelineLayout layout, uint32_t set, uint32_t descriptorWriteCount, const VkWriteDescriptorSet *pDescriptorWrites)
@@ -1895,7 +1895,7 @@ void WINAPI vkCmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer, VkPipelineB
     params.set = set;
     params.descriptorWriteCount = descriptorWriteCount;
     params.pDescriptorWrites = pDescriptorWrites;
-    UNIX_CALL(vkCmdPushDescriptorSetKHR, &params);
+    UNIX_CALL_PERF(vkCmdPushDescriptorSetKHR, &params);
 }
 
 void WINAPI vkCmdPushDescriptorSetWithTemplate(VkCommandBuffer commandBuffer, VkDescriptorUpdateTemplate descriptorUpdateTemplate, VkPipelineLayout layout, uint32_t set, const void *pData)
@@ -1906,7 +1906,7 @@ void WINAPI vkCmdPushDescriptorSetWithTemplate(VkCommandBuffer commandBuffer, Vk
     params.layout = layout;
     params.set = set;
     params.pData = pData;
-    UNIX_CALL(vkCmdPushDescriptorSetWithTemplate, &params);
+    UNIX_CALL_PERF(vkCmdPushDescriptorSetWithTemplate, &params);
 }
 
 void WINAPI vkCmdPushDescriptorSetWithTemplate2(VkCommandBuffer commandBuffer, const VkPushDescriptorSetWithTemplateInfo *pPushDescriptorSetWithTemplateInfo)
@@ -1914,7 +1914,7 @@ void WINAPI vkCmdPushDescriptorSetWithTemplate2(VkCommandBuffer commandBuffer, c
     struct vkCmdPushDescriptorSetWithTemplate2_params params;
     params.commandBuffer = commandBuffer;
     params.pPushDescriptorSetWithTemplateInfo = pPushDescriptorSetWithTemplateInfo;
-    UNIX_CALL(vkCmdPushDescriptorSetWithTemplate2, &params);
+    UNIX_CALL_PERF(vkCmdPushDescriptorSetWithTemplate2, &params);
 }
 
 void WINAPI vkCmdPushDescriptorSetWithTemplate2KHR(VkCommandBuffer commandBuffer, const VkPushDescriptorSetWithTemplateInfo *pPushDescriptorSetWithTemplateInfo)
@@ -1922,7 +1922,7 @@ void WINAPI vkCmdPushDescriptorSetWithTemplate2KHR(VkCommandBuffer commandBuffer
     struct vkCmdPushDescriptorSetWithTemplate2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pPushDescriptorSetWithTemplateInfo = pPushDescriptorSetWithTemplateInfo;
-    UNIX_CALL(vkCmdPushDescriptorSetWithTemplate2KHR, &params);
+    UNIX_CALL_PERF(vkCmdPushDescriptorSetWithTemplate2KHR, &params);
 }
 
 void WINAPI vkCmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer commandBuffer, VkDescriptorUpdateTemplate descriptorUpdateTemplate, VkPipelineLayout layout, uint32_t set, const void *pData)
@@ -1933,7 +1933,7 @@ void WINAPI vkCmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer commandBuffer,
     params.layout = layout;
     params.set = set;
     params.pData = pData;
-    UNIX_CALL(vkCmdPushDescriptorSetWithTemplateKHR, &params);
+    UNIX_CALL_PERF(vkCmdPushDescriptorSetWithTemplateKHR, &params);
 }
 
 void WINAPI vkCmdResetEvent(VkCommandBuffer commandBuffer, VkEvent event, VkPipelineStageFlags stageMask)
@@ -1942,7 +1942,7 @@ void WINAPI vkCmdResetEvent(VkCommandBuffer commandBuffer, VkEvent event, VkPipe
     params.commandBuffer = commandBuffer;
     params.event = event;
     params.stageMask = stageMask;
-    UNIX_CALL(vkCmdResetEvent, &params);
+    UNIX_CALL_PERF(vkCmdResetEvent, &params);
 }
 
 void WINAPI vkCmdResetEvent2(VkCommandBuffer commandBuffer, VkEvent event, VkPipelineStageFlags2 stageMask)
@@ -1951,7 +1951,7 @@ void WINAPI vkCmdResetEvent2(VkCommandBuffer commandBuffer, VkEvent event, VkPip
     params.commandBuffer = commandBuffer;
     params.event = event;
     params.stageMask = stageMask;
-    UNIX_CALL(vkCmdResetEvent2, &params);
+    UNIX_CALL_PERF(vkCmdResetEvent2, &params);
 }
 
 void WINAPI vkCmdResetEvent2KHR(VkCommandBuffer commandBuffer, VkEvent event, VkPipelineStageFlags2 stageMask)
@@ -1960,7 +1960,7 @@ void WINAPI vkCmdResetEvent2KHR(VkCommandBuffer commandBuffer, VkEvent event, Vk
     params.commandBuffer = commandBuffer;
     params.event = event;
     params.stageMask = stageMask;
-    UNIX_CALL(vkCmdResetEvent2KHR, &params);
+    UNIX_CALL_PERF(vkCmdResetEvent2KHR, &params);
 }
 
 void WINAPI vkCmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount)
@@ -1970,7 +1970,7 @@ void WINAPI vkCmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool query
     params.queryPool = queryPool;
     params.firstQuery = firstQuery;
     params.queryCount = queryCount;
-    UNIX_CALL(vkCmdResetQueryPool, &params);
+    UNIX_CALL_PERF(vkCmdResetQueryPool, &params);
 }
 
 void WINAPI vkCmdResolveImage(VkCommandBuffer commandBuffer, VkImage srcImage, VkImageLayout srcImageLayout, VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount, const VkImageResolve *pRegions)
@@ -1983,7 +1983,7 @@ void WINAPI vkCmdResolveImage(VkCommandBuffer commandBuffer, VkImage srcImage, V
     params.dstImageLayout = dstImageLayout;
     params.regionCount = regionCount;
     params.pRegions = pRegions;
-    UNIX_CALL(vkCmdResolveImage, &params);
+    UNIX_CALL_PERF(vkCmdResolveImage, &params);
 }
 
 void WINAPI vkCmdResolveImage2(VkCommandBuffer commandBuffer, const VkResolveImageInfo2 *pResolveImageInfo)
@@ -1991,7 +1991,7 @@ void WINAPI vkCmdResolveImage2(VkCommandBuffer commandBuffer, const VkResolveIma
     struct vkCmdResolveImage2_params params;
     params.commandBuffer = commandBuffer;
     params.pResolveImageInfo = pResolveImageInfo;
-    UNIX_CALL(vkCmdResolveImage2, &params);
+    UNIX_CALL_PERF(vkCmdResolveImage2, &params);
 }
 
 void WINAPI vkCmdResolveImage2KHR(VkCommandBuffer commandBuffer, const VkResolveImageInfo2 *pResolveImageInfo)
@@ -1999,7 +1999,7 @@ void WINAPI vkCmdResolveImage2KHR(VkCommandBuffer commandBuffer, const VkResolve
     struct vkCmdResolveImage2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.pResolveImageInfo = pResolveImageInfo;
-    UNIX_CALL(vkCmdResolveImage2KHR, &params);
+    UNIX_CALL_PERF(vkCmdResolveImage2KHR, &params);
 }
 
 void WINAPI vkCmdSetAlphaToCoverageEnableEXT(VkCommandBuffer commandBuffer, VkBool32 alphaToCoverageEnable)
@@ -2007,7 +2007,7 @@ void WINAPI vkCmdSetAlphaToCoverageEnableEXT(VkCommandBuffer commandBuffer, VkBo
     struct vkCmdSetAlphaToCoverageEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.alphaToCoverageEnable = alphaToCoverageEnable;
-    UNIX_CALL(vkCmdSetAlphaToCoverageEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetAlphaToCoverageEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetAlphaToOneEnableEXT(VkCommandBuffer commandBuffer, VkBool32 alphaToOneEnable)
@@ -2015,7 +2015,7 @@ void WINAPI vkCmdSetAlphaToOneEnableEXT(VkCommandBuffer commandBuffer, VkBool32 
     struct vkCmdSetAlphaToOneEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.alphaToOneEnable = alphaToOneEnable;
-    UNIX_CALL(vkCmdSetAlphaToOneEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetAlphaToOneEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetAttachmentFeedbackLoopEnableEXT(VkCommandBuffer commandBuffer, VkImageAspectFlags aspectMask)
@@ -2023,7 +2023,7 @@ void WINAPI vkCmdSetAttachmentFeedbackLoopEnableEXT(VkCommandBuffer commandBuffe
     struct vkCmdSetAttachmentFeedbackLoopEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.aspectMask = aspectMask;
-    UNIX_CALL(vkCmdSetAttachmentFeedbackLoopEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetAttachmentFeedbackLoopEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetBlendConstants(VkCommandBuffer commandBuffer, const float blendConstants[4])
@@ -2031,7 +2031,7 @@ void WINAPI vkCmdSetBlendConstants(VkCommandBuffer commandBuffer, const float bl
     struct vkCmdSetBlendConstants_params params;
     params.commandBuffer = commandBuffer;
     params.blendConstants = blendConstants;
-    UNIX_CALL(vkCmdSetBlendConstants, &params);
+    UNIX_CALL_PERF(vkCmdSetBlendConstants, &params);
 }
 
 void WINAPI vkCmdSetCheckpointNV(VkCommandBuffer commandBuffer, const void *pCheckpointMarker)
@@ -2039,7 +2039,7 @@ void WINAPI vkCmdSetCheckpointNV(VkCommandBuffer commandBuffer, const void *pChe
     struct vkCmdSetCheckpointNV_params params;
     params.commandBuffer = commandBuffer;
     params.pCheckpointMarker = pCheckpointMarker;
-    UNIX_CALL(vkCmdSetCheckpointNV, &params);
+    UNIX_CALL_PERF(vkCmdSetCheckpointNV, &params);
 }
 
 void WINAPI vkCmdSetCoarseSampleOrderNV(VkCommandBuffer commandBuffer, VkCoarseSampleOrderTypeNV sampleOrderType, uint32_t customSampleOrderCount, const VkCoarseSampleOrderCustomNV *pCustomSampleOrders)
@@ -2049,7 +2049,7 @@ void WINAPI vkCmdSetCoarseSampleOrderNV(VkCommandBuffer commandBuffer, VkCoarseS
     params.sampleOrderType = sampleOrderType;
     params.customSampleOrderCount = customSampleOrderCount;
     params.pCustomSampleOrders = pCustomSampleOrders;
-    UNIX_CALL(vkCmdSetCoarseSampleOrderNV, &params);
+    UNIX_CALL_PERF(vkCmdSetCoarseSampleOrderNV, &params);
 }
 
 void WINAPI vkCmdSetColorBlendAdvancedEXT(VkCommandBuffer commandBuffer, uint32_t firstAttachment, uint32_t attachmentCount, const VkColorBlendAdvancedEXT *pColorBlendAdvanced)
@@ -2059,7 +2059,7 @@ void WINAPI vkCmdSetColorBlendAdvancedEXT(VkCommandBuffer commandBuffer, uint32_
     params.firstAttachment = firstAttachment;
     params.attachmentCount = attachmentCount;
     params.pColorBlendAdvanced = pColorBlendAdvanced;
-    UNIX_CALL(vkCmdSetColorBlendAdvancedEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetColorBlendAdvancedEXT, &params);
 }
 
 void WINAPI vkCmdSetColorBlendEnableEXT(VkCommandBuffer commandBuffer, uint32_t firstAttachment, uint32_t attachmentCount, const VkBool32 *pColorBlendEnables)
@@ -2069,7 +2069,7 @@ void WINAPI vkCmdSetColorBlendEnableEXT(VkCommandBuffer commandBuffer, uint32_t 
     params.firstAttachment = firstAttachment;
     params.attachmentCount = attachmentCount;
     params.pColorBlendEnables = pColorBlendEnables;
-    UNIX_CALL(vkCmdSetColorBlendEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetColorBlendEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetColorBlendEquationEXT(VkCommandBuffer commandBuffer, uint32_t firstAttachment, uint32_t attachmentCount, const VkColorBlendEquationEXT *pColorBlendEquations)
@@ -2079,7 +2079,7 @@ void WINAPI vkCmdSetColorBlendEquationEXT(VkCommandBuffer commandBuffer, uint32_
     params.firstAttachment = firstAttachment;
     params.attachmentCount = attachmentCount;
     params.pColorBlendEquations = pColorBlendEquations;
-    UNIX_CALL(vkCmdSetColorBlendEquationEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetColorBlendEquationEXT, &params);
 }
 
 void WINAPI vkCmdSetColorWriteEnableEXT(VkCommandBuffer commandBuffer, uint32_t attachmentCount, const VkBool32 *pColorWriteEnables)
@@ -2088,7 +2088,7 @@ void WINAPI vkCmdSetColorWriteEnableEXT(VkCommandBuffer commandBuffer, uint32_t 
     params.commandBuffer = commandBuffer;
     params.attachmentCount = attachmentCount;
     params.pColorWriteEnables = pColorWriteEnables;
-    UNIX_CALL(vkCmdSetColorWriteEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetColorWriteEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetColorWriteMaskEXT(VkCommandBuffer commandBuffer, uint32_t firstAttachment, uint32_t attachmentCount, const VkColorComponentFlags *pColorWriteMasks)
@@ -2098,7 +2098,7 @@ void WINAPI vkCmdSetColorWriteMaskEXT(VkCommandBuffer commandBuffer, uint32_t fi
     params.firstAttachment = firstAttachment;
     params.attachmentCount = attachmentCount;
     params.pColorWriteMasks = pColorWriteMasks;
-    UNIX_CALL(vkCmdSetColorWriteMaskEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetColorWriteMaskEXT, &params);
 }
 
 void WINAPI vkCmdSetComputeOccupancyPriorityNV(VkCommandBuffer commandBuffer, const VkComputeOccupancyPriorityParametersNV *pParameters)
@@ -2106,7 +2106,7 @@ void WINAPI vkCmdSetComputeOccupancyPriorityNV(VkCommandBuffer commandBuffer, co
     struct vkCmdSetComputeOccupancyPriorityNV_params params;
     params.commandBuffer = commandBuffer;
     params.pParameters = pParameters;
-    UNIX_CALL(vkCmdSetComputeOccupancyPriorityNV, &params);
+    UNIX_CALL_PERF(vkCmdSetComputeOccupancyPriorityNV, &params);
 }
 
 void WINAPI vkCmdSetConservativeRasterizationModeEXT(VkCommandBuffer commandBuffer, VkConservativeRasterizationModeEXT conservativeRasterizationMode)
@@ -2114,7 +2114,7 @@ void WINAPI vkCmdSetConservativeRasterizationModeEXT(VkCommandBuffer commandBuff
     struct vkCmdSetConservativeRasterizationModeEXT_params params;
     params.commandBuffer = commandBuffer;
     params.conservativeRasterizationMode = conservativeRasterizationMode;
-    UNIX_CALL(vkCmdSetConservativeRasterizationModeEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetConservativeRasterizationModeEXT, &params);
 }
 
 void WINAPI vkCmdSetCoverageModulationModeNV(VkCommandBuffer commandBuffer, VkCoverageModulationModeNV coverageModulationMode)
@@ -2122,7 +2122,7 @@ void WINAPI vkCmdSetCoverageModulationModeNV(VkCommandBuffer commandBuffer, VkCo
     struct vkCmdSetCoverageModulationModeNV_params params;
     params.commandBuffer = commandBuffer;
     params.coverageModulationMode = coverageModulationMode;
-    UNIX_CALL(vkCmdSetCoverageModulationModeNV, &params);
+    UNIX_CALL_PERF(vkCmdSetCoverageModulationModeNV, &params);
 }
 
 void WINAPI vkCmdSetCoverageModulationTableEnableNV(VkCommandBuffer commandBuffer, VkBool32 coverageModulationTableEnable)
@@ -2130,7 +2130,7 @@ void WINAPI vkCmdSetCoverageModulationTableEnableNV(VkCommandBuffer commandBuffe
     struct vkCmdSetCoverageModulationTableEnableNV_params params;
     params.commandBuffer = commandBuffer;
     params.coverageModulationTableEnable = coverageModulationTableEnable;
-    UNIX_CALL(vkCmdSetCoverageModulationTableEnableNV, &params);
+    UNIX_CALL_PERF(vkCmdSetCoverageModulationTableEnableNV, &params);
 }
 
 void WINAPI vkCmdSetCoverageModulationTableNV(VkCommandBuffer commandBuffer, uint32_t coverageModulationTableCount, const float *pCoverageModulationTable)
@@ -2139,7 +2139,7 @@ void WINAPI vkCmdSetCoverageModulationTableNV(VkCommandBuffer commandBuffer, uin
     params.commandBuffer = commandBuffer;
     params.coverageModulationTableCount = coverageModulationTableCount;
     params.pCoverageModulationTable = pCoverageModulationTable;
-    UNIX_CALL(vkCmdSetCoverageModulationTableNV, &params);
+    UNIX_CALL_PERF(vkCmdSetCoverageModulationTableNV, &params);
 }
 
 void WINAPI vkCmdSetCoverageReductionModeNV(VkCommandBuffer commandBuffer, VkCoverageReductionModeNV coverageReductionMode)
@@ -2147,7 +2147,7 @@ void WINAPI vkCmdSetCoverageReductionModeNV(VkCommandBuffer commandBuffer, VkCov
     struct vkCmdSetCoverageReductionModeNV_params params;
     params.commandBuffer = commandBuffer;
     params.coverageReductionMode = coverageReductionMode;
-    UNIX_CALL(vkCmdSetCoverageReductionModeNV, &params);
+    UNIX_CALL_PERF(vkCmdSetCoverageReductionModeNV, &params);
 }
 
 void WINAPI vkCmdSetCoverageToColorEnableNV(VkCommandBuffer commandBuffer, VkBool32 coverageToColorEnable)
@@ -2155,7 +2155,7 @@ void WINAPI vkCmdSetCoverageToColorEnableNV(VkCommandBuffer commandBuffer, VkBoo
     struct vkCmdSetCoverageToColorEnableNV_params params;
     params.commandBuffer = commandBuffer;
     params.coverageToColorEnable = coverageToColorEnable;
-    UNIX_CALL(vkCmdSetCoverageToColorEnableNV, &params);
+    UNIX_CALL_PERF(vkCmdSetCoverageToColorEnableNV, &params);
 }
 
 void WINAPI vkCmdSetCoverageToColorLocationNV(VkCommandBuffer commandBuffer, uint32_t coverageToColorLocation)
@@ -2163,7 +2163,7 @@ void WINAPI vkCmdSetCoverageToColorLocationNV(VkCommandBuffer commandBuffer, uin
     struct vkCmdSetCoverageToColorLocationNV_params params;
     params.commandBuffer = commandBuffer;
     params.coverageToColorLocation = coverageToColorLocation;
-    UNIX_CALL(vkCmdSetCoverageToColorLocationNV, &params);
+    UNIX_CALL_PERF(vkCmdSetCoverageToColorLocationNV, &params);
 }
 
 void WINAPI vkCmdSetCullMode(VkCommandBuffer commandBuffer, VkCullModeFlags cullMode)
@@ -2171,7 +2171,7 @@ void WINAPI vkCmdSetCullMode(VkCommandBuffer commandBuffer, VkCullModeFlags cull
     struct vkCmdSetCullMode_params params;
     params.commandBuffer = commandBuffer;
     params.cullMode = cullMode;
-    UNIX_CALL(vkCmdSetCullMode, &params);
+    UNIX_CALL_PERF(vkCmdSetCullMode, &params);
 }
 
 void WINAPI vkCmdSetCullModeEXT(VkCommandBuffer commandBuffer, VkCullModeFlags cullMode)
@@ -2179,7 +2179,7 @@ void WINAPI vkCmdSetCullModeEXT(VkCommandBuffer commandBuffer, VkCullModeFlags c
     struct vkCmdSetCullModeEXT_params params;
     params.commandBuffer = commandBuffer;
     params.cullMode = cullMode;
-    UNIX_CALL(vkCmdSetCullModeEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetCullModeEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthBias(VkCommandBuffer commandBuffer, float depthBiasConstantFactor, float depthBiasClamp, float depthBiasSlopeFactor)
@@ -2189,7 +2189,7 @@ void WINAPI vkCmdSetDepthBias(VkCommandBuffer commandBuffer, float depthBiasCons
     params.depthBiasConstantFactor = depthBiasConstantFactor;
     params.depthBiasClamp = depthBiasClamp;
     params.depthBiasSlopeFactor = depthBiasSlopeFactor;
-    UNIX_CALL(vkCmdSetDepthBias, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthBias, &params);
 }
 
 void WINAPI vkCmdSetDepthBias2EXT(VkCommandBuffer commandBuffer, const VkDepthBiasInfoEXT *pDepthBiasInfo)
@@ -2197,7 +2197,7 @@ void WINAPI vkCmdSetDepthBias2EXT(VkCommandBuffer commandBuffer, const VkDepthBi
     struct vkCmdSetDepthBias2EXT_params params;
     params.commandBuffer = commandBuffer;
     params.pDepthBiasInfo = pDepthBiasInfo;
-    UNIX_CALL(vkCmdSetDepthBias2EXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthBias2EXT, &params);
 }
 
 void WINAPI vkCmdSetDepthBiasEnable(VkCommandBuffer commandBuffer, VkBool32 depthBiasEnable)
@@ -2205,7 +2205,7 @@ void WINAPI vkCmdSetDepthBiasEnable(VkCommandBuffer commandBuffer, VkBool32 dept
     struct vkCmdSetDepthBiasEnable_params params;
     params.commandBuffer = commandBuffer;
     params.depthBiasEnable = depthBiasEnable;
-    UNIX_CALL(vkCmdSetDepthBiasEnable, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthBiasEnable, &params);
 }
 
 void WINAPI vkCmdSetDepthBiasEnableEXT(VkCommandBuffer commandBuffer, VkBool32 depthBiasEnable)
@@ -2213,7 +2213,7 @@ void WINAPI vkCmdSetDepthBiasEnableEXT(VkCommandBuffer commandBuffer, VkBool32 d
     struct vkCmdSetDepthBiasEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.depthBiasEnable = depthBiasEnable;
-    UNIX_CALL(vkCmdSetDepthBiasEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthBiasEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthBounds(VkCommandBuffer commandBuffer, float minDepthBounds, float maxDepthBounds)
@@ -2222,7 +2222,7 @@ void WINAPI vkCmdSetDepthBounds(VkCommandBuffer commandBuffer, float minDepthBou
     params.commandBuffer = commandBuffer;
     params.minDepthBounds = minDepthBounds;
     params.maxDepthBounds = maxDepthBounds;
-    UNIX_CALL(vkCmdSetDepthBounds, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthBounds, &params);
 }
 
 void WINAPI vkCmdSetDepthBoundsTestEnable(VkCommandBuffer commandBuffer, VkBool32 depthBoundsTestEnable)
@@ -2230,7 +2230,7 @@ void WINAPI vkCmdSetDepthBoundsTestEnable(VkCommandBuffer commandBuffer, VkBool3
     struct vkCmdSetDepthBoundsTestEnable_params params;
     params.commandBuffer = commandBuffer;
     params.depthBoundsTestEnable = depthBoundsTestEnable;
-    UNIX_CALL(vkCmdSetDepthBoundsTestEnable, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthBoundsTestEnable, &params);
 }
 
 void WINAPI vkCmdSetDepthBoundsTestEnableEXT(VkCommandBuffer commandBuffer, VkBool32 depthBoundsTestEnable)
@@ -2238,7 +2238,7 @@ void WINAPI vkCmdSetDepthBoundsTestEnableEXT(VkCommandBuffer commandBuffer, VkBo
     struct vkCmdSetDepthBoundsTestEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.depthBoundsTestEnable = depthBoundsTestEnable;
-    UNIX_CALL(vkCmdSetDepthBoundsTestEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthBoundsTestEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthClampEnableEXT(VkCommandBuffer commandBuffer, VkBool32 depthClampEnable)
@@ -2246,7 +2246,7 @@ void WINAPI vkCmdSetDepthClampEnableEXT(VkCommandBuffer commandBuffer, VkBool32 
     struct vkCmdSetDepthClampEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.depthClampEnable = depthClampEnable;
-    UNIX_CALL(vkCmdSetDepthClampEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthClampEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthClampRangeEXT(VkCommandBuffer commandBuffer, VkDepthClampModeEXT depthClampMode, const VkDepthClampRangeEXT *pDepthClampRange)
@@ -2255,7 +2255,7 @@ void WINAPI vkCmdSetDepthClampRangeEXT(VkCommandBuffer commandBuffer, VkDepthCla
     params.commandBuffer = commandBuffer;
     params.depthClampMode = depthClampMode;
     params.pDepthClampRange = pDepthClampRange;
-    UNIX_CALL(vkCmdSetDepthClampRangeEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthClampRangeEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthClipEnableEXT(VkCommandBuffer commandBuffer, VkBool32 depthClipEnable)
@@ -2263,7 +2263,7 @@ void WINAPI vkCmdSetDepthClipEnableEXT(VkCommandBuffer commandBuffer, VkBool32 d
     struct vkCmdSetDepthClipEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.depthClipEnable = depthClipEnable;
-    UNIX_CALL(vkCmdSetDepthClipEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthClipEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthClipNegativeOneToOneEXT(VkCommandBuffer commandBuffer, VkBool32 negativeOneToOne)
@@ -2271,7 +2271,7 @@ void WINAPI vkCmdSetDepthClipNegativeOneToOneEXT(VkCommandBuffer commandBuffer, 
     struct vkCmdSetDepthClipNegativeOneToOneEXT_params params;
     params.commandBuffer = commandBuffer;
     params.negativeOneToOne = negativeOneToOne;
-    UNIX_CALL(vkCmdSetDepthClipNegativeOneToOneEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthClipNegativeOneToOneEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthCompareOp(VkCommandBuffer commandBuffer, VkCompareOp depthCompareOp)
@@ -2279,7 +2279,7 @@ void WINAPI vkCmdSetDepthCompareOp(VkCommandBuffer commandBuffer, VkCompareOp de
     struct vkCmdSetDepthCompareOp_params params;
     params.commandBuffer = commandBuffer;
     params.depthCompareOp = depthCompareOp;
-    UNIX_CALL(vkCmdSetDepthCompareOp, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthCompareOp, &params);
 }
 
 void WINAPI vkCmdSetDepthCompareOpEXT(VkCommandBuffer commandBuffer, VkCompareOp depthCompareOp)
@@ -2287,7 +2287,7 @@ void WINAPI vkCmdSetDepthCompareOpEXT(VkCommandBuffer commandBuffer, VkCompareOp
     struct vkCmdSetDepthCompareOpEXT_params params;
     params.commandBuffer = commandBuffer;
     params.depthCompareOp = depthCompareOp;
-    UNIX_CALL(vkCmdSetDepthCompareOpEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthCompareOpEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthTestEnable(VkCommandBuffer commandBuffer, VkBool32 depthTestEnable)
@@ -2295,7 +2295,7 @@ void WINAPI vkCmdSetDepthTestEnable(VkCommandBuffer commandBuffer, VkBool32 dept
     struct vkCmdSetDepthTestEnable_params params;
     params.commandBuffer = commandBuffer;
     params.depthTestEnable = depthTestEnable;
-    UNIX_CALL(vkCmdSetDepthTestEnable, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthTestEnable, &params);
 }
 
 void WINAPI vkCmdSetDepthTestEnableEXT(VkCommandBuffer commandBuffer, VkBool32 depthTestEnable)
@@ -2303,7 +2303,7 @@ void WINAPI vkCmdSetDepthTestEnableEXT(VkCommandBuffer commandBuffer, VkBool32 d
     struct vkCmdSetDepthTestEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.depthTestEnable = depthTestEnable;
-    UNIX_CALL(vkCmdSetDepthTestEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthTestEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetDepthWriteEnable(VkCommandBuffer commandBuffer, VkBool32 depthWriteEnable)
@@ -2311,7 +2311,7 @@ void WINAPI vkCmdSetDepthWriteEnable(VkCommandBuffer commandBuffer, VkBool32 dep
     struct vkCmdSetDepthWriteEnable_params params;
     params.commandBuffer = commandBuffer;
     params.depthWriteEnable = depthWriteEnable;
-    UNIX_CALL(vkCmdSetDepthWriteEnable, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthWriteEnable, &params);
 }
 
 void WINAPI vkCmdSetDepthWriteEnableEXT(VkCommandBuffer commandBuffer, VkBool32 depthWriteEnable)
@@ -2319,7 +2319,7 @@ void WINAPI vkCmdSetDepthWriteEnableEXT(VkCommandBuffer commandBuffer, VkBool32 
     struct vkCmdSetDepthWriteEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.depthWriteEnable = depthWriteEnable;
-    UNIX_CALL(vkCmdSetDepthWriteEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDepthWriteEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetDescriptorBufferOffsets2EXT(VkCommandBuffer commandBuffer, const VkSetDescriptorBufferOffsetsInfoEXT *pSetDescriptorBufferOffsetsInfo)
@@ -2327,7 +2327,7 @@ void WINAPI vkCmdSetDescriptorBufferOffsets2EXT(VkCommandBuffer commandBuffer, c
     struct vkCmdSetDescriptorBufferOffsets2EXT_params params;
     params.commandBuffer = commandBuffer;
     params.pSetDescriptorBufferOffsetsInfo = pSetDescriptorBufferOffsetsInfo;
-    UNIX_CALL(vkCmdSetDescriptorBufferOffsets2EXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDescriptorBufferOffsets2EXT, &params);
 }
 
 void WINAPI vkCmdSetDescriptorBufferOffsetsEXT(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipelineLayout layout, uint32_t firstSet, uint32_t setCount, const uint32_t *pBufferIndices, const VkDeviceSize *pOffsets)
@@ -2340,7 +2340,7 @@ void WINAPI vkCmdSetDescriptorBufferOffsetsEXT(VkCommandBuffer commandBuffer, Vk
     params.setCount = setCount;
     params.pBufferIndices = pBufferIndices;
     params.pOffsets = pOffsets;
-    UNIX_CALL(vkCmdSetDescriptorBufferOffsetsEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDescriptorBufferOffsetsEXT, &params);
 }
 
 void WINAPI vkCmdSetDeviceMask(VkCommandBuffer commandBuffer, uint32_t deviceMask)
@@ -2348,7 +2348,7 @@ void WINAPI vkCmdSetDeviceMask(VkCommandBuffer commandBuffer, uint32_t deviceMas
     struct vkCmdSetDeviceMask_params params;
     params.commandBuffer = commandBuffer;
     params.deviceMask = deviceMask;
-    UNIX_CALL(vkCmdSetDeviceMask, &params);
+    UNIX_CALL_PERF(vkCmdSetDeviceMask, &params);
 }
 
 void WINAPI vkCmdSetDeviceMaskKHR(VkCommandBuffer commandBuffer, uint32_t deviceMask)
@@ -2356,7 +2356,7 @@ void WINAPI vkCmdSetDeviceMaskKHR(VkCommandBuffer commandBuffer, uint32_t device
     struct vkCmdSetDeviceMaskKHR_params params;
     params.commandBuffer = commandBuffer;
     params.deviceMask = deviceMask;
-    UNIX_CALL(vkCmdSetDeviceMaskKHR, &params);
+    UNIX_CALL_PERF(vkCmdSetDeviceMaskKHR, &params);
 }
 
 void WINAPI vkCmdSetDiscardRectangleEXT(VkCommandBuffer commandBuffer, uint32_t firstDiscardRectangle, uint32_t discardRectangleCount, const VkRect2D *pDiscardRectangles)
@@ -2366,7 +2366,7 @@ void WINAPI vkCmdSetDiscardRectangleEXT(VkCommandBuffer commandBuffer, uint32_t 
     params.firstDiscardRectangle = firstDiscardRectangle;
     params.discardRectangleCount = discardRectangleCount;
     params.pDiscardRectangles = pDiscardRectangles;
-    UNIX_CALL(vkCmdSetDiscardRectangleEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDiscardRectangleEXT, &params);
 }
 
 void WINAPI vkCmdSetDiscardRectangleEnableEXT(VkCommandBuffer commandBuffer, VkBool32 discardRectangleEnable)
@@ -2374,7 +2374,7 @@ void WINAPI vkCmdSetDiscardRectangleEnableEXT(VkCommandBuffer commandBuffer, VkB
     struct vkCmdSetDiscardRectangleEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.discardRectangleEnable = discardRectangleEnable;
-    UNIX_CALL(vkCmdSetDiscardRectangleEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDiscardRectangleEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetDiscardRectangleModeEXT(VkCommandBuffer commandBuffer, VkDiscardRectangleModeEXT discardRectangleMode)
@@ -2382,7 +2382,7 @@ void WINAPI vkCmdSetDiscardRectangleModeEXT(VkCommandBuffer commandBuffer, VkDis
     struct vkCmdSetDiscardRectangleModeEXT_params params;
     params.commandBuffer = commandBuffer;
     params.discardRectangleMode = discardRectangleMode;
-    UNIX_CALL(vkCmdSetDiscardRectangleModeEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetDiscardRectangleModeEXT, &params);
 }
 
 void WINAPI vkCmdSetDispatchParametersARM(VkCommandBuffer commandBuffer, const VkDispatchParametersARM *pDispatchParameters)
@@ -2390,7 +2390,7 @@ void WINAPI vkCmdSetDispatchParametersARM(VkCommandBuffer commandBuffer, const V
     struct vkCmdSetDispatchParametersARM_params params;
     params.commandBuffer = commandBuffer;
     params.pDispatchParameters = pDispatchParameters;
-    UNIX_CALL(vkCmdSetDispatchParametersARM, &params);
+    UNIX_CALL_PERF(vkCmdSetDispatchParametersARM, &params);
 }
 
 void WINAPI vkCmdSetEvent(VkCommandBuffer commandBuffer, VkEvent event, VkPipelineStageFlags stageMask)
@@ -2399,7 +2399,7 @@ void WINAPI vkCmdSetEvent(VkCommandBuffer commandBuffer, VkEvent event, VkPipeli
     params.commandBuffer = commandBuffer;
     params.event = event;
     params.stageMask = stageMask;
-    UNIX_CALL(vkCmdSetEvent, &params);
+    UNIX_CALL_PERF(vkCmdSetEvent, &params);
 }
 
 void WINAPI vkCmdSetEvent2(VkCommandBuffer commandBuffer, VkEvent event, const VkDependencyInfo *pDependencyInfo)
@@ -2408,7 +2408,7 @@ void WINAPI vkCmdSetEvent2(VkCommandBuffer commandBuffer, VkEvent event, const V
     params.commandBuffer = commandBuffer;
     params.event = event;
     params.pDependencyInfo = pDependencyInfo;
-    UNIX_CALL(vkCmdSetEvent2, &params);
+    UNIX_CALL_PERF(vkCmdSetEvent2, &params);
 }
 
 void WINAPI vkCmdSetEvent2KHR(VkCommandBuffer commandBuffer, VkEvent event, const VkDependencyInfo *pDependencyInfo)
@@ -2417,7 +2417,7 @@ void WINAPI vkCmdSetEvent2KHR(VkCommandBuffer commandBuffer, VkEvent event, cons
     params.commandBuffer = commandBuffer;
     params.event = event;
     params.pDependencyInfo = pDependencyInfo;
-    UNIX_CALL(vkCmdSetEvent2KHR, &params);
+    UNIX_CALL_PERF(vkCmdSetEvent2KHR, &params);
 }
 
 void WINAPI vkCmdSetExclusiveScissorEnableNV(VkCommandBuffer commandBuffer, uint32_t firstExclusiveScissor, uint32_t exclusiveScissorCount, const VkBool32 *pExclusiveScissorEnables)
@@ -2427,7 +2427,7 @@ void WINAPI vkCmdSetExclusiveScissorEnableNV(VkCommandBuffer commandBuffer, uint
     params.firstExclusiveScissor = firstExclusiveScissor;
     params.exclusiveScissorCount = exclusiveScissorCount;
     params.pExclusiveScissorEnables = pExclusiveScissorEnables;
-    UNIX_CALL(vkCmdSetExclusiveScissorEnableNV, &params);
+    UNIX_CALL_PERF(vkCmdSetExclusiveScissorEnableNV, &params);
 }
 
 void WINAPI vkCmdSetExclusiveScissorNV(VkCommandBuffer commandBuffer, uint32_t firstExclusiveScissor, uint32_t exclusiveScissorCount, const VkRect2D *pExclusiveScissors)
@@ -2437,7 +2437,7 @@ void WINAPI vkCmdSetExclusiveScissorNV(VkCommandBuffer commandBuffer, uint32_t f
     params.firstExclusiveScissor = firstExclusiveScissor;
     params.exclusiveScissorCount = exclusiveScissorCount;
     params.pExclusiveScissors = pExclusiveScissors;
-    UNIX_CALL(vkCmdSetExclusiveScissorNV, &params);
+    UNIX_CALL_PERF(vkCmdSetExclusiveScissorNV, &params);
 }
 
 void WINAPI vkCmdSetExtraPrimitiveOverestimationSizeEXT(VkCommandBuffer commandBuffer, float extraPrimitiveOverestimationSize)
@@ -2445,7 +2445,7 @@ void WINAPI vkCmdSetExtraPrimitiveOverestimationSizeEXT(VkCommandBuffer commandB
     struct vkCmdSetExtraPrimitiveOverestimationSizeEXT_params params;
     params.commandBuffer = commandBuffer;
     params.extraPrimitiveOverestimationSize = extraPrimitiveOverestimationSize;
-    UNIX_CALL(vkCmdSetExtraPrimitiveOverestimationSizeEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetExtraPrimitiveOverestimationSizeEXT, &params);
 }
 
 void WINAPI vkCmdSetFragmentShadingRateEnumNV(VkCommandBuffer commandBuffer, VkFragmentShadingRateNV shadingRate, const VkFragmentShadingRateCombinerOpKHR combinerOps[2])
@@ -2454,7 +2454,7 @@ void WINAPI vkCmdSetFragmentShadingRateEnumNV(VkCommandBuffer commandBuffer, VkF
     params.commandBuffer = commandBuffer;
     params.shadingRate = shadingRate;
     params.combinerOps = combinerOps;
-    UNIX_CALL(vkCmdSetFragmentShadingRateEnumNV, &params);
+    UNIX_CALL_PERF(vkCmdSetFragmentShadingRateEnumNV, &params);
 }
 
 void WINAPI vkCmdSetFragmentShadingRateKHR(VkCommandBuffer commandBuffer, const VkExtent2D *pFragmentSize, const VkFragmentShadingRateCombinerOpKHR combinerOps[2])
@@ -2463,7 +2463,7 @@ void WINAPI vkCmdSetFragmentShadingRateKHR(VkCommandBuffer commandBuffer, const 
     params.commandBuffer = commandBuffer;
     params.pFragmentSize = pFragmentSize;
     params.combinerOps = combinerOps;
-    UNIX_CALL(vkCmdSetFragmentShadingRateKHR, &params);
+    UNIX_CALL_PERF(vkCmdSetFragmentShadingRateKHR, &params);
 }
 
 void WINAPI vkCmdSetFrontFace(VkCommandBuffer commandBuffer, VkFrontFace frontFace)
@@ -2471,7 +2471,7 @@ void WINAPI vkCmdSetFrontFace(VkCommandBuffer commandBuffer, VkFrontFace frontFa
     struct vkCmdSetFrontFace_params params;
     params.commandBuffer = commandBuffer;
     params.frontFace = frontFace;
-    UNIX_CALL(vkCmdSetFrontFace, &params);
+    UNIX_CALL_PERF(vkCmdSetFrontFace, &params);
 }
 
 void WINAPI vkCmdSetFrontFaceEXT(VkCommandBuffer commandBuffer, VkFrontFace frontFace)
@@ -2479,7 +2479,7 @@ void WINAPI vkCmdSetFrontFaceEXT(VkCommandBuffer commandBuffer, VkFrontFace fron
     struct vkCmdSetFrontFaceEXT_params params;
     params.commandBuffer = commandBuffer;
     params.frontFace = frontFace;
-    UNIX_CALL(vkCmdSetFrontFaceEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetFrontFaceEXT, &params);
 }
 
 void WINAPI vkCmdSetLineRasterizationModeEXT(VkCommandBuffer commandBuffer, VkLineRasterizationModeEXT lineRasterizationMode)
@@ -2487,7 +2487,7 @@ void WINAPI vkCmdSetLineRasterizationModeEXT(VkCommandBuffer commandBuffer, VkLi
     struct vkCmdSetLineRasterizationModeEXT_params params;
     params.commandBuffer = commandBuffer;
     params.lineRasterizationMode = lineRasterizationMode;
-    UNIX_CALL(vkCmdSetLineRasterizationModeEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetLineRasterizationModeEXT, &params);
 }
 
 void WINAPI vkCmdSetLineStipple(VkCommandBuffer commandBuffer, uint32_t lineStippleFactor, uint16_t lineStipplePattern)
@@ -2496,7 +2496,7 @@ void WINAPI vkCmdSetLineStipple(VkCommandBuffer commandBuffer, uint32_t lineStip
     params.commandBuffer = commandBuffer;
     params.lineStippleFactor = lineStippleFactor;
     params.lineStipplePattern = lineStipplePattern;
-    UNIX_CALL(vkCmdSetLineStipple, &params);
+    UNIX_CALL_PERF(vkCmdSetLineStipple, &params);
 }
 
 void WINAPI vkCmdSetLineStippleEXT(VkCommandBuffer commandBuffer, uint32_t lineStippleFactor, uint16_t lineStipplePattern)
@@ -2505,7 +2505,7 @@ void WINAPI vkCmdSetLineStippleEXT(VkCommandBuffer commandBuffer, uint32_t lineS
     params.commandBuffer = commandBuffer;
     params.lineStippleFactor = lineStippleFactor;
     params.lineStipplePattern = lineStipplePattern;
-    UNIX_CALL(vkCmdSetLineStippleEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetLineStippleEXT, &params);
 }
 
 void WINAPI vkCmdSetLineStippleEnableEXT(VkCommandBuffer commandBuffer, VkBool32 stippledLineEnable)
@@ -2513,7 +2513,7 @@ void WINAPI vkCmdSetLineStippleEnableEXT(VkCommandBuffer commandBuffer, VkBool32
     struct vkCmdSetLineStippleEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.stippledLineEnable = stippledLineEnable;
-    UNIX_CALL(vkCmdSetLineStippleEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetLineStippleEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetLineStippleKHR(VkCommandBuffer commandBuffer, uint32_t lineStippleFactor, uint16_t lineStipplePattern)
@@ -2522,7 +2522,7 @@ void WINAPI vkCmdSetLineStippleKHR(VkCommandBuffer commandBuffer, uint32_t lineS
     params.commandBuffer = commandBuffer;
     params.lineStippleFactor = lineStippleFactor;
     params.lineStipplePattern = lineStipplePattern;
-    UNIX_CALL(vkCmdSetLineStippleKHR, &params);
+    UNIX_CALL_PERF(vkCmdSetLineStippleKHR, &params);
 }
 
 void WINAPI vkCmdSetLineWidth(VkCommandBuffer commandBuffer, float lineWidth)
@@ -2530,7 +2530,7 @@ void WINAPI vkCmdSetLineWidth(VkCommandBuffer commandBuffer, float lineWidth)
     struct vkCmdSetLineWidth_params params;
     params.commandBuffer = commandBuffer;
     params.lineWidth = lineWidth;
-    UNIX_CALL(vkCmdSetLineWidth, &params);
+    UNIX_CALL_PERF(vkCmdSetLineWidth, &params);
 }
 
 void WINAPI vkCmdSetLogicOpEXT(VkCommandBuffer commandBuffer, VkLogicOp logicOp)
@@ -2538,7 +2538,7 @@ void WINAPI vkCmdSetLogicOpEXT(VkCommandBuffer commandBuffer, VkLogicOp logicOp)
     struct vkCmdSetLogicOpEXT_params params;
     params.commandBuffer = commandBuffer;
     params.logicOp = logicOp;
-    UNIX_CALL(vkCmdSetLogicOpEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetLogicOpEXT, &params);
 }
 
 void WINAPI vkCmdSetLogicOpEnableEXT(VkCommandBuffer commandBuffer, VkBool32 logicOpEnable)
@@ -2546,7 +2546,7 @@ void WINAPI vkCmdSetLogicOpEnableEXT(VkCommandBuffer commandBuffer, VkBool32 log
     struct vkCmdSetLogicOpEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.logicOpEnable = logicOpEnable;
-    UNIX_CALL(vkCmdSetLogicOpEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetLogicOpEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetPatchControlPointsEXT(VkCommandBuffer commandBuffer, uint32_t patchControlPoints)
@@ -2554,7 +2554,7 @@ void WINAPI vkCmdSetPatchControlPointsEXT(VkCommandBuffer commandBuffer, uint32_
     struct vkCmdSetPatchControlPointsEXT_params params;
     params.commandBuffer = commandBuffer;
     params.patchControlPoints = patchControlPoints;
-    UNIX_CALL(vkCmdSetPatchControlPointsEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetPatchControlPointsEXT, &params);
 }
 
 VkResult WINAPI vkCmdSetPerformanceMarkerINTEL(VkCommandBuffer commandBuffer, const VkPerformanceMarkerInfoINTEL *pMarkerInfo)
@@ -2589,7 +2589,7 @@ void WINAPI vkCmdSetPolygonModeEXT(VkCommandBuffer commandBuffer, VkPolygonMode 
     struct vkCmdSetPolygonModeEXT_params params;
     params.commandBuffer = commandBuffer;
     params.polygonMode = polygonMode;
-    UNIX_CALL(vkCmdSetPolygonModeEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetPolygonModeEXT, &params);
 }
 
 void WINAPI vkCmdSetPrimitiveRestartEnable(VkCommandBuffer commandBuffer, VkBool32 primitiveRestartEnable)
@@ -2597,7 +2597,7 @@ void WINAPI vkCmdSetPrimitiveRestartEnable(VkCommandBuffer commandBuffer, VkBool
     struct vkCmdSetPrimitiveRestartEnable_params params;
     params.commandBuffer = commandBuffer;
     params.primitiveRestartEnable = primitiveRestartEnable;
-    UNIX_CALL(vkCmdSetPrimitiveRestartEnable, &params);
+    UNIX_CALL_PERF(vkCmdSetPrimitiveRestartEnable, &params);
 }
 
 void WINAPI vkCmdSetPrimitiveRestartEnableEXT(VkCommandBuffer commandBuffer, VkBool32 primitiveRestartEnable)
@@ -2605,7 +2605,7 @@ void WINAPI vkCmdSetPrimitiveRestartEnableEXT(VkCommandBuffer commandBuffer, VkB
     struct vkCmdSetPrimitiveRestartEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.primitiveRestartEnable = primitiveRestartEnable;
-    UNIX_CALL(vkCmdSetPrimitiveRestartEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetPrimitiveRestartEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetPrimitiveRestartIndexEXT(VkCommandBuffer commandBuffer, uint32_t primitiveRestartIndex)
@@ -2613,7 +2613,7 @@ void WINAPI vkCmdSetPrimitiveRestartIndexEXT(VkCommandBuffer commandBuffer, uint
     struct vkCmdSetPrimitiveRestartIndexEXT_params params;
     params.commandBuffer = commandBuffer;
     params.primitiveRestartIndex = primitiveRestartIndex;
-    UNIX_CALL(vkCmdSetPrimitiveRestartIndexEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetPrimitiveRestartIndexEXT, &params);
 }
 
 void WINAPI vkCmdSetPrimitiveTopology(VkCommandBuffer commandBuffer, VkPrimitiveTopology primitiveTopology)
@@ -2621,7 +2621,7 @@ void WINAPI vkCmdSetPrimitiveTopology(VkCommandBuffer commandBuffer, VkPrimitive
     struct vkCmdSetPrimitiveTopology_params params;
     params.commandBuffer = commandBuffer;
     params.primitiveTopology = primitiveTopology;
-    UNIX_CALL(vkCmdSetPrimitiveTopology, &params);
+    UNIX_CALL_PERF(vkCmdSetPrimitiveTopology, &params);
 }
 
 void WINAPI vkCmdSetPrimitiveTopologyEXT(VkCommandBuffer commandBuffer, VkPrimitiveTopology primitiveTopology)
@@ -2629,7 +2629,7 @@ void WINAPI vkCmdSetPrimitiveTopologyEXT(VkCommandBuffer commandBuffer, VkPrimit
     struct vkCmdSetPrimitiveTopologyEXT_params params;
     params.commandBuffer = commandBuffer;
     params.primitiveTopology = primitiveTopology;
-    UNIX_CALL(vkCmdSetPrimitiveTopologyEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetPrimitiveTopologyEXT, &params);
 }
 
 void WINAPI vkCmdSetProvokingVertexModeEXT(VkCommandBuffer commandBuffer, VkProvokingVertexModeEXT provokingVertexMode)
@@ -2637,7 +2637,7 @@ void WINAPI vkCmdSetProvokingVertexModeEXT(VkCommandBuffer commandBuffer, VkProv
     struct vkCmdSetProvokingVertexModeEXT_params params;
     params.commandBuffer = commandBuffer;
     params.provokingVertexMode = provokingVertexMode;
-    UNIX_CALL(vkCmdSetProvokingVertexModeEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetProvokingVertexModeEXT, &params);
 }
 
 void WINAPI vkCmdSetRasterizationSamplesEXT(VkCommandBuffer commandBuffer, VkSampleCountFlagBits rasterizationSamples)
@@ -2645,7 +2645,7 @@ void WINAPI vkCmdSetRasterizationSamplesEXT(VkCommandBuffer commandBuffer, VkSam
     struct vkCmdSetRasterizationSamplesEXT_params params;
     params.commandBuffer = commandBuffer;
     params.rasterizationSamples = rasterizationSamples;
-    UNIX_CALL(vkCmdSetRasterizationSamplesEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetRasterizationSamplesEXT, &params);
 }
 
 void WINAPI vkCmdSetRasterizationStreamEXT(VkCommandBuffer commandBuffer, uint32_t rasterizationStream)
@@ -2653,7 +2653,7 @@ void WINAPI vkCmdSetRasterizationStreamEXT(VkCommandBuffer commandBuffer, uint32
     struct vkCmdSetRasterizationStreamEXT_params params;
     params.commandBuffer = commandBuffer;
     params.rasterizationStream = rasterizationStream;
-    UNIX_CALL(vkCmdSetRasterizationStreamEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetRasterizationStreamEXT, &params);
 }
 
 void WINAPI vkCmdSetRasterizerDiscardEnable(VkCommandBuffer commandBuffer, VkBool32 rasterizerDiscardEnable)
@@ -2661,7 +2661,7 @@ void WINAPI vkCmdSetRasterizerDiscardEnable(VkCommandBuffer commandBuffer, VkBoo
     struct vkCmdSetRasterizerDiscardEnable_params params;
     params.commandBuffer = commandBuffer;
     params.rasterizerDiscardEnable = rasterizerDiscardEnable;
-    UNIX_CALL(vkCmdSetRasterizerDiscardEnable, &params);
+    UNIX_CALL_PERF(vkCmdSetRasterizerDiscardEnable, &params);
 }
 
 void WINAPI vkCmdSetRasterizerDiscardEnableEXT(VkCommandBuffer commandBuffer, VkBool32 rasterizerDiscardEnable)
@@ -2669,7 +2669,7 @@ void WINAPI vkCmdSetRasterizerDiscardEnableEXT(VkCommandBuffer commandBuffer, Vk
     struct vkCmdSetRasterizerDiscardEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.rasterizerDiscardEnable = rasterizerDiscardEnable;
-    UNIX_CALL(vkCmdSetRasterizerDiscardEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetRasterizerDiscardEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetRayTracingPipelineStackSizeKHR(VkCommandBuffer commandBuffer, uint32_t pipelineStackSize)
@@ -2677,7 +2677,7 @@ void WINAPI vkCmdSetRayTracingPipelineStackSizeKHR(VkCommandBuffer commandBuffer
     struct vkCmdSetRayTracingPipelineStackSizeKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pipelineStackSize = pipelineStackSize;
-    UNIX_CALL(vkCmdSetRayTracingPipelineStackSizeKHR, &params);
+    UNIX_CALL_PERF(vkCmdSetRayTracingPipelineStackSizeKHR, &params);
 }
 
 void WINAPI vkCmdSetRenderingAttachmentLocations(VkCommandBuffer commandBuffer, const VkRenderingAttachmentLocationInfo *pLocationInfo)
@@ -2685,7 +2685,7 @@ void WINAPI vkCmdSetRenderingAttachmentLocations(VkCommandBuffer commandBuffer, 
     struct vkCmdSetRenderingAttachmentLocations_params params;
     params.commandBuffer = commandBuffer;
     params.pLocationInfo = pLocationInfo;
-    UNIX_CALL(vkCmdSetRenderingAttachmentLocations, &params);
+    UNIX_CALL_PERF(vkCmdSetRenderingAttachmentLocations, &params);
 }
 
 void WINAPI vkCmdSetRenderingAttachmentLocationsKHR(VkCommandBuffer commandBuffer, const VkRenderingAttachmentLocationInfo *pLocationInfo)
@@ -2693,7 +2693,7 @@ void WINAPI vkCmdSetRenderingAttachmentLocationsKHR(VkCommandBuffer commandBuffe
     struct vkCmdSetRenderingAttachmentLocationsKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pLocationInfo = pLocationInfo;
-    UNIX_CALL(vkCmdSetRenderingAttachmentLocationsKHR, &params);
+    UNIX_CALL_PERF(vkCmdSetRenderingAttachmentLocationsKHR, &params);
 }
 
 void WINAPI vkCmdSetRenderingInputAttachmentIndices(VkCommandBuffer commandBuffer, const VkRenderingInputAttachmentIndexInfo *pInputAttachmentIndexInfo)
@@ -2701,7 +2701,7 @@ void WINAPI vkCmdSetRenderingInputAttachmentIndices(VkCommandBuffer commandBuffe
     struct vkCmdSetRenderingInputAttachmentIndices_params params;
     params.commandBuffer = commandBuffer;
     params.pInputAttachmentIndexInfo = pInputAttachmentIndexInfo;
-    UNIX_CALL(vkCmdSetRenderingInputAttachmentIndices, &params);
+    UNIX_CALL_PERF(vkCmdSetRenderingInputAttachmentIndices, &params);
 }
 
 void WINAPI vkCmdSetRenderingInputAttachmentIndicesKHR(VkCommandBuffer commandBuffer, const VkRenderingInputAttachmentIndexInfo *pInputAttachmentIndexInfo)
@@ -2709,7 +2709,7 @@ void WINAPI vkCmdSetRenderingInputAttachmentIndicesKHR(VkCommandBuffer commandBu
     struct vkCmdSetRenderingInputAttachmentIndicesKHR_params params;
     params.commandBuffer = commandBuffer;
     params.pInputAttachmentIndexInfo = pInputAttachmentIndexInfo;
-    UNIX_CALL(vkCmdSetRenderingInputAttachmentIndicesKHR, &params);
+    UNIX_CALL_PERF(vkCmdSetRenderingInputAttachmentIndicesKHR, &params);
 }
 
 void WINAPI vkCmdSetRepresentativeFragmentTestEnableNV(VkCommandBuffer commandBuffer, VkBool32 representativeFragmentTestEnable)
@@ -2717,7 +2717,7 @@ void WINAPI vkCmdSetRepresentativeFragmentTestEnableNV(VkCommandBuffer commandBu
     struct vkCmdSetRepresentativeFragmentTestEnableNV_params params;
     params.commandBuffer = commandBuffer;
     params.representativeFragmentTestEnable = representativeFragmentTestEnable;
-    UNIX_CALL(vkCmdSetRepresentativeFragmentTestEnableNV, &params);
+    UNIX_CALL_PERF(vkCmdSetRepresentativeFragmentTestEnableNV, &params);
 }
 
 void WINAPI vkCmdSetSampleLocationsEXT(VkCommandBuffer commandBuffer, const VkSampleLocationsInfoEXT *pSampleLocationsInfo)
@@ -2725,7 +2725,7 @@ void WINAPI vkCmdSetSampleLocationsEXT(VkCommandBuffer commandBuffer, const VkSa
     struct vkCmdSetSampleLocationsEXT_params params;
     params.commandBuffer = commandBuffer;
     params.pSampleLocationsInfo = pSampleLocationsInfo;
-    UNIX_CALL(vkCmdSetSampleLocationsEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetSampleLocationsEXT, &params);
 }
 
 void WINAPI vkCmdSetSampleLocationsEnableEXT(VkCommandBuffer commandBuffer, VkBool32 sampleLocationsEnable)
@@ -2733,7 +2733,7 @@ void WINAPI vkCmdSetSampleLocationsEnableEXT(VkCommandBuffer commandBuffer, VkBo
     struct vkCmdSetSampleLocationsEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.sampleLocationsEnable = sampleLocationsEnable;
-    UNIX_CALL(vkCmdSetSampleLocationsEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetSampleLocationsEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetSampleMaskEXT(VkCommandBuffer commandBuffer, VkSampleCountFlagBits samples, const VkSampleMask *pSampleMask)
@@ -2742,7 +2742,7 @@ void WINAPI vkCmdSetSampleMaskEXT(VkCommandBuffer commandBuffer, VkSampleCountFl
     params.commandBuffer = commandBuffer;
     params.samples = samples;
     params.pSampleMask = pSampleMask;
-    UNIX_CALL(vkCmdSetSampleMaskEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetSampleMaskEXT, &params);
 }
 
 void WINAPI vkCmdSetScissor(VkCommandBuffer commandBuffer, uint32_t firstScissor, uint32_t scissorCount, const VkRect2D *pScissors)
@@ -2752,7 +2752,7 @@ void WINAPI vkCmdSetScissor(VkCommandBuffer commandBuffer, uint32_t firstScissor
     params.firstScissor = firstScissor;
     params.scissorCount = scissorCount;
     params.pScissors = pScissors;
-    UNIX_CALL(vkCmdSetScissor, &params);
+    UNIX_CALL_PERF(vkCmdSetScissor, &params);
 }
 
 void WINAPI vkCmdSetScissorWithCount(VkCommandBuffer commandBuffer, uint32_t scissorCount, const VkRect2D *pScissors)
@@ -2761,7 +2761,7 @@ void WINAPI vkCmdSetScissorWithCount(VkCommandBuffer commandBuffer, uint32_t sci
     params.commandBuffer = commandBuffer;
     params.scissorCount = scissorCount;
     params.pScissors = pScissors;
-    UNIX_CALL(vkCmdSetScissorWithCount, &params);
+    UNIX_CALL_PERF(vkCmdSetScissorWithCount, &params);
 }
 
 void WINAPI vkCmdSetScissorWithCountEXT(VkCommandBuffer commandBuffer, uint32_t scissorCount, const VkRect2D *pScissors)
@@ -2770,7 +2770,7 @@ void WINAPI vkCmdSetScissorWithCountEXT(VkCommandBuffer commandBuffer, uint32_t 
     params.commandBuffer = commandBuffer;
     params.scissorCount = scissorCount;
     params.pScissors = pScissors;
-    UNIX_CALL(vkCmdSetScissorWithCountEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetScissorWithCountEXT, &params);
 }
 
 void WINAPI vkCmdSetShadingRateImageEnableNV(VkCommandBuffer commandBuffer, VkBool32 shadingRateImageEnable)
@@ -2778,7 +2778,7 @@ void WINAPI vkCmdSetShadingRateImageEnableNV(VkCommandBuffer commandBuffer, VkBo
     struct vkCmdSetShadingRateImageEnableNV_params params;
     params.commandBuffer = commandBuffer;
     params.shadingRateImageEnable = shadingRateImageEnable;
-    UNIX_CALL(vkCmdSetShadingRateImageEnableNV, &params);
+    UNIX_CALL_PERF(vkCmdSetShadingRateImageEnableNV, &params);
 }
 
 void WINAPI vkCmdSetStencilCompareMask(VkCommandBuffer commandBuffer, VkStencilFaceFlags faceMask, uint32_t compareMask)
@@ -2787,7 +2787,7 @@ void WINAPI vkCmdSetStencilCompareMask(VkCommandBuffer commandBuffer, VkStencilF
     params.commandBuffer = commandBuffer;
     params.faceMask = faceMask;
     params.compareMask = compareMask;
-    UNIX_CALL(vkCmdSetStencilCompareMask, &params);
+    UNIX_CALL_PERF(vkCmdSetStencilCompareMask, &params);
 }
 
 void WINAPI vkCmdSetStencilOp(VkCommandBuffer commandBuffer, VkStencilFaceFlags faceMask, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp)
@@ -2799,7 +2799,7 @@ void WINAPI vkCmdSetStencilOp(VkCommandBuffer commandBuffer, VkStencilFaceFlags 
     params.passOp = passOp;
     params.depthFailOp = depthFailOp;
     params.compareOp = compareOp;
-    UNIX_CALL(vkCmdSetStencilOp, &params);
+    UNIX_CALL_PERF(vkCmdSetStencilOp, &params);
 }
 
 void WINAPI vkCmdSetStencilOpEXT(VkCommandBuffer commandBuffer, VkStencilFaceFlags faceMask, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp)
@@ -2811,7 +2811,7 @@ void WINAPI vkCmdSetStencilOpEXT(VkCommandBuffer commandBuffer, VkStencilFaceFla
     params.passOp = passOp;
     params.depthFailOp = depthFailOp;
     params.compareOp = compareOp;
-    UNIX_CALL(vkCmdSetStencilOpEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetStencilOpEXT, &params);
 }
 
 void WINAPI vkCmdSetStencilReference(VkCommandBuffer commandBuffer, VkStencilFaceFlags faceMask, uint32_t reference)
@@ -2820,7 +2820,7 @@ void WINAPI vkCmdSetStencilReference(VkCommandBuffer commandBuffer, VkStencilFac
     params.commandBuffer = commandBuffer;
     params.faceMask = faceMask;
     params.reference = reference;
-    UNIX_CALL(vkCmdSetStencilReference, &params);
+    UNIX_CALL_PERF(vkCmdSetStencilReference, &params);
 }
 
 void WINAPI vkCmdSetStencilTestEnable(VkCommandBuffer commandBuffer, VkBool32 stencilTestEnable)
@@ -2828,7 +2828,7 @@ void WINAPI vkCmdSetStencilTestEnable(VkCommandBuffer commandBuffer, VkBool32 st
     struct vkCmdSetStencilTestEnable_params params;
     params.commandBuffer = commandBuffer;
     params.stencilTestEnable = stencilTestEnable;
-    UNIX_CALL(vkCmdSetStencilTestEnable, &params);
+    UNIX_CALL_PERF(vkCmdSetStencilTestEnable, &params);
 }
 
 void WINAPI vkCmdSetStencilTestEnableEXT(VkCommandBuffer commandBuffer, VkBool32 stencilTestEnable)
@@ -2836,7 +2836,7 @@ void WINAPI vkCmdSetStencilTestEnableEXT(VkCommandBuffer commandBuffer, VkBool32
     struct vkCmdSetStencilTestEnableEXT_params params;
     params.commandBuffer = commandBuffer;
     params.stencilTestEnable = stencilTestEnable;
-    UNIX_CALL(vkCmdSetStencilTestEnableEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetStencilTestEnableEXT, &params);
 }
 
 void WINAPI vkCmdSetStencilWriteMask(VkCommandBuffer commandBuffer, VkStencilFaceFlags faceMask, uint32_t writeMask)
@@ -2845,7 +2845,7 @@ void WINAPI vkCmdSetStencilWriteMask(VkCommandBuffer commandBuffer, VkStencilFac
     params.commandBuffer = commandBuffer;
     params.faceMask = faceMask;
     params.writeMask = writeMask;
-    UNIX_CALL(vkCmdSetStencilWriteMask, &params);
+    UNIX_CALL_PERF(vkCmdSetStencilWriteMask, &params);
 }
 
 void WINAPI vkCmdSetTessellationDomainOriginEXT(VkCommandBuffer commandBuffer, VkTessellationDomainOrigin domainOrigin)
@@ -2853,7 +2853,7 @@ void WINAPI vkCmdSetTessellationDomainOriginEXT(VkCommandBuffer commandBuffer, V
     struct vkCmdSetTessellationDomainOriginEXT_params params;
     params.commandBuffer = commandBuffer;
     params.domainOrigin = domainOrigin;
-    UNIX_CALL(vkCmdSetTessellationDomainOriginEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetTessellationDomainOriginEXT, &params);
 }
 
 void WINAPI vkCmdSetVertexInputEXT(VkCommandBuffer commandBuffer, uint32_t vertexBindingDescriptionCount, const VkVertexInputBindingDescription2EXT *pVertexBindingDescriptions, uint32_t vertexAttributeDescriptionCount, const VkVertexInputAttributeDescription2EXT *pVertexAttributeDescriptions)
@@ -2864,7 +2864,7 @@ void WINAPI vkCmdSetVertexInputEXT(VkCommandBuffer commandBuffer, uint32_t verte
     params.pVertexBindingDescriptions = pVertexBindingDescriptions;
     params.vertexAttributeDescriptionCount = vertexAttributeDescriptionCount;
     params.pVertexAttributeDescriptions = pVertexAttributeDescriptions;
-    UNIX_CALL(vkCmdSetVertexInputEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetVertexInputEXT, &params);
 }
 
 void WINAPI vkCmdSetViewport(VkCommandBuffer commandBuffer, uint32_t firstViewport, uint32_t viewportCount, const VkViewport *pViewports)
@@ -2874,7 +2874,7 @@ void WINAPI vkCmdSetViewport(VkCommandBuffer commandBuffer, uint32_t firstViewpo
     params.firstViewport = firstViewport;
     params.viewportCount = viewportCount;
     params.pViewports = pViewports;
-    UNIX_CALL(vkCmdSetViewport, &params);
+    UNIX_CALL_PERF(vkCmdSetViewport, &params);
 }
 
 void WINAPI vkCmdSetViewportShadingRatePaletteNV(VkCommandBuffer commandBuffer, uint32_t firstViewport, uint32_t viewportCount, const VkShadingRatePaletteNV *pShadingRatePalettes)
@@ -2884,7 +2884,7 @@ void WINAPI vkCmdSetViewportShadingRatePaletteNV(VkCommandBuffer commandBuffer, 
     params.firstViewport = firstViewport;
     params.viewportCount = viewportCount;
     params.pShadingRatePalettes = pShadingRatePalettes;
-    UNIX_CALL(vkCmdSetViewportShadingRatePaletteNV, &params);
+    UNIX_CALL_PERF(vkCmdSetViewportShadingRatePaletteNV, &params);
 }
 
 void WINAPI vkCmdSetViewportSwizzleNV(VkCommandBuffer commandBuffer, uint32_t firstViewport, uint32_t viewportCount, const VkViewportSwizzleNV *pViewportSwizzles)
@@ -2894,7 +2894,7 @@ void WINAPI vkCmdSetViewportSwizzleNV(VkCommandBuffer commandBuffer, uint32_t fi
     params.firstViewport = firstViewport;
     params.viewportCount = viewportCount;
     params.pViewportSwizzles = pViewportSwizzles;
-    UNIX_CALL(vkCmdSetViewportSwizzleNV, &params);
+    UNIX_CALL_PERF(vkCmdSetViewportSwizzleNV, &params);
 }
 
 void WINAPI vkCmdSetViewportWScalingEnableNV(VkCommandBuffer commandBuffer, VkBool32 viewportWScalingEnable)
@@ -2902,7 +2902,7 @@ void WINAPI vkCmdSetViewportWScalingEnableNV(VkCommandBuffer commandBuffer, VkBo
     struct vkCmdSetViewportWScalingEnableNV_params params;
     params.commandBuffer = commandBuffer;
     params.viewportWScalingEnable = viewportWScalingEnable;
-    UNIX_CALL(vkCmdSetViewportWScalingEnableNV, &params);
+    UNIX_CALL_PERF(vkCmdSetViewportWScalingEnableNV, &params);
 }
 
 void WINAPI vkCmdSetViewportWScalingNV(VkCommandBuffer commandBuffer, uint32_t firstViewport, uint32_t viewportCount, const VkViewportWScalingNV *pViewportWScalings)
@@ -2912,7 +2912,7 @@ void WINAPI vkCmdSetViewportWScalingNV(VkCommandBuffer commandBuffer, uint32_t f
     params.firstViewport = firstViewport;
     params.viewportCount = viewportCount;
     params.pViewportWScalings = pViewportWScalings;
-    UNIX_CALL(vkCmdSetViewportWScalingNV, &params);
+    UNIX_CALL_PERF(vkCmdSetViewportWScalingNV, &params);
 }
 
 void WINAPI vkCmdSetViewportWithCount(VkCommandBuffer commandBuffer, uint32_t viewportCount, const VkViewport *pViewports)
@@ -2921,7 +2921,7 @@ void WINAPI vkCmdSetViewportWithCount(VkCommandBuffer commandBuffer, uint32_t vi
     params.commandBuffer = commandBuffer;
     params.viewportCount = viewportCount;
     params.pViewports = pViewports;
-    UNIX_CALL(vkCmdSetViewportWithCount, &params);
+    UNIX_CALL_PERF(vkCmdSetViewportWithCount, &params);
 }
 
 void WINAPI vkCmdSetViewportWithCountEXT(VkCommandBuffer commandBuffer, uint32_t viewportCount, const VkViewport *pViewports)
@@ -2930,14 +2930,14 @@ void WINAPI vkCmdSetViewportWithCountEXT(VkCommandBuffer commandBuffer, uint32_t
     params.commandBuffer = commandBuffer;
     params.viewportCount = viewportCount;
     params.pViewports = pViewports;
-    UNIX_CALL(vkCmdSetViewportWithCountEXT, &params);
+    UNIX_CALL_PERF(vkCmdSetViewportWithCountEXT, &params);
 }
 
 void WINAPI vkCmdSubpassShadingHUAWEI(VkCommandBuffer commandBuffer)
 {
     struct vkCmdSubpassShadingHUAWEI_params params;
     params.commandBuffer = commandBuffer;
-    UNIX_CALL(vkCmdSubpassShadingHUAWEI, &params);
+    UNIX_CALL_PERF(vkCmdSubpassShadingHUAWEI, &params);
 }
 
 void WINAPI vkCmdTraceRaysIndirect2KHR(VkCommandBuffer commandBuffer, VkDeviceAddress indirectDeviceAddress)
@@ -2945,7 +2945,7 @@ void WINAPI vkCmdTraceRaysIndirect2KHR(VkCommandBuffer commandBuffer, VkDeviceAd
     struct vkCmdTraceRaysIndirect2KHR_params params;
     params.commandBuffer = commandBuffer;
     params.indirectDeviceAddress = indirectDeviceAddress;
-    UNIX_CALL(vkCmdTraceRaysIndirect2KHR, &params);
+    UNIX_CALL_PERF(vkCmdTraceRaysIndirect2KHR, &params);
 }
 
 void WINAPI vkCmdTraceRaysIndirectKHR(VkCommandBuffer commandBuffer, const VkStridedDeviceAddressRegionKHR *pRaygenShaderBindingTable, const VkStridedDeviceAddressRegionKHR *pMissShaderBindingTable, const VkStridedDeviceAddressRegionKHR *pHitShaderBindingTable, const VkStridedDeviceAddressRegionKHR *pCallableShaderBindingTable, VkDeviceAddress indirectDeviceAddress)
@@ -2957,7 +2957,7 @@ void WINAPI vkCmdTraceRaysIndirectKHR(VkCommandBuffer commandBuffer, const VkStr
     params.pHitShaderBindingTable = pHitShaderBindingTable;
     params.pCallableShaderBindingTable = pCallableShaderBindingTable;
     params.indirectDeviceAddress = indirectDeviceAddress;
-    UNIX_CALL(vkCmdTraceRaysIndirectKHR, &params);
+    UNIX_CALL_PERF(vkCmdTraceRaysIndirectKHR, &params);
 }
 
 void WINAPI vkCmdTraceRaysKHR(VkCommandBuffer commandBuffer, const VkStridedDeviceAddressRegionKHR *pRaygenShaderBindingTable, const VkStridedDeviceAddressRegionKHR *pMissShaderBindingTable, const VkStridedDeviceAddressRegionKHR *pHitShaderBindingTable, const VkStridedDeviceAddressRegionKHR *pCallableShaderBindingTable, uint32_t width, uint32_t height, uint32_t depth)
@@ -2971,7 +2971,7 @@ void WINAPI vkCmdTraceRaysKHR(VkCommandBuffer commandBuffer, const VkStridedDevi
     params.width = width;
     params.height = height;
     params.depth = depth;
-    UNIX_CALL(vkCmdTraceRaysKHR, &params);
+    UNIX_CALL_PERF(vkCmdTraceRaysKHR, &params);
 }
 
 void WINAPI vkCmdTraceRaysNV(VkCommandBuffer commandBuffer, VkBuffer raygenShaderBindingTableBuffer, VkDeviceSize raygenShaderBindingOffset, VkBuffer missShaderBindingTableBuffer, VkDeviceSize missShaderBindingOffset, VkDeviceSize missShaderBindingStride, VkBuffer hitShaderBindingTableBuffer, VkDeviceSize hitShaderBindingOffset, VkDeviceSize hitShaderBindingStride, VkBuffer callableShaderBindingTableBuffer, VkDeviceSize callableShaderBindingOffset, VkDeviceSize callableShaderBindingStride, uint32_t width, uint32_t height, uint32_t depth)
@@ -2992,7 +2992,7 @@ void WINAPI vkCmdTraceRaysNV(VkCommandBuffer commandBuffer, VkBuffer raygenShade
     params.width = width;
     params.height = height;
     params.depth = depth;
-    UNIX_CALL(vkCmdTraceRaysNV, &params);
+    UNIX_CALL_PERF(vkCmdTraceRaysNV, &params);
 }
 
 void WINAPI vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, VkDeviceSize dstOffset, VkDeviceSize dataSize, const void *pData)
@@ -3003,7 +3003,7 @@ void WINAPI vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
     params.dstOffset = dstOffset;
     params.dataSize = dataSize;
     params.pData = pData;
-    UNIX_CALL(vkCmdUpdateBuffer, &params);
+    UNIX_CALL_PERF(vkCmdUpdateBuffer, &params);
 }
 
 void WINAPI vkCmdUpdateMemoryKHR(VkCommandBuffer commandBuffer, const VkDeviceAddressRangeKHR *pDstRange, VkAddressCommandFlagsKHR dstFlags, VkDeviceSize dataSize, const void *pData)
@@ -3014,7 +3014,7 @@ void WINAPI vkCmdUpdateMemoryKHR(VkCommandBuffer commandBuffer, const VkDeviceAd
     params.dstFlags = dstFlags;
     params.dataSize = dataSize;
     params.pData = pData;
-    UNIX_CALL(vkCmdUpdateMemoryKHR, &params);
+    UNIX_CALL_PERF(vkCmdUpdateMemoryKHR, &params);
 }
 
 void WINAPI vkCmdUpdatePipelineIndirectBufferNV(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipeline pipeline)
@@ -3023,7 +3023,7 @@ void WINAPI vkCmdUpdatePipelineIndirectBufferNV(VkCommandBuffer commandBuffer, V
     params.commandBuffer = commandBuffer;
     params.pipelineBindPoint = pipelineBindPoint;
     params.pipeline = pipeline;
-    UNIX_CALL(vkCmdUpdatePipelineIndirectBufferNV, &params);
+    UNIX_CALL_PERF(vkCmdUpdatePipelineIndirectBufferNV, &params);
 }
 
 void WINAPI vkCmdWaitEvents(VkCommandBuffer commandBuffer, uint32_t eventCount, const VkEvent *pEvents, VkPipelineStageFlags srcStageMask, VkPipelineStageFlags dstStageMask, uint32_t memoryBarrierCount, const VkMemoryBarrier *pMemoryBarriers, uint32_t bufferMemoryBarrierCount, const VkBufferMemoryBarrier *pBufferMemoryBarriers, uint32_t imageMemoryBarrierCount, const VkImageMemoryBarrier *pImageMemoryBarriers)
@@ -3040,7 +3040,7 @@ void WINAPI vkCmdWaitEvents(VkCommandBuffer commandBuffer, uint32_t eventCount, 
     params.pBufferMemoryBarriers = pBufferMemoryBarriers;
     params.imageMemoryBarrierCount = imageMemoryBarrierCount;
     params.pImageMemoryBarriers = pImageMemoryBarriers;
-    UNIX_CALL(vkCmdWaitEvents, &params);
+    UNIX_CALL_PERF(vkCmdWaitEvents, &params);
 }
 
 void WINAPI vkCmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount, const VkEvent *pEvents, const VkDependencyInfo *pDependencyInfos)
@@ -3050,7 +3050,7 @@ void WINAPI vkCmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount,
     params.eventCount = eventCount;
     params.pEvents = pEvents;
     params.pDependencyInfos = pDependencyInfos;
-    UNIX_CALL(vkCmdWaitEvents2, &params);
+    UNIX_CALL_PERF(vkCmdWaitEvents2, &params);
 }
 
 void WINAPI vkCmdWaitEvents2KHR(VkCommandBuffer commandBuffer, uint32_t eventCount, const VkEvent *pEvents, const VkDependencyInfo *pDependencyInfos)
@@ -3060,7 +3060,7 @@ void WINAPI vkCmdWaitEvents2KHR(VkCommandBuffer commandBuffer, uint32_t eventCou
     params.eventCount = eventCount;
     params.pEvents = pEvents;
     params.pDependencyInfos = pDependencyInfos;
-    UNIX_CALL(vkCmdWaitEvents2KHR, &params);
+    UNIX_CALL_PERF(vkCmdWaitEvents2KHR, &params);
 }
 
 void WINAPI vkCmdWriteAccelerationStructuresPropertiesKHR(VkCommandBuffer commandBuffer, uint32_t accelerationStructureCount, const VkAccelerationStructureKHR *pAccelerationStructures, VkQueryType queryType, VkQueryPool queryPool, uint32_t firstQuery)
@@ -3072,7 +3072,7 @@ void WINAPI vkCmdWriteAccelerationStructuresPropertiesKHR(VkCommandBuffer comman
     params.queryType = queryType;
     params.queryPool = queryPool;
     params.firstQuery = firstQuery;
-    UNIX_CALL(vkCmdWriteAccelerationStructuresPropertiesKHR, &params);
+    UNIX_CALL_PERF(vkCmdWriteAccelerationStructuresPropertiesKHR, &params);
 }
 
 void WINAPI vkCmdWriteAccelerationStructuresPropertiesNV(VkCommandBuffer commandBuffer, uint32_t accelerationStructureCount, const VkAccelerationStructureNV *pAccelerationStructures, VkQueryType queryType, VkQueryPool queryPool, uint32_t firstQuery)
@@ -3084,7 +3084,7 @@ void WINAPI vkCmdWriteAccelerationStructuresPropertiesNV(VkCommandBuffer command
     params.queryType = queryType;
     params.queryPool = queryPool;
     params.firstQuery = firstQuery;
-    UNIX_CALL(vkCmdWriteAccelerationStructuresPropertiesNV, &params);
+    UNIX_CALL_PERF(vkCmdWriteAccelerationStructuresPropertiesNV, &params);
 }
 
 void WINAPI vkCmdWriteBufferMarker2AMD(VkCommandBuffer commandBuffer, VkPipelineStageFlags2 stage, VkBuffer dstBuffer, VkDeviceSize dstOffset, uint32_t marker)
@@ -3095,7 +3095,7 @@ void WINAPI vkCmdWriteBufferMarker2AMD(VkCommandBuffer commandBuffer, VkPipeline
     params.dstBuffer = dstBuffer;
     params.dstOffset = dstOffset;
     params.marker = marker;
-    UNIX_CALL(vkCmdWriteBufferMarker2AMD, &params);
+    UNIX_CALL_PERF(vkCmdWriteBufferMarker2AMD, &params);
 }
 
 void WINAPI vkCmdWriteBufferMarkerAMD(VkCommandBuffer commandBuffer, VkPipelineStageFlagBits pipelineStage, VkBuffer dstBuffer, VkDeviceSize dstOffset, uint32_t marker)
@@ -3106,7 +3106,7 @@ void WINAPI vkCmdWriteBufferMarkerAMD(VkCommandBuffer commandBuffer, VkPipelineS
     params.dstBuffer = dstBuffer;
     params.dstOffset = dstOffset;
     params.marker = marker;
-    UNIX_CALL(vkCmdWriteBufferMarkerAMD, &params);
+    UNIX_CALL_PERF(vkCmdWriteBufferMarkerAMD, &params);
 }
 
 void WINAPI vkCmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer, const VkMemoryMarkerInfoAMD *pInfo)
@@ -3114,7 +3114,7 @@ void WINAPI vkCmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer, const VkM
     struct vkCmdWriteMarkerToMemoryAMD_params params;
     params.commandBuffer = commandBuffer;
     params.pInfo = pInfo;
-    UNIX_CALL(vkCmdWriteMarkerToMemoryAMD, &params);
+    UNIX_CALL_PERF(vkCmdWriteMarkerToMemoryAMD, &params);
 }
 
 void WINAPI vkCmdWriteMicromapsPropertiesEXT(VkCommandBuffer commandBuffer, uint32_t micromapCount, const VkMicromapEXT *pMicromaps, VkQueryType queryType, VkQueryPool queryPool, uint32_t firstQuery)
@@ -3126,7 +3126,7 @@ void WINAPI vkCmdWriteMicromapsPropertiesEXT(VkCommandBuffer commandBuffer, uint
     params.queryType = queryType;
     params.queryPool = queryPool;
     params.firstQuery = firstQuery;
-    UNIX_CALL(vkCmdWriteMicromapsPropertiesEXT, &params);
+    UNIX_CALL_PERF(vkCmdWriteMicromapsPropertiesEXT, &params);
 }
 
 void WINAPI vkCmdWriteTimestamp(VkCommandBuffer commandBuffer, VkPipelineStageFlagBits pipelineStage, VkQueryPool queryPool, uint32_t query)
@@ -3136,7 +3136,7 @@ void WINAPI vkCmdWriteTimestamp(VkCommandBuffer commandBuffer, VkPipelineStageFl
     params.pipelineStage = pipelineStage;
     params.queryPool = queryPool;
     params.query = query;
-    UNIX_CALL(vkCmdWriteTimestamp, &params);
+    UNIX_CALL_PERF(vkCmdWriteTimestamp, &params);
 }
 
 void WINAPI vkCmdWriteTimestamp2(VkCommandBuffer commandBuffer, VkPipelineStageFlags2 stage, VkQueryPool queryPool, uint32_t query)
@@ -3146,7 +3146,7 @@ void WINAPI vkCmdWriteTimestamp2(VkCommandBuffer commandBuffer, VkPipelineStageF
     params.stage = stage;
     params.queryPool = queryPool;
     params.query = query;
-    UNIX_CALL(vkCmdWriteTimestamp2, &params);
+    UNIX_CALL_PERF(vkCmdWriteTimestamp2, &params);
 }
 
 void WINAPI vkCmdWriteTimestamp2KHR(VkCommandBuffer commandBuffer, VkPipelineStageFlags2 stage, VkQueryPool queryPool, uint32_t query)
@@ -3156,7 +3156,7 @@ void WINAPI vkCmdWriteTimestamp2KHR(VkCommandBuffer commandBuffer, VkPipelineSta
     params.stage = stage;
     params.queryPool = queryPool;
     params.query = query;
-    UNIX_CALL(vkCmdWriteTimestamp2KHR, &params);
+    UNIX_CALL_PERF(vkCmdWriteTimestamp2KHR, &params);
 }
 
 VkResult WINAPI vkCompileDeferredNV(VkDevice device, VkPipeline pipeline, uint32_t shader)
@@ -4723,7 +4723,7 @@ void WINAPI vkGetDescriptorEXT(VkDevice device, const VkDescriptorGetInfoEXT *pD
     params.pDescriptorInfo = pDescriptorInfo;
     params.dataSize = dataSize;
     params.pDescriptor = pDescriptor;
-    UNIX_CALL(vkGetDescriptorEXT, &params);
+    UNIX_CALL_PERF(vkGetDescriptorEXT, &params);
 }
 
 void WINAPI vkGetDescriptorSetHostMappingVALVE(VkDevice device, VkDescriptorSet descriptorSet, void **ppData)
@@ -6979,7 +6979,7 @@ void WINAPI vkUpdateDescriptorSetWithTemplate(VkDevice device, VkDescriptorSet d
     params.descriptorSet = descriptorSet;
     params.descriptorUpdateTemplate = descriptorUpdateTemplate;
     params.pData = pData;
-    UNIX_CALL(vkUpdateDescriptorSetWithTemplate, &params);
+    UNIX_CALL_PERF(vkUpdateDescriptorSetWithTemplate, &params);
 }
 
 void WINAPI vkUpdateDescriptorSetWithTemplateKHR(VkDevice device, VkDescriptorSet descriptorSet, VkDescriptorUpdateTemplate descriptorUpdateTemplate, const void *pData)
@@ -7000,7 +7000,7 @@ void WINAPI vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCoun
     params.pDescriptorWrites = pDescriptorWrites;
     params.descriptorCopyCount = descriptorCopyCount;
     params.pDescriptorCopies = pDescriptorCopies;
-    UNIX_CALL(vkUpdateDescriptorSets, &params);
+    UNIX_CALL_PERF(vkUpdateDescriptorSets, &params);
 }
 
 void WINAPI vkUpdateIndirectExecutionSetPipelineEXT(VkDevice device, VkIndirectExecutionSetEXT indirectExecutionSet, uint32_t executionSetWriteCount, const VkWriteIndirectExecutionSetPipelineEXT *pExecutionSetWrites)
@@ -7121,7 +7121,7 @@ VkResult WINAPI vkWriteResourceDescriptorsEXT(VkDevice device, uint32_t resource
     params.resourceCount = resourceCount;
     params.pResources = pResources;
     params.pDescriptors = pDescriptors;
-    UNIX_CALL(vkWriteResourceDescriptorsEXT, &params);
+    UNIX_CALL_PERF(vkWriteResourceDescriptorsEXT, &params);
     return params.result;
 }
 
@@ -7132,7 +7132,7 @@ VkResult WINAPI vkWriteSamplerDescriptorsEXT(VkDevice device, uint32_t samplerCo
     params.samplerCount = samplerCount;
     params.pSamplers = pSamplers;
     params.pDescriptors = pDescriptors;
-    UNIX_CALL(vkWriteSamplerDescriptorsEXT, &params);
+    UNIX_CALL_PERF(vkWriteSamplerDescriptorsEXT, &params);
     return params.result;
 }
 

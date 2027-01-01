@@ -23,9 +23,11 @@
 
 #include "config.h"
 #include <time.h>
+#include <string.h>
 
 #include "vulkan_private.h"
 #include "wine/vulkan_driver.h"
+#include "wine/umeshu_diagnostic_unix.h"
 #include "wine/rbtree.h"
 #include "ntgdi.h"
 #include "ntuser.h"
@@ -39,6 +41,60 @@ const struct vulkan_funcs *vk_funcs;
 
 static UINT64 call_vulkan_debug_report_callback;
 static UINT64 call_vulkan_debug_utils_callback;
+
+#ifdef _WIN64
+
+static uint64_t wine_vk_encode_debug_object_handle(VkObjectType object_type, uint64_t client_handle)
+{
+    umeshu_guest_layout_v1 layout;
+    uint32_t guest = 0;
+
+    if (!client_handle) return 0;
+    if (wine_vk_guest_get_layout(&layout) != STATUS_SUCCESS || layout.guest32_mode != UMESHU_GUEST_WINDOW)
+        return client_handle;
+
+    switch (object_type)
+    {
+    case VK_OBJECT_TYPE_INSTANCE:
+    case VK_OBJECT_TYPE_PHYSICAL_DEVICE:
+    case VK_OBJECT_TYPE_DEVICE:
+    case VK_OBJECT_TYPE_QUEUE:
+    case VK_OBJECT_TYPE_COMMAND_BUFFER:
+    case VK_OBJECT_TYPE_COMMAND_POOL:
+        if (umeshu_guest_encode_span32(&layout, client_handle, 1, &guest) == UMESHU_GUEST_OK)
+            return guest;
+        return 0;
+    default:
+        return client_handle;
+    }
+}
+
+static uint64_t wine_vk_encode_debug_report_handle(VkDebugReportObjectTypeEXT object_type, uint64_t client_handle)
+{
+    umeshu_guest_layout_v1 layout;
+    uint32_t guest = 0;
+
+    if (!client_handle) return 0;
+    if (wine_vk_guest_get_layout(&layout) != STATUS_SUCCESS || layout.guest32_mode != UMESHU_GUEST_WINDOW)
+        return client_handle;
+
+    switch (object_type)
+    {
+    case VK_DEBUG_REPORT_OBJECT_TYPE_INSTANCE_EXT:
+    case VK_DEBUG_REPORT_OBJECT_TYPE_PHYSICAL_DEVICE_EXT:
+    case VK_DEBUG_REPORT_OBJECT_TYPE_DEVICE_EXT:
+    case VK_DEBUG_REPORT_OBJECT_TYPE_QUEUE_EXT:
+    case VK_DEBUG_REPORT_OBJECT_TYPE_COMMAND_BUFFER_EXT:
+    case VK_DEBUG_REPORT_OBJECT_TYPE_COMMAND_POOL_EXT:
+        if (umeshu_guest_encode_span32(&layout, client_handle, 1, &guest) == UMESHU_GUEST_OK)
+            return guest;
+        return 0;
+    default:
+        return client_handle;
+    }
+}
+
+#endif
 
 static UINT append_string(const char *name, char *strings, UINT *strings_len)
 {
@@ -147,6 +203,9 @@ static VkBool32 debug_utils_callback_conversion(VkDebugUtilsMessageSeverityFlagB
         if (wine_vk_is_type_wrapped(objects[i].object_type))
         {
             objects[i].object_handle = object->instance->p_client_handle_from_host(object->instance, objects[i].object_handle);
+#ifdef _WIN64
+            objects[i].object_handle = wine_vk_encode_debug_object_handle(objects[i].object_type, objects[i].object_handle);
+#endif
             if (!objects[i].object_handle)
             {
                 WARN("handle conversion failed 0x%s\n", wine_dbgstr_longlong(callback_data->pObjects[i].objectHandle));
@@ -211,6 +270,9 @@ static VkBool32 debug_report_callback_conversion(VkDebugReportFlagsEXT flags, Vk
     params->location = location;
     params->code = code;
     params->object_handle = object->instance->p_client_handle_from_host(object->instance, object_handle);
+#ifdef _WIN64
+    params->object_handle = wine_vk_encode_debug_report_handle(object_type, params->object_handle);
+#endif
     if (!params->object_handle) params->object_type = VK_DEBUG_REPORT_OBJECT_TYPE_UNKNOWN_EXT;
 
     strings_len = 0;
@@ -318,6 +380,7 @@ VkResult wine_vkAllocateCommandBuffers(VkDevice client_device, const VkCommandBu
     unsigned int i;
 
     pool = wine_cmd_pool_from_handle(allocate_info->commandPool);
+    if (!pool) return VK_ERROR_OUT_OF_HOST_MEMORY;
 
     for (i = 0; i < allocate_info->commandBufferCount; i++)
     {
@@ -465,18 +528,26 @@ void wine_vkFreeCommandBuffers(VkDevice client_device, VkCommandPool command_poo
     struct vulkan_device *device = vulkan_device_from_handle(client_device);
     struct wine_cmd_pool *pool = wine_cmd_pool_from_handle(command_pool);
 
+    if (!pool) return;
     wine_vk_free_command_buffers(device, pool, count, buffers);
 }
 
 VkResult wine_vkCreateCommandPool(VkDevice client_device, const VkCommandPoolCreateInfo *info, const VkAllocationCallbacks *allocator,
                                   VkCommandPool *client_command_pool_ptr)
 {
+#ifdef _WIN64
+    struct vk_command_pool *client_command_pool = wine_vk_command_pool_from_handle(*client_command_pool_ptr);
+#else
     struct vk_command_pool *client_command_pool = command_pool_from_handle(*client_command_pool_ptr);
+#endif
     struct vulkan_device *device = vulkan_device_from_handle(client_device);
     struct vulkan_instance *instance = device->physical_device->instance;
     VkCommandPool host_command_pool;
     struct wine_cmd_pool *object;
     VkResult res;
+
+    if (!client_command_pool)
+        return VK_ERROR_INITIALIZATION_FAILED;
 
     if (allocator)
         FIXME("Support for allocation callbacks not implemented yet\n");
@@ -503,6 +574,9 @@ void wine_vkDestroyCommandPool(VkDevice client_device, VkCommandPool handle,
     struct vulkan_device *device = vulkan_device_from_handle(client_device);
     struct vulkan_instance *instance = device->physical_device->instance;
     struct wine_cmd_pool *pool = wine_cmd_pool_from_handle(handle);
+
+    if (!pool)
+        return;
 
     if (allocator)
         FIXME("Support for allocation callbacks not implemented yet\n");
@@ -986,6 +1060,474 @@ static NTSTATUS is_available_device_function(VkDevice handle, const char *name)
 
 #ifdef _WIN64
 
+struct wine_vk_guest_tls
+{
+    umeshu_guest_layout_v1 layout;
+    BOOL active;
+    BOOL window_mode;
+    NTSTATUS error;
+};
+
+static _Thread_local struct wine_vk_guest_tls wine_vk_tls;
+
+NTSTATUS wine_vk_guest_get_layout(umeshu_guest_layout_v1 *out)
+{
+    enum umeshu_guest_status gs;
+    NTSTATUS status;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    status = __wine_umeshu_guest_layout(out, sizeof(*out), UMESHU_GUEST_ABI_VERSION);
+    if (status != STATUS_SUCCESS) return status;
+
+    gs = umeshu_guest_validate(out);
+    if (gs == UMESHU_GUEST_BAD_ABI) return STATUS_REVISION_MISMATCH;
+    if (gs != UMESHU_GUEST_OK || out->guest_bits != 32) return STATUS_INVALID_PARAMETER;
+    return STATUS_SUCCESS;
+}
+
+BOOL wine_vk_guest_is_window(void)
+{
+    return wine_vk_tls.active && wine_vk_tls.window_mode;
+}
+
+NTSTATUS wine_vk_guest_set_error(NTSTATUS err)
+{
+    if (wine_vk_tls.active && wine_vk_tls.error == STATUS_SUCCESS)
+        wine_vk_tls.error = err;
+    return err;
+}
+
+void *wine_vk_guest_decode_ptr(uint32_t guest)
+{
+    uint64_t host = 0;
+
+    if (!guest) return NULL;
+    if (!wine_vk_tls.active || !wine_vk_tls.window_mode)
+        return (void *)(uintptr_t)guest;
+    if (umeshu_guest_decode_span32(&wine_vk_tls.layout, guest, 1, &host) != UMESHU_GUEST_OK)
+    {
+        wine_vk_guest_set_error(STATUS_ACCESS_VIOLATION);
+        return NULL;
+    }
+    return (void *)(uintptr_t)host;
+}
+
+uint32_t wine_vk_guest_encode_ptr(const void *host, uint64_t len)
+{
+    uint32_t guest = 0;
+
+    if (!host) return 0;
+    if (!wine_vk_tls.active || !wine_vk_tls.window_mode)
+        return (uint32_t)(uintptr_t)host;
+    if (!len) len = 1;
+    if (umeshu_guest_encode_span32(&wine_vk_tls.layout, (uintptr_t)host, len, &guest) != UMESHU_GUEST_OK)
+    {
+        wine_vk_guest_set_error(STATUS_ACCESS_VIOLATION);
+        return 0;
+    }
+    return guest;
+}
+
+NTSTATUS wine_vk_guest_decode_optional(const umeshu_guest_layout_v1 *layout, uint32_t guest, uint64_t len, void **out)
+{
+    uint64_t host = 0;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    if (!guest)
+    {
+        *out = NULL;
+        return STATUS_SUCCESS;
+    }
+    if (!len) len = 1;
+    if (umeshu_guest_decode_span32(layout, guest, len, &host) != UMESHU_GUEST_OK)
+    {
+        *out = NULL;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    *out = (void *)(uintptr_t)host;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS wine_vk_guest_decode_required(const umeshu_guest_layout_v1 *layout, uint32_t guest, uint64_t len, void **out)
+{
+    if (!guest)
+    {
+        if (out) *out = NULL;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    return wine_vk_guest_decode_optional(layout, guest, len, out);
+}
+
+NTSTATUS wine_vk_guest_decode_cstring(const umeshu_guest_layout_v1 *layout, uint32_t guest, const char **out)
+{
+    uint64_t host = 0;
+    const char *str;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    if (!guest)
+    {
+        *out = NULL;
+        return STATUS_SUCCESS;
+    }
+    if (umeshu_guest_decode_span32(layout, guest, 1, &host) != UMESHU_GUEST_OK)
+    {
+        *out = NULL;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    str = (const char *)(uintptr_t)host;
+    if (!memchr(str, '\0', (size_t)(layout->guest_end - guest)))
+    {
+        *out = NULL;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    *out = str;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS wine_vk_guest_encode_span(const umeshu_guest_layout_v1 *layout, const void *host, uint64_t len, uint32_t *out)
+{
+    uint32_t guest = 0;
+
+    if (!out) return STATUS_INVALID_PARAMETER;
+    if (!host)
+    {
+        *out = 0;
+        return STATUS_SUCCESS;
+    }
+    if (!len) len = 1;
+    if (umeshu_guest_encode_span32(layout, (uintptr_t)host, len, &guest) != UMESHU_GUEST_OK)
+    {
+        *out = 0;
+        return STATUS_ACCESS_VIOLATION;
+    }
+    *out = guest;
+    return STATUS_SUCCESS;
+}
+
+struct vk_command_pool *wine_vk_command_pool_from_handle(VkCommandPool handle)
+{
+    uint64_t host = 0;
+
+    if (!handle) return NULL;
+    if (!wine_vk_tls.active || !wine_vk_tls.window_mode)
+        return command_pool_from_handle(handle);
+    if (handle >= UMESHU_GUEST_WINDOW_SIZE ||
+        umeshu_guest_decode_span32(&wine_vk_tls.layout, handle, sizeof(struct vk_command_pool), &host) != UMESHU_GUEST_OK)
+    {
+        wine_vk_guest_set_error(STATUS_ACCESS_VIOLATION);
+        return NULL;
+    }
+    return (struct vk_command_pool *)(uintptr_t)host;
+}
+
+static NTSTATUS wine_vk_guest_validate_pnext_chain32(const umeshu_guest_layout_v1 *layout, uint32_t first)
+{
+    uint32_t cur = first;
+    unsigned int depth = 0;
+
+    while (cur)
+    {
+        uint64_t host = 0;
+        const VkBaseInStructure32 *hdr;
+        if (++depth > 256) return STATUS_ACCESS_VIOLATION;
+        if (umeshu_guest_decode_span32(layout, cur, sizeof(*hdr), &host) != UMESHU_GUEST_OK)
+            return STATUS_ACCESS_VIOLATION;
+        hdr = (const VkBaseInStructure32 *)(uintptr_t)host;
+        cur = hdr->pNext;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* These calls are checked by the PE loader, which terminates the process
+ * on Unix call failure. Report the failing command before returning. */
+static NTSTATUS wine_vk_unsupported_command(const umeshu_guest_layout_v1 *layout, const char *name)
+{
+    UINT flags = UMESHU_DIAG_GUEST_32 | UMESHU_DIAG_GUEST_WINDOW;
+    if (layout->shared_data_mode == UMESHU_GUEST_RELOCATED) flags |= UMESHU_DIAG_GUEST_RELOCATED;
+    umeshu_diagnostic_send(UMESHU_DIAG_GUEST_ADDRESS_SPACE_UNAVAILABLE, STATUS_NOT_SUPPORTED,
+                           flags, name, "guest_bridge_unsupported");
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS wine_vk_guest_call_perf(void (*fn)(void *), void *args, BOOL scalar, const char *name)
+{
+    struct wine_vk_guest_tls prev = wine_vk_tls;
+    umeshu_guest_layout_v1 layout;
+    struct vulkan_client_object *object;
+    NTSTATUS status;
+
+    if ((status = wine_vk_guest_get_layout(&layout))) return status;
+    if (layout.guest32_mode == UMESHU_GUEST_WINDOW)
+    {
+        if (!scalar) return wine_vk_unsupported_command(&layout, name);
+        /* Only the first parameter of a scalar command is an address. */
+        if (!args || (status = wine_vk_guest_decode_required(&layout, *(PTR32 *)args,
+                                                             sizeof(*object), (void **)&object)))
+            return args ? status : STATUS_INVALID_PARAMETER;
+    }
+
+    wine_vk_tls = (struct wine_vk_guest_tls){ .layout = layout, .active = TRUE,
+                  .window_mode = layout.guest32_mode == UMESHU_GUEST_WINDOW };
+    fn(args);
+    status = wine_vk_tls.error;
+    wine_vk_tls = prev;
+    return status;
+}
+
+NTSTATUS wine_vk_guest_call_unadapted(unixlib_entry_t fn, void *args, const char *name)
+{
+    struct wine_vk_guest_tls prev = wine_vk_tls;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    if ((status = wine_vk_guest_get_layout(&layout)) != STATUS_SUCCESS)
+        return status;
+    if (layout.guest32_mode == UMESHU_GUEST_WINDOW)
+        return wine_vk_unsupported_command(&layout, name);
+
+    memset(&wine_vk_tls, 0, sizeof(wine_vk_tls));
+    wine_vk_tls.layout = layout;
+    wine_vk_tls.active = TRUE;
+    wine_vk_tls.window_mode = FALSE;
+    status = fn(args);
+    wine_vk_tls = prev;
+    return status;
+}
+
+NTSTATUS wine_vk_guest_call_adapted(unixlib_entry_t fn, void *args,
+                                    uint32_t req_mask, uint32_t pnext_mask,
+                                    const uint8_t *ptr_offsets, unsigned int ptr_count)
+{
+    struct wine_vk_guest_tls prev = wine_vk_tls;
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status, err;
+    unsigned int i;
+
+    if ((status = wine_vk_guest_get_layout(&layout)) != STATUS_SUCCESS)
+        return status;
+
+    memset(&wine_vk_tls, 0, sizeof(wine_vk_tls));
+    wine_vk_tls.layout = layout;
+    wine_vk_tls.active = TRUE;
+    wine_vk_tls.window_mode = (layout.guest32_mode == UMESHU_GUEST_WINDOW);
+
+    if (!wine_vk_tls.window_mode)
+    {
+        status = fn(args);
+        wine_vk_tls = prev;
+        return status;
+    }
+
+    for (i = 0; i < ptr_count; i++)
+    {
+        uint32_t guest = *(const uint32_t *)((const char *)args + ptr_offsets[i]);
+        uint64_t host = 0;
+        if (!guest)
+        {
+            if (req_mask & (1u << i))
+            {
+                wine_vk_tls = prev;
+                return STATUS_ACCESS_VIOLATION;
+            }
+            continue;
+        }
+        if (umeshu_guest_decode_span32(&layout, guest, 1, &host) != UMESHU_GUEST_OK)
+        {
+            wine_vk_tls = prev;
+            return STATUS_ACCESS_VIOLATION;
+        }
+        if (pnext_mask & (1u << i))
+        {
+            if ((status = wine_vk_guest_validate_pnext_chain32(&layout, guest)) != STATUS_SUCCESS)
+            {
+                wine_vk_tls = prev;
+                return status;
+            }
+        }
+    }
+
+    status = fn(args);
+    err = wine_vk_tls.error;
+    wine_vk_tls = prev;
+    return err != STATUS_SUCCESS ? err : status;
+}
+
+NTSTATUS wine_vk_guest_call_cmdpool(unixlib_entry_t fn, void *args,
+                                    unsigned int cmdpool_offset,
+                                    uint32_t req_mask, uint32_t pnext_mask,
+                                    const uint8_t *ptr_offsets, unsigned int ptr_count)
+{
+    umeshu_guest_layout_v1 layout;
+    NTSTATUS status;
+
+    if ((status = wine_vk_guest_get_layout(&layout)) != STATUS_SUCCESS)
+        return status;
+    if (layout.guest32_mode == UMESHU_GUEST_WINDOW)
+    {
+        VkCommandPool pool_handle = *(const VkCommandPool *)((const char *)args + cmdpool_offset);
+        uint64_t host = 0;
+        if (pool_handle &&
+            (pool_handle >= UMESHU_GUEST_WINDOW_SIZE ||
+             umeshu_guest_decode_span32(&layout, pool_handle, sizeof(struct vk_command_pool), &host) != UMESHU_GUEST_OK))
+            return STATUS_ACCESS_VIOLATION;
+    }
+    return wine_vk_guest_call_adapted(fn, args, req_mask, pnext_mask, ptr_offsets, ptr_count);
+}
+
+NTSTATUS wine_vk_guest_call_map_memory(unixlib_entry_t fn, void *args)
+{
+    struct
+    {
+        PTR32 device;
+        VkDeviceMemory DECLSPEC_ALIGN(8) memory;
+        VkDeviceSize DECLSPEC_ALIGN(8) offset;
+        VkDeviceSize DECLSPEC_ALIGN(8) size;
+        VkMemoryMapFlags flags;
+        PTR32 ppData;
+        VkResult result;
+    } *params = args;
+    struct wine_vk_guest_tls prev = wine_vk_tls;
+    umeshu_guest_layout_v1 layout;
+    void *device_host = NULL, *ppdata_slot = NULL, *mapped_host = NULL;
+    uint32_t guest_mapped = 0;
+    uint64_t span_len;
+    NTSTATUS status;
+
+    if ((status = wine_vk_guest_get_layout(&layout)) != STATUS_SUCCESS)
+        return status;
+
+    if (layout.guest32_mode != UMESHU_GUEST_WINDOW)
+    {
+        memset(&wine_vk_tls, 0, sizeof(wine_vk_tls));
+        wine_vk_tls.layout = layout;
+        wine_vk_tls.active = TRUE;
+        wine_vk_tls.window_mode = FALSE;
+        status = fn(args);
+        wine_vk_tls = prev;
+        return status;
+    }
+
+    if ((status = wine_vk_guest_decode_required(&layout, params->device, sizeof(struct VkDevice_T), &device_host)) != STATUS_SUCCESS)
+        return status;
+    if ((status = wine_vk_guest_decode_required(&layout, params->ppData, sizeof(PTR32), &ppdata_slot)) != STATUS_SUCCESS)
+        return status;
+
+    params->result = vk_funcs->p_vkMapMemory((VkDevice)device_host, params->memory, params->offset, params->size, params->flags, &mapped_host);
+    if (params->result != VK_SUCCESS)
+        return STATUS_SUCCESS;
+
+    span_len = (params->size && params->size != VK_WHOLE_SIZE) ? params->size : 1;
+    if (umeshu_guest_encode_span32(&layout, (uintptr_t)mapped_host, span_len, &guest_mapped) != UMESHU_GUEST_OK)
+    {
+        if (vk_funcs->p_vkUnmapMemory)
+            vk_funcs->p_vkUnmapMemory((VkDevice)device_host, params->memory);
+        *(PTR32 *)ppdata_slot = 0;
+        params->result = VK_ERROR_MEMORY_MAP_FAILED;
+        return STATUS_SUCCESS;
+    }
+
+    *(PTR32 *)ppdata_slot = guest_mapped;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS wine_vk_guest_call_map_memory2(unixlib_entry_t fn, void *args, BOOL is_khr)
+{
+    struct
+    {
+        PTR32 device;
+        PTR32 pMemoryMapInfo;
+        PTR32 ppData;
+        VkResult result;
+    } *params = args;
+    struct
+    {
+        VkStructureType sType;
+        PTR32 pNext;
+        VkMemoryMapFlags flags;
+        VkDeviceMemory DECLSPEC_ALIGN(8) memory;
+        VkDeviceSize DECLSPEC_ALIGN(8) offset;
+        VkDeviceSize DECLSPEC_ALIGN(8) size;
+    } *info32;
+    struct wine_vk_guest_tls prev = wine_vk_tls;
+    umeshu_guest_layout_v1 layout;
+    VkMemoryMapInfo info_host;
+    void *device_host = NULL, *info_ptr = NULL, *ppdata_slot = NULL, *mapped_host = NULL;
+    uint32_t guest_mapped = 0;
+    uint64_t span_len;
+    NTSTATUS status;
+
+    if ((status = wine_vk_guest_get_layout(&layout)) != STATUS_SUCCESS)
+        return status;
+
+    if (layout.guest32_mode != UMESHU_GUEST_WINDOW)
+    {
+        memset(&wine_vk_tls, 0, sizeof(wine_vk_tls));
+        wine_vk_tls.layout = layout;
+        wine_vk_tls.active = TRUE;
+        wine_vk_tls.window_mode = FALSE;
+        status = fn(args);
+        wine_vk_tls = prev;
+        return status;
+    }
+
+    if ((status = wine_vk_guest_decode_required(&layout, params->device, sizeof(struct VkDevice_T), &device_host)) != STATUS_SUCCESS)
+        return status;
+    if ((status = wine_vk_guest_decode_required(&layout, params->pMemoryMapInfo, sizeof(*info32), &info_ptr)) != STATUS_SUCCESS)
+        return status;
+    if ((status = wine_vk_guest_decode_required(&layout, params->ppData, sizeof(PTR32), &ppdata_slot)) != STATUS_SUCCESS)
+        return status;
+
+    info32 = info_ptr;
+    if (info32->pNext)
+        return STATUS_NOT_SUPPORTED;
+
+    memset(&info_host, 0, sizeof(info_host));
+    info_host.sType = info32->sType;
+    info_host.flags = info32->flags;
+    info_host.offset = info32->offset;
+    info_host.size = info32->size;
+
+    if (is_khr || vk_funcs->p_vkMapMemory2KHR)
+    {
+        info_host.memory = info32->memory;
+        params->result = vk_funcs->p_vkMapMemory2KHR((VkDevice)device_host, &info_host, &mapped_host);
+    }
+    else
+    {
+        struct vulkan_device *dev = vulkan_device_from_handle((VkDevice)device_host);
+        info_host.memory = vulkan_device_memory_from_handle(info32->memory)->host.device_memory;
+        params->result = dev->p_vkMapMemory2(dev->host.device, &info_host, &mapped_host);
+    }
+
+    if (params->result != VK_SUCCESS)
+        return STATUS_SUCCESS;
+
+    span_len = (info32->size && info32->size != VK_WHOLE_SIZE) ? info32->size : 1;
+    if (umeshu_guest_encode_span32(&layout, (uintptr_t)mapped_host, span_len, &guest_mapped) != UMESHU_GUEST_OK)
+    {
+        VkMemoryUnmapInfo unmap_info = { .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO };
+        if (is_khr || vk_funcs->p_vkUnmapMemory2KHR)
+        {
+            unmap_info.memory = info32->memory;
+            if (vk_funcs->p_vkUnmapMemory2KHR)
+                vk_funcs->p_vkUnmapMemory2KHR((VkDevice)device_host, &unmap_info);
+        }
+        else
+        {
+            struct vulkan_device *dev = vulkan_device_from_handle((VkDevice)device_host);
+            unmap_info.memory = vulkan_device_memory_from_handle(info32->memory)->host.device_memory;
+            if (dev->p_vkUnmapMemory2)
+                dev->p_vkUnmapMemory2(dev->host.device, &unmap_info);
+        }
+        *(PTR32 *)ppdata_slot = 0;
+        params->result = VK_ERROR_MEMORY_MAP_FAILED;
+        return STATUS_SUCCESS;
+    }
+
+    *(PTR32 *)ppdata_slot = guest_mapped;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS vk_is_available_instance_function(void *arg)
 {
     struct is_available_instance_function_params *params = arg;
@@ -1009,9 +1551,22 @@ NTSTATUS wow64_init_vulkan(void *arg)
         ULONG extensions;
     } *params32 = arg;
     struct init_params params;
+#ifdef _WIN64
+    umeshu_guest_layout_v1 layout;
+    void *ext_host = NULL;
+    NTSTATUS status;
+
+    if ((status = wine_vk_guest_get_layout(&layout)) != STATUS_SUCCESS)
+        return status;
+    if ((status = wine_vk_guest_decode_required(&layout, params32->extensions,
+                                                sizeof(struct vulkan_instance_extensions), &ext_host)) != STATUS_SUCCESS)
+        return status;
+    params.extensions = ext_host;
+#else
+    params.extensions = UlongToPtr(params32->extensions);
+#endif
     params.call_vulkan_debug_report_callback = params32->call_vulkan_debug_report_callback;
     params.call_vulkan_debug_utils_callback = params32->call_vulkan_debug_utils_callback;
-    params.extensions = UlongToPtr(params32->extensions);
     return init_vulkan(&params);
 }
 
@@ -1022,7 +1577,22 @@ NTSTATUS vk_is_available_instance_function32(void *arg)
         UINT32 instance;
         UINT32 name;
     } *params = arg;
+#ifdef _WIN64
+    umeshu_guest_layout_v1 layout;
+    void *inst_host = NULL;
+    const char *name_host = NULL;
+    NTSTATUS status;
+
+    if ((status = wine_vk_guest_get_layout(&layout)) != STATUS_SUCCESS)
+        return status;
+    if ((status = wine_vk_guest_decode_required(&layout, params->instance, sizeof(struct VkInstance_T), &inst_host)) != STATUS_SUCCESS)
+        return status;
+    if ((status = wine_vk_guest_decode_cstring(&layout, params->name, &name_host)) != STATUS_SUCCESS || !name_host)
+        return STATUS_ACCESS_VIOLATION;
+    return is_available_instance_function((VkInstance)inst_host, name_host);
+#else
     return is_available_instance_function(UlongToPtr(params->instance), UlongToPtr(params->name));
+#endif
 }
 
 NTSTATUS vk_is_available_device_function32(void *arg)
@@ -1032,5 +1602,20 @@ NTSTATUS vk_is_available_device_function32(void *arg)
         UINT32 device;
         UINT32 name;
     } *params = arg;
+#ifdef _WIN64
+    umeshu_guest_layout_v1 layout;
+    void *dev_host = NULL;
+    const char *name_host = NULL;
+    NTSTATUS status;
+
+    if ((status = wine_vk_guest_get_layout(&layout)) != STATUS_SUCCESS)
+        return status;
+    if ((status = wine_vk_guest_decode_required(&layout, params->device, sizeof(struct VkDevice_T), &dev_host)) != STATUS_SUCCESS)
+        return status;
+    if ((status = wine_vk_guest_decode_cstring(&layout, params->name, &name_host)) != STATUS_SUCCESS || !name_host)
+        return STATUS_ACCESS_VIOLATION;
+    return is_available_device_function((VkDevice)dev_host, name_host);
+#else
     return is_available_device_function(UlongToPtr(params->device), UlongToPtr(params->name));
+#endif
 }

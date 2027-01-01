@@ -23,6 +23,7 @@
 #include <stdlib.h>
 
 #include "vulkan_private.h"
+#include "vulkan_guest_wow64_begin.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(vulkan);
 
@@ -11594,7 +11595,7 @@ static void convert_VkMemoryAllocateInfo_win32_to_host(struct conversion_context
             out_ext->sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR;
             out_ext->pNext = NULL;
             out_ext->handleType = in_ext->handleType;
-            out_ext->handle = (HANDLE)UlongToPtr(in_ext->handle);
+            out_ext->handle = (HANDLE)wine_vk_raw_ulong_to_ptr(in_ext->handle);
             out_ext->name = (LPCWSTR)UlongToPtr(in_ext->name);
             out_header->pNext = (void *)out_ext;
             out_header = (void *)out_ext;
@@ -15899,7 +15900,9 @@ static const VkCommandBuffer *convert_VkCommandBuffer_array_win32_to_host(struct
     out = conversion_context_alloc(ctx, count * sizeof(*out));
     for (i = 0; i < count; i++)
     {
-        out[i] = vulkan_command_buffer_from_handle(UlongToPtr(in[i]))->host.command_buffer;
+        VkCommandBuffer cb = UlongToPtr(in[i]);
+        if (!cb) return NULL;
+        out[i] = vulkan_command_buffer_from_handle(cb)->host.command_buffer;
     }
 
     return out;
@@ -19088,8 +19091,8 @@ static void convert_VkDebugReportCallbackCreateInfoEXT_win32_to_host(const VkDeb
     out->sType = in->sType;
     out->pNext = NULL;
     out->flags = in->flags;
-    out->pfnCallback = (PFN_vkDebugReportCallbackEXT)UlongToPtr(in->pfnCallback);
-    out->pUserData = UlongToPtr(in->pUserData);
+    out->pfnCallback = (PFN_vkDebugReportCallbackEXT)wine_vk_raw_ulong_to_ptr(in->pfnCallback);
+    out->pUserData = wine_vk_raw_ulong_to_ptr(in->pUserData);
     if (in->pNext)
         FIXME("Unexpected pNext\n");
 }
@@ -19103,8 +19106,8 @@ static void convert_VkDebugUtilsMessengerCreateInfoEXT_win32_to_host(const VkDeb
     out->flags = in->flags;
     out->messageSeverity = in->messageSeverity;
     out->messageType = in->messageType;
-    out->pfnUserCallback = (PFN_vkDebugUtilsMessengerCallbackEXT)UlongToPtr(in->pfnUserCallback);
-    out->pUserData = UlongToPtr(in->pUserData);
+    out->pfnUserCallback = (PFN_vkDebugUtilsMessengerCallbackEXT)wine_vk_raw_ulong_to_ptr(in->pfnUserCallback);
+    out->pUserData = wine_vk_raw_ulong_to_ptr(in->pUserData);
     if (in->pNext)
         FIXME("Unexpected pNext\n");
 }
@@ -22840,7 +22843,9 @@ static const VkPhysicalDevice *convert_VkPhysicalDevice_array_win32_to_host(stru
     out = conversion_context_alloc(ctx, count * sizeof(*out));
     for (i = 0; i < count; i++)
     {
-        out[i] = vulkan_physical_device_from_handle(UlongToPtr(in[i]))->host.physical_device;
+        VkPhysicalDevice pd = UlongToPtr(in[i]);
+        if (!pd) return NULL;
+        out[i] = vulkan_physical_device_from_handle(pd)->host.physical_device;
     }
 
     return out;
@@ -28534,8 +28539,8 @@ static void convert_VkInstanceCreateInfo_win32_to_host(struct conversion_context
             out_ext->sType = VK_STRUCTURE_TYPE_DEBUG_REPORT_CALLBACK_CREATE_INFO_EXT;
             out_ext->pNext = NULL;
             out_ext->flags = in_ext->flags;
-            out_ext->pfnCallback = (PFN_vkDebugReportCallbackEXT)UlongToPtr(in_ext->pfnCallback);
-            out_ext->pUserData = UlongToPtr(in_ext->pUserData);
+            out_ext->pfnCallback = (PFN_vkDebugReportCallbackEXT)wine_vk_raw_ulong_to_ptr(in_ext->pfnCallback);
+            out_ext->pUserData = wine_vk_raw_ulong_to_ptr(in_ext->pUserData);
             out_header->pNext = (void *)out_ext;
             out_header = (void *)out_ext;
             break;
@@ -28549,8 +28554,8 @@ static void convert_VkInstanceCreateInfo_win32_to_host(struct conversion_context
             out_ext->flags = in_ext->flags;
             out_ext->messageSeverity = in_ext->messageSeverity;
             out_ext->messageType = in_ext->messageType;
-            out_ext->pfnUserCallback = (PFN_vkDebugUtilsMessengerCallbackEXT)UlongToPtr(in_ext->pfnUserCallback);
-            out_ext->pUserData = UlongToPtr(in_ext->pUserData);
+            out_ext->pfnUserCallback = (PFN_vkDebugUtilsMessengerCallbackEXT)wine_vk_raw_ulong_to_ptr(in_ext->pfnUserCallback);
+            out_ext->pUserData = wine_vk_raw_ulong_to_ptr(in_ext->pUserData);
             out_header->pNext = (void *)out_ext;
             out_header = (void *)out_ext;
             break;
@@ -31008,8 +31013,8 @@ static void convert_VkWin32SurfaceCreateInfoKHR_win32_to_host(const VkWin32Surfa
     out->sType = in->sType;
     out->pNext = NULL;
     out->flags = in->flags;
-    out->hinstance = (HINSTANCE)UlongToPtr(in->hinstance);
-    out->hwnd = (HWND)UlongToPtr(in->hwnd);
+    out->hinstance = (HINSTANCE)wine_vk_raw_ulong_to_ptr(in->hinstance);
+    out->hwnd = (HWND)wine_vk_raw_ulong_to_ptr(in->hwnd);
     if (in->pNext)
         FIXME("Unexpected pNext\n");
 }
@@ -48403,7 +48408,7 @@ static void convert_VkCheckpointData2NV_win32_to_host(const VkCheckpointData2NV3
 
     out->sType = in->sType;
     out->pNext = NULL;
-    out->pCheckpointMarker = UlongToPtr(in->pCheckpointMarker);
+    out->pCheckpointMarker = wine_vk_raw_ulong_to_ptr(in->pCheckpointMarker);
     if (in->pNext)
         FIXME("Unexpected pNext\n");
 }
@@ -48429,7 +48434,7 @@ static void convert_VkCheckpointData2NV_host_to_win32(const VkCheckpointData2NV 
     if (!in) return;
 
     out->stage = in->stage;
-    out->pCheckpointMarker = PtrToUlong(in->pCheckpointMarker);
+    out->pCheckpointMarker = wine_vk_raw_ptr_to_ulong(in->pCheckpointMarker);
 }
 
 static void convert_VkCheckpointData2NV_array_host_to_win32(const VkCheckpointData2NV *in, VkCheckpointData2NV32 *out, uint32_t count)
@@ -48450,7 +48455,7 @@ static void convert_VkCheckpointDataNV_win32_to_host(const VkCheckpointDataNV32 
 
     out->sType = in->sType;
     out->pNext = NULL;
-    out->pCheckpointMarker = UlongToPtr(in->pCheckpointMarker);
+    out->pCheckpointMarker = wine_vk_raw_ulong_to_ptr(in->pCheckpointMarker);
     if (in->pNext)
         FIXME("Unexpected pNext\n");
 }
@@ -48476,7 +48481,7 @@ static void convert_VkCheckpointDataNV_host_to_win32(const VkCheckpointDataNV *i
     if (!in) return;
 
     out->stage = in->stage;
-    out->pCheckpointMarker = PtrToUlong(in->pCheckpointMarker);
+    out->pCheckpointMarker = wine_vk_raw_ptr_to_ulong(in->pCheckpointMarker);
 }
 
 static void convert_VkCheckpointDataNV_array_host_to_win32(const VkCheckpointDataNV *in, VkCheckpointDataNV32 *out, uint32_t count)
@@ -48676,7 +48681,7 @@ static void convert_VkImportFenceWin32HandleInfoKHR_win32_to_unwrapped_host(cons
     out->fence = in->fence;
     out->flags = in->flags;
     out->handleType = in->handleType;
-    out->handle = (HANDLE)UlongToPtr(in->handle);
+    out->handle = (HANDLE)wine_vk_raw_ulong_to_ptr(in->handle);
     out->name = (LPCWSTR)UlongToPtr(in->name);
     if (in->pNext)
         FIXME("Unexpected pNext\n");
@@ -48691,7 +48696,7 @@ static void convert_VkImportSemaphoreWin32HandleInfoKHR_win32_to_unwrapped_host(
     out->semaphore = in->semaphore;
     out->flags = in->flags;
     out->handleType = in->handleType;
-    out->handle = (HANDLE)UlongToPtr(in->handle);
+    out->handle = (HANDLE)wine_vk_raw_ulong_to_ptr(in->handle);
     out->name = (LPCWSTR)UlongToPtr(in->name);
     if (in->pNext)
         FIXME("Unexpected pNext\n");
@@ -48703,7 +48708,7 @@ static void convert_VkInitializePerformanceApiInfoINTEL_win32_to_host(const VkIn
 
     out->sType = in->sType;
     out->pNext = NULL;
-    out->pUserData = UlongToPtr(in->pUserData);
+    out->pUserData = wine_vk_raw_ulong_to_ptr(in->pUserData);
     if (in->pNext)
         FIXME("Unexpected pNext\n");
 }
@@ -52237,7 +52242,7 @@ static void thunk64_vkCmdBeginConditionalRendering2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginConditionalRendering2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginConditionalRendering2EXT, FALSE)
 {
     struct
     {
@@ -52259,7 +52264,7 @@ static void thunk64_vkCmdBeginConditionalRenderingEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginConditionalRenderingEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginConditionalRenderingEXT, FALSE)
 {
     struct
     {
@@ -52281,7 +52286,7 @@ static void thunk64_vkCmdBeginCustomResolveEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginCustomResolveEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginCustomResolveEXT, FALSE)
 {
     struct
     {
@@ -52311,7 +52316,7 @@ static void thunk64_vkCmdBeginDebugUtilsLabelEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginDebugUtilsLabelEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginDebugUtilsLabelEXT, FALSE)
 {
     struct
     {
@@ -52391,7 +52396,7 @@ static void thunk64_vkCmdBeginPerTileExecutionQCOM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginPerTileExecutionQCOM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginPerTileExecutionQCOM, FALSE)
 {
     struct
     {
@@ -52413,7 +52418,7 @@ static void thunk64_vkCmdBeginQuery(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginQuery(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginQuery, TRUE)
 {
     struct
     {
@@ -52435,7 +52440,7 @@ static void thunk64_vkCmdBeginQueryIndexedEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginQueryIndexedEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginQueryIndexedEXT, TRUE)
 {
     struct
     {
@@ -52458,7 +52463,7 @@ static void thunk64_vkCmdBeginRenderPass(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginRenderPass(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginRenderPass, FALSE)
 {
     struct
     {
@@ -52485,7 +52490,7 @@ static void thunk64_vkCmdBeginRenderPass2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginRenderPass2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginRenderPass2, FALSE)
 {
     struct
     {
@@ -52514,7 +52519,7 @@ static void thunk64_vkCmdBeginRenderPass2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginRenderPass2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginRenderPass2KHR, FALSE)
 {
     struct
     {
@@ -52543,7 +52548,7 @@ static void thunk64_vkCmdBeginRendering(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginRendering(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginRendering, FALSE)
 {
     struct
     {
@@ -52569,7 +52574,7 @@ static void thunk64_vkCmdBeginRenderingKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginRenderingKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginRenderingKHR, FALSE)
 {
     struct
     {
@@ -52595,7 +52600,7 @@ static void thunk64_vkCmdBeginShaderInstrumentationARM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginShaderInstrumentationARM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginShaderInstrumentationARM, TRUE)
 {
     struct
     {
@@ -52615,7 +52620,7 @@ static void thunk64_vkCmdBeginTransformFeedback2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginTransformFeedback2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginTransformFeedback2EXT, FALSE)
 {
     struct
     {
@@ -52643,7 +52648,7 @@ static void thunk64_vkCmdBeginTransformFeedbackEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginTransformFeedbackEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginTransformFeedbackEXT, FALSE)
 {
     struct
     {
@@ -52666,7 +52671,7 @@ static void thunk64_vkCmdBeginVideoCodingKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBeginVideoCodingKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBeginVideoCodingKHR, FALSE)
 {
     struct
     {
@@ -52692,7 +52697,7 @@ static void thunk64_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT, FALSE)
 {
     struct
     {
@@ -52718,7 +52723,7 @@ static void thunk64_vkCmdBindDescriptorBufferEmbeddedSamplersEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindDescriptorBufferEmbeddedSamplersEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindDescriptorBufferEmbeddedSamplersEXT, TRUE)
 {
     struct
     {
@@ -52740,7 +52745,7 @@ static void thunk64_vkCmdBindDescriptorBuffersEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindDescriptorBuffersEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindDescriptorBuffersEXT, FALSE)
 {
     struct
     {
@@ -52767,7 +52772,7 @@ static void thunk64_vkCmdBindDescriptorSets(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindDescriptorSets(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindDescriptorSets, FALSE)
 {
     struct
     {
@@ -52793,7 +52798,7 @@ static void thunk64_vkCmdBindDescriptorSets2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindDescriptorSets2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindDescriptorSets2, FALSE)
 {
     struct
     {
@@ -52819,7 +52824,7 @@ static void thunk64_vkCmdBindDescriptorSets2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindDescriptorSets2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindDescriptorSets2KHR, FALSE)
 {
     struct
     {
@@ -52845,7 +52850,7 @@ static void thunk64_vkCmdBindIndexBuffer(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindIndexBuffer(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindIndexBuffer, TRUE)
 {
     struct
     {
@@ -52867,7 +52872,7 @@ static void thunk64_vkCmdBindIndexBuffer2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindIndexBuffer2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindIndexBuffer2, TRUE)
 {
     struct
     {
@@ -52890,7 +52895,7 @@ static void thunk64_vkCmdBindIndexBuffer2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindIndexBuffer2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindIndexBuffer2KHR, TRUE)
 {
     struct
     {
@@ -52913,7 +52918,7 @@ static void thunk64_vkCmdBindIndexBuffer3KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindIndexBuffer3KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindIndexBuffer3KHR, FALSE)
 {
     struct
     {
@@ -52935,7 +52940,7 @@ static void thunk64_vkCmdBindInvocationMaskHUAWEI(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindInvocationMaskHUAWEI(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindInvocationMaskHUAWEI, TRUE)
 {
     struct
     {
@@ -52956,7 +52961,7 @@ static void thunk64_vkCmdBindPipeline(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindPipeline(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindPipeline, TRUE)
 {
     struct
     {
@@ -52977,7 +52982,7 @@ static void thunk64_vkCmdBindPipelineShaderGroupNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindPipelineShaderGroupNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindPipelineShaderGroupNV, TRUE)
 {
     struct
     {
@@ -52999,7 +53004,7 @@ static void thunk64_vkCmdBindResourceHeapEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindResourceHeapEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindResourceHeapEXT, FALSE)
 {
     struct
     {
@@ -53021,7 +53026,7 @@ static void thunk64_vkCmdBindSamplerHeapEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindSamplerHeapEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindSamplerHeapEXT, FALSE)
 {
     struct
     {
@@ -53043,7 +53048,7 @@ static void thunk64_vkCmdBindShadersEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindShadersEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindShadersEXT, FALSE)
 {
     struct
     {
@@ -53065,7 +53070,7 @@ static void thunk64_vkCmdBindShadingRateImageNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindShadingRateImageNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindShadingRateImageNV, TRUE)
 {
     struct
     {
@@ -53096,7 +53101,7 @@ static void thunk64_vkCmdBindTileMemoryQCOM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindTileMemoryQCOM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindTileMemoryQCOM, FALSE)
 {
     struct
     {
@@ -53126,7 +53131,7 @@ static void thunk64_vkCmdBindTransformFeedbackBuffers2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindTransformFeedbackBuffers2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindTransformFeedbackBuffers2EXT, FALSE)
 {
     struct
     {
@@ -53154,7 +53159,7 @@ static void thunk64_vkCmdBindTransformFeedbackBuffersEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindTransformFeedbackBuffersEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindTransformFeedbackBuffersEXT, FALSE)
 {
     struct
     {
@@ -53178,7 +53183,7 @@ static void thunk64_vkCmdBindVertexBuffers(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindVertexBuffers(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindVertexBuffers, FALSE)
 {
     struct
     {
@@ -53201,7 +53206,7 @@ static void thunk64_vkCmdBindVertexBuffers2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindVertexBuffers2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindVertexBuffers2, FALSE)
 {
     struct
     {
@@ -53226,7 +53231,7 @@ static void thunk64_vkCmdBindVertexBuffers2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindVertexBuffers2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindVertexBuffers2EXT, FALSE)
 {
     struct
     {
@@ -53251,7 +53256,7 @@ static void thunk64_vkCmdBindVertexBuffers3KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBindVertexBuffers3KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBindVertexBuffers3KHR, FALSE)
 {
     struct
     {
@@ -53279,7 +53284,7 @@ static void thunk64_vkCmdBlitImage(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBlitImage(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBlitImage, FALSE)
 {
     struct
     {
@@ -53305,7 +53310,7 @@ static void thunk64_vkCmdBlitImage2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBlitImage2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBlitImage2, FALSE)
 {
     struct
     {
@@ -53331,7 +53336,7 @@ static void thunk64_vkCmdBlitImage2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBlitImage2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBlitImage2KHR, FALSE)
 {
     struct
     {
@@ -53357,7 +53362,7 @@ static void thunk64_vkCmdBuildAccelerationStructureNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBuildAccelerationStructureNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBuildAccelerationStructureNV, FALSE)
 {
     struct
     {
@@ -53390,7 +53395,7 @@ static void thunk64_vkCmdBuildAccelerationStructuresIndirectKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBuildAccelerationStructuresIndirectKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBuildAccelerationStructuresIndirectKHR, FALSE)
 {
     struct
     {
@@ -53423,7 +53428,7 @@ static void thunk64_vkCmdBuildAccelerationStructuresKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBuildAccelerationStructuresKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBuildAccelerationStructuresKHR, FALSE)
 {
     struct
     {
@@ -53453,7 +53458,7 @@ static void thunk64_vkCmdBuildClusterAccelerationStructureIndirectNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBuildClusterAccelerationStructureIndirectNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBuildClusterAccelerationStructureIndirectNV, FALSE)
 {
     struct
     {
@@ -53479,7 +53484,7 @@ static void thunk64_vkCmdBuildMicromapsEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBuildMicromapsEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBuildMicromapsEXT, FALSE)
 {
     struct
     {
@@ -53506,7 +53511,7 @@ static void thunk64_vkCmdBuildPartitionedAccelerationStructuresNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdBuildPartitionedAccelerationStructuresNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdBuildPartitionedAccelerationStructuresNV, FALSE)
 {
     struct
     {
@@ -53532,7 +53537,7 @@ static void thunk64_vkCmdClearAttachments(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdClearAttachments(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdClearAttachments, FALSE)
 {
     struct
     {
@@ -53555,7 +53560,7 @@ static void thunk64_vkCmdClearColorImage(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdClearColorImage(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdClearColorImage, FALSE)
 {
     struct
     {
@@ -53579,7 +53584,7 @@ static void thunk64_vkCmdClearDepthStencilImage(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdClearDepthStencilImage(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdClearDepthStencilImage, FALSE)
 {
     struct
     {
@@ -53603,7 +53608,7 @@ static void thunk64_vkCmdControlVideoCodingKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdControlVideoCodingKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdControlVideoCodingKHR, FALSE)
 {
     struct
     {
@@ -53629,7 +53634,7 @@ static void thunk64_vkCmdConvertCooperativeVectorMatrixEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdConvertCooperativeVectorMatrixEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdConvertCooperativeVectorMatrixEXT, FALSE)
 {
     struct
     {
@@ -53656,7 +53661,7 @@ static void thunk64_vkCmdConvertCooperativeVectorMatrixNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdConvertCooperativeVectorMatrixNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdConvertCooperativeVectorMatrixNV, FALSE)
 {
     struct
     {
@@ -53683,7 +53688,7 @@ static void thunk64_vkCmdCopyAccelerationStructureKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyAccelerationStructureKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyAccelerationStructureKHR, FALSE)
 {
     struct
     {
@@ -53705,7 +53710,7 @@ static void thunk64_vkCmdCopyAccelerationStructureNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyAccelerationStructureNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyAccelerationStructureNV, TRUE)
 {
     struct
     {
@@ -53727,7 +53732,7 @@ static void thunk64_vkCmdCopyAccelerationStructureToMemoryKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyAccelerationStructureToMemoryKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyAccelerationStructureToMemoryKHR, FALSE)
 {
     struct
     {
@@ -53749,7 +53754,7 @@ static void thunk64_vkCmdCopyBuffer(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyBuffer(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyBuffer, FALSE)
 {
     struct
     {
@@ -53778,7 +53783,7 @@ static void thunk64_vkCmdCopyBuffer2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyBuffer2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyBuffer2, FALSE)
 {
     struct
     {
@@ -53804,7 +53809,7 @@ static void thunk64_vkCmdCopyBuffer2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyBuffer2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyBuffer2KHR, FALSE)
 {
     struct
     {
@@ -53830,7 +53835,7 @@ static void thunk64_vkCmdCopyBufferToImage(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyBufferToImage(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyBufferToImage, FALSE)
 {
     struct
     {
@@ -53860,7 +53865,7 @@ static void thunk64_vkCmdCopyBufferToImage2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyBufferToImage2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyBufferToImage2, FALSE)
 {
     struct
     {
@@ -53886,7 +53891,7 @@ static void thunk64_vkCmdCopyBufferToImage2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyBufferToImage2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyBufferToImage2KHR, FALSE)
 {
     struct
     {
@@ -53912,7 +53917,7 @@ static void thunk64_vkCmdCopyGpaSessionResultsAMD(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyGpaSessionResultsAMD(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyGpaSessionResultsAMD, TRUE)
 {
     struct
     {
@@ -53932,7 +53937,7 @@ static void thunk64_vkCmdCopyImage(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyImage(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyImage, FALSE)
 {
     struct
     {
@@ -53957,7 +53962,7 @@ static void thunk64_vkCmdCopyImage2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyImage2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyImage2, FALSE)
 {
     struct
     {
@@ -53983,7 +53988,7 @@ static void thunk64_vkCmdCopyImage2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyImage2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyImage2KHR, FALSE)
 {
     struct
     {
@@ -54009,7 +54014,7 @@ static void thunk64_vkCmdCopyImageToBuffer(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyImageToBuffer(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyImageToBuffer, FALSE)
 {
     struct
     {
@@ -54039,7 +54044,7 @@ static void thunk64_vkCmdCopyImageToBuffer2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyImageToBuffer2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyImageToBuffer2, FALSE)
 {
     struct
     {
@@ -54065,7 +54070,7 @@ static void thunk64_vkCmdCopyImageToBuffer2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyImageToBuffer2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyImageToBuffer2KHR, FALSE)
 {
     struct
     {
@@ -54091,7 +54096,7 @@ static void thunk64_vkCmdCopyImageToMemoryKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyImageToMemoryKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyImageToMemoryKHR, FALSE)
 {
     struct
     {
@@ -54121,7 +54126,7 @@ static void thunk64_vkCmdCopyMemoryIndirectKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMemoryIndirectKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMemoryIndirectKHR, FALSE)
 {
     struct
     {
@@ -54143,7 +54148,7 @@ static void thunk64_vkCmdCopyMemoryIndirectNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMemoryIndirectNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMemoryIndirectNV, TRUE)
 {
     struct
     {
@@ -54165,7 +54170,7 @@ static void thunk64_vkCmdCopyMemoryKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMemoryKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMemoryKHR, FALSE)
 {
     struct
     {
@@ -54195,7 +54200,7 @@ static void thunk64_vkCmdCopyMemoryToAccelerationStructureKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMemoryToAccelerationStructureKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMemoryToAccelerationStructureKHR, FALSE)
 {
     struct
     {
@@ -54217,7 +54222,7 @@ static void thunk64_vkCmdCopyMemoryToImageIndirectKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMemoryToImageIndirectKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMemoryToImageIndirectKHR, FALSE)
 {
     struct
     {
@@ -54239,7 +54244,7 @@ static void thunk64_vkCmdCopyMemoryToImageIndirectNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMemoryToImageIndirectNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMemoryToImageIndirectNV, FALSE)
 {
     struct
     {
@@ -54264,7 +54269,7 @@ static void thunk64_vkCmdCopyMemoryToImageKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMemoryToImageKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMemoryToImageKHR, FALSE)
 {
     struct
     {
@@ -54294,7 +54299,7 @@ static void thunk64_vkCmdCopyMemoryToMicromapEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMemoryToMicromapEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMemoryToMicromapEXT, FALSE)
 {
     struct
     {
@@ -54316,7 +54321,7 @@ static void thunk64_vkCmdCopyMicromapEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMicromapEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMicromapEXT, FALSE)
 {
     struct
     {
@@ -54338,7 +54343,7 @@ static void thunk64_vkCmdCopyMicromapToMemoryEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyMicromapToMemoryEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyMicromapToMemoryEXT, FALSE)
 {
     struct
     {
@@ -54360,7 +54365,7 @@ static void thunk64_vkCmdCopyQueryPoolResults(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyQueryPoolResults(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyQueryPoolResults, TRUE)
 {
     struct
     {
@@ -54386,7 +54391,7 @@ static void thunk64_vkCmdCopyQueryPoolResultsToMemoryKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyQueryPoolResultsToMemoryKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyQueryPoolResultsToMemoryKHR, FALSE)
 {
     struct
     {
@@ -54413,7 +54418,7 @@ static void thunk64_vkCmdCopyTensorARM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCopyTensorARM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCopyTensorARM, FALSE)
 {
     struct
     {
@@ -54439,7 +54444,7 @@ static void thunk64_vkCmdCuLaunchKernelNVX(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdCuLaunchKernelNVX(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdCuLaunchKernelNVX, FALSE)
 {
     struct
     {
@@ -54461,7 +54466,7 @@ static void thunk64_vkCmdDebugMarkerBeginEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDebugMarkerBeginEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDebugMarkerBeginEXT, FALSE)
 {
     struct
     {
@@ -54483,7 +54488,7 @@ static void thunk64_vkCmdDebugMarkerEndEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDebugMarkerEndEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDebugMarkerEndEXT, TRUE)
 {
     struct
     {
@@ -54502,7 +54507,7 @@ static void thunk64_vkCmdDebugMarkerInsertEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDebugMarkerInsertEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDebugMarkerInsertEXT, FALSE)
 {
     struct
     {
@@ -54524,7 +54529,7 @@ static void thunk64_vkCmdDecodeVideoKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDecodeVideoKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDecodeVideoKHR, FALSE)
 {
     struct
     {
@@ -54550,7 +54555,7 @@ static void thunk64_vkCmdDecompressMemoryEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDecompressMemoryEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDecompressMemoryEXT, FALSE)
 {
     struct
     {
@@ -54576,7 +54581,7 @@ static void thunk64_vkCmdDecompressMemoryIndirectCountEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDecompressMemoryIndirectCountEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDecompressMemoryIndirectCountEXT, TRUE)
 {
     struct
     {
@@ -54600,7 +54605,7 @@ static void thunk64_vkCmdDecompressMemoryIndirectCountNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDecompressMemoryIndirectCountNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDecompressMemoryIndirectCountNV, TRUE)
 {
     struct
     {
@@ -54622,7 +54627,7 @@ static void thunk64_vkCmdDecompressMemoryNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDecompressMemoryNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDecompressMemoryNV, FALSE)
 {
     struct
     {
@@ -54649,7 +54654,7 @@ static void thunk64_vkCmdDispatch(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDispatch(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDispatch, TRUE)
 {
     struct
     {
@@ -54671,7 +54676,7 @@ static void thunk64_vkCmdDispatchBase(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDispatchBase(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDispatchBase, TRUE)
 {
     struct
     {
@@ -54696,7 +54701,7 @@ static void thunk64_vkCmdDispatchBaseKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDispatchBaseKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDispatchBaseKHR, TRUE)
 {
     struct
     {
@@ -54721,7 +54726,7 @@ static void thunk64_vkCmdDispatchDataGraphARM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDispatchDataGraphARM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDispatchDataGraphARM, FALSE)
 {
     struct
     {
@@ -54753,7 +54758,7 @@ static void thunk64_vkCmdDispatchIndirect(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDispatchIndirect(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDispatchIndirect, TRUE)
 {
     struct
     {
@@ -54774,7 +54779,7 @@ static void thunk64_vkCmdDispatchIndirect2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDispatchIndirect2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDispatchIndirect2KHR, FALSE)
 {
     struct
     {
@@ -54796,7 +54801,7 @@ static void thunk64_vkCmdDispatchTileQCOM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDispatchTileQCOM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDispatchTileQCOM, FALSE)
 {
     struct
     {
@@ -54818,7 +54823,7 @@ static void thunk64_vkCmdDraw(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDraw(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDraw, TRUE)
 {
     struct
     {
@@ -54841,7 +54846,7 @@ static void thunk64_vkCmdDrawClusterHUAWEI(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawClusterHUAWEI(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawClusterHUAWEI, TRUE)
 {
     struct
     {
@@ -54863,7 +54868,7 @@ static void thunk64_vkCmdDrawClusterIndirectHUAWEI(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawClusterIndirectHUAWEI(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawClusterIndirectHUAWEI, TRUE)
 {
     struct
     {
@@ -54884,7 +54889,7 @@ static void thunk64_vkCmdDrawIndexed(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndexed(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndexed, TRUE)
 {
     struct
     {
@@ -54908,7 +54913,7 @@ static void thunk64_vkCmdDrawIndexedIndirect(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndexedIndirect(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndexedIndirect, TRUE)
 {
     struct
     {
@@ -54931,7 +54936,7 @@ static void thunk64_vkCmdDrawIndexedIndirect2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndexedIndirect2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndexedIndirect2KHR, FALSE)
 {
     struct
     {
@@ -54953,7 +54958,7 @@ static void thunk64_vkCmdDrawIndexedIndirectCount(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndexedIndirectCount(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndexedIndirectCount, TRUE)
 {
     struct
     {
@@ -54978,7 +54983,7 @@ static void thunk64_vkCmdDrawIndexedIndirectCount2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndexedIndirectCount2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndexedIndirectCount2KHR, FALSE)
 {
     struct
     {
@@ -55000,7 +55005,7 @@ static void thunk64_vkCmdDrawIndexedIndirectCountAMD(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndexedIndirectCountAMD(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndexedIndirectCountAMD, TRUE)
 {
     struct
     {
@@ -55025,7 +55030,7 @@ static void thunk64_vkCmdDrawIndexedIndirectCountKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndexedIndirectCountKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndexedIndirectCountKHR, TRUE)
 {
     struct
     {
@@ -55050,7 +55055,7 @@ static void thunk64_vkCmdDrawIndirect(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndirect(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndirect, TRUE)
 {
     struct
     {
@@ -55073,7 +55078,7 @@ static void thunk64_vkCmdDrawIndirect2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndirect2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndirect2KHR, FALSE)
 {
     struct
     {
@@ -55095,7 +55100,7 @@ static void thunk64_vkCmdDrawIndirectByteCount2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndirectByteCount2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndirectByteCount2EXT, FALSE)
 {
     struct
     {
@@ -55121,7 +55126,7 @@ static void thunk64_vkCmdDrawIndirectByteCountEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndirectByteCountEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndirectByteCountEXT, TRUE)
 {
     struct
     {
@@ -55146,7 +55151,7 @@ static void thunk64_vkCmdDrawIndirectCount(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndirectCount(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndirectCount, TRUE)
 {
     struct
     {
@@ -55171,7 +55176,7 @@ static void thunk64_vkCmdDrawIndirectCount2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndirectCount2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndirectCount2KHR, FALSE)
 {
     struct
     {
@@ -55193,7 +55198,7 @@ static void thunk64_vkCmdDrawIndirectCountAMD(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndirectCountAMD(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndirectCountAMD, TRUE)
 {
     struct
     {
@@ -55218,7 +55223,7 @@ static void thunk64_vkCmdDrawIndirectCountKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawIndirectCountKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawIndirectCountKHR, TRUE)
 {
     struct
     {
@@ -55243,7 +55248,7 @@ static void thunk64_vkCmdDrawMeshTasksEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMeshTasksEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMeshTasksEXT, TRUE)
 {
     struct
     {
@@ -55265,7 +55270,7 @@ static void thunk64_vkCmdDrawMeshTasksIndirect2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMeshTasksIndirect2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMeshTasksIndirect2EXT, FALSE)
 {
     struct
     {
@@ -55287,7 +55292,7 @@ static void thunk64_vkCmdDrawMeshTasksIndirectCount2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMeshTasksIndirectCount2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMeshTasksIndirectCount2EXT, FALSE)
 {
     struct
     {
@@ -55309,7 +55314,7 @@ static void thunk64_vkCmdDrawMeshTasksIndirectCountEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMeshTasksIndirectCountEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMeshTasksIndirectCountEXT, TRUE)
 {
     struct
     {
@@ -55334,7 +55339,7 @@ static void thunk64_vkCmdDrawMeshTasksIndirectCountNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMeshTasksIndirectCountNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMeshTasksIndirectCountNV, TRUE)
 {
     struct
     {
@@ -55359,7 +55364,7 @@ static void thunk64_vkCmdDrawMeshTasksIndirectEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMeshTasksIndirectEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMeshTasksIndirectEXT, TRUE)
 {
     struct
     {
@@ -55382,7 +55387,7 @@ static void thunk64_vkCmdDrawMeshTasksIndirectNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMeshTasksIndirectNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMeshTasksIndirectNV, TRUE)
 {
     struct
     {
@@ -55405,7 +55410,7 @@ static void thunk64_vkCmdDrawMeshTasksNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMeshTasksNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMeshTasksNV, TRUE)
 {
     struct
     {
@@ -55426,7 +55431,7 @@ static void thunk64_vkCmdDrawMultiEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMultiEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMultiEXT, FALSE)
 {
     struct
     {
@@ -55450,7 +55455,7 @@ static void thunk64_vkCmdDrawMultiIndexedEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdDrawMultiIndexedEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdDrawMultiIndexedEXT, FALSE)
 {
     struct
     {
@@ -55475,7 +55480,7 @@ static void thunk64_vkCmdEncodeVideoKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEncodeVideoKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEncodeVideoKHR, FALSE)
 {
     struct
     {
@@ -55501,7 +55506,7 @@ static void thunk64_vkCmdEndConditionalRenderingEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndConditionalRenderingEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndConditionalRenderingEXT, TRUE)
 {
     struct
     {
@@ -55520,7 +55525,7 @@ static void thunk64_vkCmdEndDebugUtilsLabelEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndDebugUtilsLabelEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndDebugUtilsLabelEXT, TRUE)
 {
     struct
     {
@@ -55539,7 +55544,7 @@ static void thunk64_vkCmdEndGpaSampleAMD(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndGpaSampleAMD(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndGpaSampleAMD, TRUE)
 {
     struct
     {
@@ -55587,7 +55592,7 @@ static void thunk64_vkCmdEndPerTileExecutionQCOM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndPerTileExecutionQCOM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndPerTileExecutionQCOM, FALSE)
 {
     struct
     {
@@ -55609,7 +55614,7 @@ static void thunk64_vkCmdEndQuery(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndQuery(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndQuery, TRUE)
 {
     struct
     {
@@ -55630,7 +55635,7 @@ static void thunk64_vkCmdEndQueryIndexedEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndQueryIndexedEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndQueryIndexedEXT, TRUE)
 {
     struct
     {
@@ -55652,7 +55657,7 @@ static void thunk64_vkCmdEndRenderPass(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndRenderPass(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndRenderPass, TRUE)
 {
     struct
     {
@@ -55671,7 +55676,7 @@ static void thunk64_vkCmdEndRenderPass2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndRenderPass2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndRenderPass2, FALSE)
 {
     struct
     {
@@ -55697,7 +55702,7 @@ static void thunk64_vkCmdEndRenderPass2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndRenderPass2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndRenderPass2KHR, FALSE)
 {
     struct
     {
@@ -55723,7 +55728,7 @@ static void thunk64_vkCmdEndRendering(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndRendering(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndRendering, TRUE)
 {
     struct
     {
@@ -55742,7 +55747,7 @@ static void thunk64_vkCmdEndRendering2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndRendering2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndRendering2EXT, FALSE)
 {
     struct
     {
@@ -55772,7 +55777,7 @@ static void thunk64_vkCmdEndRendering2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndRendering2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndRendering2KHR, FALSE)
 {
     struct
     {
@@ -55802,7 +55807,7 @@ static void thunk64_vkCmdEndRenderingKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndRenderingKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndRenderingKHR, TRUE)
 {
     struct
     {
@@ -55821,7 +55826,7 @@ static void thunk64_vkCmdEndShaderInstrumentationARM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndShaderInstrumentationARM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndShaderInstrumentationARM, TRUE)
 {
     struct
     {
@@ -55840,7 +55845,7 @@ static void thunk64_vkCmdEndTransformFeedback2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndTransformFeedback2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndTransformFeedback2EXT, FALSE)
 {
     struct
     {
@@ -55868,7 +55873,7 @@ static void thunk64_vkCmdEndTransformFeedbackEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndTransformFeedbackEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndTransformFeedbackEXT, FALSE)
 {
     struct
     {
@@ -55891,7 +55896,7 @@ static void thunk64_vkCmdEndVideoCodingKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdEndVideoCodingKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdEndVideoCodingKHR, FALSE)
 {
     struct
     {
@@ -55919,7 +55924,7 @@ static void thunk64_vkCmdExecuteCommands(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdExecuteCommands(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdExecuteCommands, FALSE)
 {
     struct
     {
@@ -55946,7 +55951,7 @@ static void thunk64_vkCmdExecuteGeneratedCommandsEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdExecuteGeneratedCommandsEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdExecuteGeneratedCommandsEXT, FALSE)
 {
     struct
     {
@@ -55973,7 +55978,7 @@ static void thunk64_vkCmdExecuteGeneratedCommandsNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdExecuteGeneratedCommandsNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdExecuteGeneratedCommandsNV, FALSE)
 {
     struct
     {
@@ -56000,7 +56005,7 @@ static void thunk64_vkCmdFillBuffer(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdFillBuffer(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdFillBuffer, TRUE)
 {
     struct
     {
@@ -56023,7 +56028,7 @@ static void thunk64_vkCmdFillMemoryKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdFillMemoryKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdFillMemoryKHR, FALSE)
 {
     struct
     {
@@ -56047,7 +56052,7 @@ static void thunk64_vkCmdInsertDebugUtilsLabelEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdInsertDebugUtilsLabelEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdInsertDebugUtilsLabelEXT, FALSE)
 {
     struct
     {
@@ -56069,7 +56074,7 @@ static void thunk64_vkCmdNextSubpass(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdNextSubpass(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdNextSubpass, TRUE)
 {
     struct
     {
@@ -56089,7 +56094,7 @@ static void thunk64_vkCmdNextSubpass2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdNextSubpass2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdNextSubpass2, FALSE)
 {
     struct
     {
@@ -56118,7 +56123,7 @@ static void thunk64_vkCmdNextSubpass2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdNextSubpass2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdNextSubpass2KHR, FALSE)
 {
     struct
     {
@@ -56147,7 +56152,7 @@ static void thunk64_vkCmdOpticalFlowExecuteNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdOpticalFlowExecuteNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdOpticalFlowExecuteNV, FALSE)
 {
     struct
     {
@@ -56170,7 +56175,7 @@ static void thunk64_vkCmdPipelineBarrier(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPipelineBarrier(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPipelineBarrier, FALSE)
 {
     struct
     {
@@ -56208,7 +56213,7 @@ static void thunk64_vkCmdPipelineBarrier2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPipelineBarrier2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPipelineBarrier2, FALSE)
 {
     struct
     {
@@ -56234,7 +56239,7 @@ static void thunk64_vkCmdPipelineBarrier2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPipelineBarrier2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPipelineBarrier2KHR, FALSE)
 {
     struct
     {
@@ -56260,7 +56265,7 @@ static void thunk64_vkCmdPreprocessGeneratedCommandsEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPreprocessGeneratedCommandsEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPreprocessGeneratedCommandsEXT, FALSE)
 {
     struct
     {
@@ -56287,7 +56292,7 @@ static void thunk64_vkCmdPreprocessGeneratedCommandsNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPreprocessGeneratedCommandsNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPreprocessGeneratedCommandsNV, FALSE)
 {
     struct
     {
@@ -56313,7 +56318,7 @@ static void thunk64_vkCmdPushConstants(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushConstants(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushConstants, FALSE)
 {
     struct
     {
@@ -56337,7 +56342,7 @@ static void thunk64_vkCmdPushConstants2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushConstants2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushConstants2, FALSE)
 {
     struct
     {
@@ -56363,7 +56368,7 @@ static void thunk64_vkCmdPushConstants2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushConstants2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushConstants2KHR, FALSE)
 {
     struct
     {
@@ -56389,7 +56394,7 @@ static void thunk64_vkCmdPushDataEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDataEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDataEXT, FALSE)
 {
     struct
     {
@@ -56415,7 +56420,7 @@ static void thunk64_vkCmdPushDescriptorSet(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDescriptorSet(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDescriptorSet, FALSE)
 {
     struct
     {
@@ -56445,7 +56450,7 @@ static void thunk64_vkCmdPushDescriptorSet2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDescriptorSet2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDescriptorSet2, FALSE)
 {
     struct
     {
@@ -56471,7 +56476,7 @@ static void thunk64_vkCmdPushDescriptorSet2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDescriptorSet2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDescriptorSet2KHR, FALSE)
 {
     struct
     {
@@ -56497,7 +56502,7 @@ static void thunk64_vkCmdPushDescriptorSetKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDescriptorSetKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDescriptorSetKHR, FALSE)
 {
     struct
     {
@@ -56527,7 +56532,7 @@ static void thunk64_vkCmdPushDescriptorSetWithTemplate(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDescriptorSetWithTemplate(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDescriptorSetWithTemplate, FALSE)
 {
     struct
     {
@@ -56550,7 +56555,7 @@ static void thunk64_vkCmdPushDescriptorSetWithTemplate2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDescriptorSetWithTemplate2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDescriptorSetWithTemplate2, FALSE)
 {
     struct
     {
@@ -56576,7 +56581,7 @@ static void thunk64_vkCmdPushDescriptorSetWithTemplate2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDescriptorSetWithTemplate2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDescriptorSetWithTemplate2KHR, FALSE)
 {
     struct
     {
@@ -56602,7 +56607,7 @@ static void thunk64_vkCmdPushDescriptorSetWithTemplateKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdPushDescriptorSetWithTemplateKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdPushDescriptorSetWithTemplateKHR, FALSE)
 {
     struct
     {
@@ -56625,7 +56630,7 @@ static void thunk64_vkCmdResetEvent(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdResetEvent(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdResetEvent, TRUE)
 {
     struct
     {
@@ -56646,7 +56651,7 @@ static void thunk64_vkCmdResetEvent2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdResetEvent2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdResetEvent2, TRUE)
 {
     struct
     {
@@ -56667,7 +56672,7 @@ static void thunk64_vkCmdResetEvent2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdResetEvent2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdResetEvent2KHR, TRUE)
 {
     struct
     {
@@ -56688,7 +56693,7 @@ static void thunk64_vkCmdResetQueryPool(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdResetQueryPool(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdResetQueryPool, TRUE)
 {
     struct
     {
@@ -56710,7 +56715,7 @@ static void thunk64_vkCmdResolveImage(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdResolveImage(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdResolveImage, FALSE)
 {
     struct
     {
@@ -56735,7 +56740,7 @@ static void thunk64_vkCmdResolveImage2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdResolveImage2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdResolveImage2, FALSE)
 {
     struct
     {
@@ -56761,7 +56766,7 @@ static void thunk64_vkCmdResolveImage2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdResolveImage2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdResolveImage2KHR, FALSE)
 {
     struct
     {
@@ -56787,7 +56792,7 @@ static void thunk64_vkCmdSetAlphaToCoverageEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetAlphaToCoverageEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetAlphaToCoverageEnableEXT, TRUE)
 {
     struct
     {
@@ -56807,7 +56812,7 @@ static void thunk64_vkCmdSetAlphaToOneEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetAlphaToOneEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetAlphaToOneEnableEXT, TRUE)
 {
     struct
     {
@@ -56827,7 +56832,7 @@ static void thunk64_vkCmdSetAttachmentFeedbackLoopEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetAttachmentFeedbackLoopEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetAttachmentFeedbackLoopEnableEXT, TRUE)
 {
     struct
     {
@@ -56847,7 +56852,7 @@ static void thunk64_vkCmdSetBlendConstants(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetBlendConstants(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetBlendConstants, FALSE)
 {
     struct
     {
@@ -56867,7 +56872,7 @@ static void thunk64_vkCmdSetCheckpointNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCheckpointNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCheckpointNV, FALSE)
 {
     struct
     {
@@ -56875,7 +56880,7 @@ static void thunk32_vkCmdSetCheckpointNV(void *args)
         PTR32 pCheckpointMarker;
     } *params = args;
 
-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdSetCheckpointNV(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, (const void *)UlongToPtr(params->pCheckpointMarker));
+    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdSetCheckpointNV(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, (const void *)wine_vk_raw_ulong_to_ptr(params->pCheckpointMarker));
 }
 
 #ifdef _WIN64
@@ -56887,7 +56892,7 @@ static void thunk64_vkCmdSetCoarseSampleOrderNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCoarseSampleOrderNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCoarseSampleOrderNV, FALSE)
 {
     struct
     {
@@ -56915,7 +56920,7 @@ static void thunk64_vkCmdSetColorBlendAdvancedEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetColorBlendAdvancedEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetColorBlendAdvancedEXT, FALSE)
 {
     struct
     {
@@ -56937,7 +56942,7 @@ static void thunk64_vkCmdSetColorBlendEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetColorBlendEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetColorBlendEnableEXT, FALSE)
 {
     struct
     {
@@ -56959,7 +56964,7 @@ static void thunk64_vkCmdSetColorBlendEquationEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetColorBlendEquationEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetColorBlendEquationEXT, FALSE)
 {
     struct
     {
@@ -56981,7 +56986,7 @@ static void thunk64_vkCmdSetColorWriteEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetColorWriteEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetColorWriteEnableEXT, FALSE)
 {
     struct
     {
@@ -57002,7 +57007,7 @@ static void thunk64_vkCmdSetColorWriteMaskEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetColorWriteMaskEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetColorWriteMaskEXT, FALSE)
 {
     struct
     {
@@ -57024,7 +57029,7 @@ static void thunk64_vkCmdSetComputeOccupancyPriorityNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetComputeOccupancyPriorityNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetComputeOccupancyPriorityNV, FALSE)
 {
     struct
     {
@@ -57046,7 +57051,7 @@ static void thunk64_vkCmdSetConservativeRasterizationModeEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetConservativeRasterizationModeEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetConservativeRasterizationModeEXT, TRUE)
 {
     struct
     {
@@ -57066,7 +57071,7 @@ static void thunk64_vkCmdSetCoverageModulationModeNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCoverageModulationModeNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCoverageModulationModeNV, TRUE)
 {
     struct
     {
@@ -57086,7 +57091,7 @@ static void thunk64_vkCmdSetCoverageModulationTableEnableNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCoverageModulationTableEnableNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCoverageModulationTableEnableNV, TRUE)
 {
     struct
     {
@@ -57106,7 +57111,7 @@ static void thunk64_vkCmdSetCoverageModulationTableNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCoverageModulationTableNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCoverageModulationTableNV, FALSE)
 {
     struct
     {
@@ -57127,7 +57132,7 @@ static void thunk64_vkCmdSetCoverageReductionModeNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCoverageReductionModeNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCoverageReductionModeNV, TRUE)
 {
     struct
     {
@@ -57147,7 +57152,7 @@ static void thunk64_vkCmdSetCoverageToColorEnableNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCoverageToColorEnableNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCoverageToColorEnableNV, TRUE)
 {
     struct
     {
@@ -57167,7 +57172,7 @@ static void thunk64_vkCmdSetCoverageToColorLocationNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCoverageToColorLocationNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCoverageToColorLocationNV, TRUE)
 {
     struct
     {
@@ -57187,7 +57192,7 @@ static void thunk64_vkCmdSetCullMode(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCullMode(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCullMode, TRUE)
 {
     struct
     {
@@ -57207,7 +57212,7 @@ static void thunk64_vkCmdSetCullModeEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetCullModeEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetCullModeEXT, TRUE)
 {
     struct
     {
@@ -57227,7 +57232,7 @@ static void thunk64_vkCmdSetDepthBias(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthBias(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthBias, TRUE)
 {
     struct
     {
@@ -57249,7 +57254,7 @@ static void thunk64_vkCmdSetDepthBias2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthBias2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthBias2EXT, FALSE)
 {
     struct
     {
@@ -57275,7 +57280,7 @@ static void thunk64_vkCmdSetDepthBiasEnable(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthBiasEnable(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthBiasEnable, TRUE)
 {
     struct
     {
@@ -57295,7 +57300,7 @@ static void thunk64_vkCmdSetDepthBiasEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthBiasEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthBiasEnableEXT, TRUE)
 {
     struct
     {
@@ -57315,7 +57320,7 @@ static void thunk64_vkCmdSetDepthBounds(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthBounds(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthBounds, TRUE)
 {
     struct
     {
@@ -57336,7 +57341,7 @@ static void thunk64_vkCmdSetDepthBoundsTestEnable(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthBoundsTestEnable(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthBoundsTestEnable, TRUE)
 {
     struct
     {
@@ -57356,7 +57361,7 @@ static void thunk64_vkCmdSetDepthBoundsTestEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthBoundsTestEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthBoundsTestEnableEXT, TRUE)
 {
     struct
     {
@@ -57376,7 +57381,7 @@ static void thunk64_vkCmdSetDepthClampEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthClampEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthClampEnableEXT, TRUE)
 {
     struct
     {
@@ -57396,7 +57401,7 @@ static void thunk64_vkCmdSetDepthClampRangeEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthClampRangeEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthClampRangeEXT, FALSE)
 {
     struct
     {
@@ -57417,7 +57422,7 @@ static void thunk64_vkCmdSetDepthClipEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthClipEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthClipEnableEXT, TRUE)
 {
     struct
     {
@@ -57437,7 +57442,7 @@ static void thunk64_vkCmdSetDepthClipNegativeOneToOneEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthClipNegativeOneToOneEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthClipNegativeOneToOneEXT, TRUE)
 {
     struct
     {
@@ -57457,7 +57462,7 @@ static void thunk64_vkCmdSetDepthCompareOp(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthCompareOp(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthCompareOp, TRUE)
 {
     struct
     {
@@ -57477,7 +57482,7 @@ static void thunk64_vkCmdSetDepthCompareOpEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthCompareOpEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthCompareOpEXT, TRUE)
 {
     struct
     {
@@ -57497,7 +57502,7 @@ static void thunk64_vkCmdSetDepthTestEnable(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthTestEnable(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthTestEnable, TRUE)
 {
     struct
     {
@@ -57517,7 +57522,7 @@ static void thunk64_vkCmdSetDepthTestEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthTestEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthTestEnableEXT, TRUE)
 {
     struct
     {
@@ -57537,7 +57542,7 @@ static void thunk64_vkCmdSetDepthWriteEnable(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthWriteEnable(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthWriteEnable, TRUE)
 {
     struct
     {
@@ -57557,7 +57562,7 @@ static void thunk64_vkCmdSetDepthWriteEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDepthWriteEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDepthWriteEnableEXT, TRUE)
 {
     struct
     {
@@ -57577,7 +57582,7 @@ static void thunk64_vkCmdSetDescriptorBufferOffsets2EXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDescriptorBufferOffsets2EXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDescriptorBufferOffsets2EXT, FALSE)
 {
     struct
     {
@@ -57603,7 +57608,7 @@ static void thunk64_vkCmdSetDescriptorBufferOffsetsEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDescriptorBufferOffsetsEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDescriptorBufferOffsetsEXT, FALSE)
 {
     struct
     {
@@ -57628,7 +57633,7 @@ static void thunk64_vkCmdSetDeviceMask(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDeviceMask(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDeviceMask, TRUE)
 {
     struct
     {
@@ -57648,7 +57653,7 @@ static void thunk64_vkCmdSetDeviceMaskKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDeviceMaskKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDeviceMaskKHR, TRUE)
 {
     struct
     {
@@ -57668,7 +57673,7 @@ static void thunk64_vkCmdSetDiscardRectangleEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDiscardRectangleEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDiscardRectangleEXT, FALSE)
 {
     struct
     {
@@ -57690,7 +57695,7 @@ static void thunk64_vkCmdSetDiscardRectangleEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDiscardRectangleEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDiscardRectangleEnableEXT, TRUE)
 {
     struct
     {
@@ -57710,7 +57715,7 @@ static void thunk64_vkCmdSetDiscardRectangleModeEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDiscardRectangleModeEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDiscardRectangleModeEXT, TRUE)
 {
     struct
     {
@@ -57730,7 +57735,7 @@ static void thunk64_vkCmdSetDispatchParametersARM(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetDispatchParametersARM(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetDispatchParametersARM, FALSE)
 {
     struct
     {
@@ -57752,7 +57757,7 @@ static void thunk64_vkCmdSetEvent(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetEvent(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetEvent, TRUE)
 {
     struct
     {
@@ -57773,7 +57778,7 @@ static void thunk64_vkCmdSetEvent2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetEvent2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetEvent2, FALSE)
 {
     struct
     {
@@ -57800,7 +57805,7 @@ static void thunk64_vkCmdSetEvent2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetEvent2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetEvent2KHR, FALSE)
 {
     struct
     {
@@ -57827,7 +57832,7 @@ static void thunk64_vkCmdSetExclusiveScissorEnableNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetExclusiveScissorEnableNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetExclusiveScissorEnableNV, FALSE)
 {
     struct
     {
@@ -57849,7 +57854,7 @@ static void thunk64_vkCmdSetExclusiveScissorNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetExclusiveScissorNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetExclusiveScissorNV, FALSE)
 {
     struct
     {
@@ -57871,7 +57876,7 @@ static void thunk64_vkCmdSetExtraPrimitiveOverestimationSizeEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetExtraPrimitiveOverestimationSizeEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetExtraPrimitiveOverestimationSizeEXT, TRUE)
 {
     struct
     {
@@ -57891,7 +57896,7 @@ static void thunk64_vkCmdSetFragmentShadingRateEnumNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetFragmentShadingRateEnumNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetFragmentShadingRateEnumNV, FALSE)
 {
     struct
     {
@@ -57912,7 +57917,7 @@ static void thunk64_vkCmdSetFragmentShadingRateKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetFragmentShadingRateKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetFragmentShadingRateKHR, FALSE)
 {
     struct
     {
@@ -57933,7 +57938,7 @@ static void thunk64_vkCmdSetFrontFace(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetFrontFace(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetFrontFace, TRUE)
 {
     struct
     {
@@ -57953,7 +57958,7 @@ static void thunk64_vkCmdSetFrontFaceEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetFrontFaceEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetFrontFaceEXT, TRUE)
 {
     struct
     {
@@ -57973,7 +57978,7 @@ static void thunk64_vkCmdSetLineRasterizationModeEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetLineRasterizationModeEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetLineRasterizationModeEXT, TRUE)
 {
     struct
     {
@@ -57993,7 +57998,7 @@ static void thunk64_vkCmdSetLineStipple(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetLineStipple(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetLineStipple, TRUE)
 {
     struct
     {
@@ -58014,7 +58019,7 @@ static void thunk64_vkCmdSetLineStippleEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetLineStippleEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetLineStippleEXT, TRUE)
 {
     struct
     {
@@ -58035,7 +58040,7 @@ static void thunk64_vkCmdSetLineStippleEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetLineStippleEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetLineStippleEnableEXT, TRUE)
 {
     struct
     {
@@ -58055,7 +58060,7 @@ static void thunk64_vkCmdSetLineStippleKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetLineStippleKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetLineStippleKHR, TRUE)
 {
     struct
     {
@@ -58076,7 +58081,7 @@ static void thunk64_vkCmdSetLineWidth(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetLineWidth(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetLineWidth, TRUE)
 {
     struct
     {
@@ -58096,7 +58101,7 @@ static void thunk64_vkCmdSetLogicOpEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetLogicOpEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetLogicOpEXT, TRUE)
 {
     struct
     {
@@ -58116,7 +58121,7 @@ static void thunk64_vkCmdSetLogicOpEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetLogicOpEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetLogicOpEnableEXT, TRUE)
 {
     struct
     {
@@ -58136,7 +58141,7 @@ static void thunk64_vkCmdSetPatchControlPointsEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetPatchControlPointsEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetPatchControlPointsEXT, TRUE)
 {
     struct
     {
@@ -58243,7 +58248,7 @@ static void thunk64_vkCmdSetPolygonModeEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetPolygonModeEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetPolygonModeEXT, TRUE)
 {
     struct
     {
@@ -58263,7 +58268,7 @@ static void thunk64_vkCmdSetPrimitiveRestartEnable(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetPrimitiveRestartEnable(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetPrimitiveRestartEnable, TRUE)
 {
     struct
     {
@@ -58283,7 +58288,7 @@ static void thunk64_vkCmdSetPrimitiveRestartEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetPrimitiveRestartEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetPrimitiveRestartEnableEXT, TRUE)
 {
     struct
     {
@@ -58303,7 +58308,7 @@ static void thunk64_vkCmdSetPrimitiveRestartIndexEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetPrimitiveRestartIndexEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetPrimitiveRestartIndexEXT, TRUE)
 {
     struct
     {
@@ -58323,7 +58328,7 @@ static void thunk64_vkCmdSetPrimitiveTopology(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetPrimitiveTopology(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetPrimitiveTopology, TRUE)
 {
     struct
     {
@@ -58343,7 +58348,7 @@ static void thunk64_vkCmdSetPrimitiveTopologyEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetPrimitiveTopologyEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetPrimitiveTopologyEXT, TRUE)
 {
     struct
     {
@@ -58363,7 +58368,7 @@ static void thunk64_vkCmdSetProvokingVertexModeEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetProvokingVertexModeEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetProvokingVertexModeEXT, TRUE)
 {
     struct
     {
@@ -58383,7 +58388,7 @@ static void thunk64_vkCmdSetRasterizationSamplesEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRasterizationSamplesEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRasterizationSamplesEXT, TRUE)
 {
     struct
     {
@@ -58403,7 +58408,7 @@ static void thunk64_vkCmdSetRasterizationStreamEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRasterizationStreamEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRasterizationStreamEXT, TRUE)
 {
     struct
     {
@@ -58423,7 +58428,7 @@ static void thunk64_vkCmdSetRasterizerDiscardEnable(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRasterizerDiscardEnable(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRasterizerDiscardEnable, TRUE)
 {
     struct
     {
@@ -58443,7 +58448,7 @@ static void thunk64_vkCmdSetRasterizerDiscardEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRasterizerDiscardEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRasterizerDiscardEnableEXT, TRUE)
 {
     struct
     {
@@ -58463,7 +58468,7 @@ static void thunk64_vkCmdSetRayTracingPipelineStackSizeKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRayTracingPipelineStackSizeKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRayTracingPipelineStackSizeKHR, TRUE)
 {
     struct
     {
@@ -58483,7 +58488,7 @@ static void thunk64_vkCmdSetRenderingAttachmentLocations(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRenderingAttachmentLocations(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRenderingAttachmentLocations, FALSE)
 {
     struct
     {
@@ -58505,7 +58510,7 @@ static void thunk64_vkCmdSetRenderingAttachmentLocationsKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRenderingAttachmentLocationsKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRenderingAttachmentLocationsKHR, FALSE)
 {
     struct
     {
@@ -58527,7 +58532,7 @@ static void thunk64_vkCmdSetRenderingInputAttachmentIndices(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRenderingInputAttachmentIndices(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRenderingInputAttachmentIndices, FALSE)
 {
     struct
     {
@@ -58549,7 +58554,7 @@ static void thunk64_vkCmdSetRenderingInputAttachmentIndicesKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRenderingInputAttachmentIndicesKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRenderingInputAttachmentIndicesKHR, FALSE)
 {
     struct
     {
@@ -58571,7 +58576,7 @@ static void thunk64_vkCmdSetRepresentativeFragmentTestEnableNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetRepresentativeFragmentTestEnableNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetRepresentativeFragmentTestEnableNV, TRUE)
 {
     struct
     {
@@ -58591,7 +58596,7 @@ static void thunk64_vkCmdSetSampleLocationsEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetSampleLocationsEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetSampleLocationsEXT, FALSE)
 {
     struct
     {
@@ -58613,7 +58618,7 @@ static void thunk64_vkCmdSetSampleLocationsEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetSampleLocationsEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetSampleLocationsEnableEXT, TRUE)
 {
     struct
     {
@@ -58633,7 +58638,7 @@ static void thunk64_vkCmdSetSampleMaskEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetSampleMaskEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetSampleMaskEXT, FALSE)
 {
     struct
     {
@@ -58654,7 +58659,7 @@ static void thunk64_vkCmdSetScissor(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetScissor(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetScissor, FALSE)
 {
     struct
     {
@@ -58676,7 +58681,7 @@ static void thunk64_vkCmdSetScissorWithCount(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetScissorWithCount(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetScissorWithCount, FALSE)
 {
     struct
     {
@@ -58697,7 +58702,7 @@ static void thunk64_vkCmdSetScissorWithCountEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetScissorWithCountEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetScissorWithCountEXT, FALSE)
 {
     struct
     {
@@ -58718,7 +58723,7 @@ static void thunk64_vkCmdSetShadingRateImageEnableNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetShadingRateImageEnableNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetShadingRateImageEnableNV, TRUE)
 {
     struct
     {
@@ -58738,7 +58743,7 @@ static void thunk64_vkCmdSetStencilCompareMask(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetStencilCompareMask(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetStencilCompareMask, TRUE)
 {
     struct
     {
@@ -58759,7 +58764,7 @@ static void thunk64_vkCmdSetStencilOp(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetStencilOp(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetStencilOp, TRUE)
 {
     struct
     {
@@ -58783,7 +58788,7 @@ static void thunk64_vkCmdSetStencilOpEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetStencilOpEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetStencilOpEXT, TRUE)
 {
     struct
     {
@@ -58807,7 +58812,7 @@ static void thunk64_vkCmdSetStencilReference(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetStencilReference(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetStencilReference, TRUE)
 {
     struct
     {
@@ -58828,7 +58833,7 @@ static void thunk64_vkCmdSetStencilTestEnable(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetStencilTestEnable(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetStencilTestEnable, TRUE)
 {
     struct
     {
@@ -58848,7 +58853,7 @@ static void thunk64_vkCmdSetStencilTestEnableEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetStencilTestEnableEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetStencilTestEnableEXT, TRUE)
 {
     struct
     {
@@ -58868,7 +58873,7 @@ static void thunk64_vkCmdSetStencilWriteMask(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetStencilWriteMask(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetStencilWriteMask, TRUE)
 {
     struct
     {
@@ -58889,7 +58894,7 @@ static void thunk64_vkCmdSetTessellationDomainOriginEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetTessellationDomainOriginEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetTessellationDomainOriginEXT, TRUE)
 {
     struct
     {
@@ -58909,7 +58914,7 @@ static void thunk64_vkCmdSetVertexInputEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetVertexInputEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetVertexInputEXT, FALSE)
 {
     struct
     {
@@ -58940,7 +58945,7 @@ static void thunk64_vkCmdSetViewport(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetViewport(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetViewport, FALSE)
 {
     struct
     {
@@ -58962,7 +58967,7 @@ static void thunk64_vkCmdSetViewportShadingRatePaletteNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetViewportShadingRatePaletteNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetViewportShadingRatePaletteNV, FALSE)
 {
     struct
     {
@@ -58990,7 +58995,7 @@ static void thunk64_vkCmdSetViewportSwizzleNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetViewportSwizzleNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetViewportSwizzleNV, FALSE)
 {
     struct
     {
@@ -59012,7 +59017,7 @@ static void thunk64_vkCmdSetViewportWScalingEnableNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetViewportWScalingEnableNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetViewportWScalingEnableNV, TRUE)
 {
     struct
     {
@@ -59032,7 +59037,7 @@ static void thunk64_vkCmdSetViewportWScalingNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetViewportWScalingNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetViewportWScalingNV, FALSE)
 {
     struct
     {
@@ -59054,7 +59059,7 @@ static void thunk64_vkCmdSetViewportWithCount(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetViewportWithCount(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetViewportWithCount, FALSE)
 {
     struct
     {
@@ -59075,7 +59080,7 @@ static void thunk64_vkCmdSetViewportWithCountEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSetViewportWithCountEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSetViewportWithCountEXT, FALSE)
 {
     struct
     {
@@ -59096,7 +59101,7 @@ static void thunk64_vkCmdSubpassShadingHUAWEI(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdSubpassShadingHUAWEI(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdSubpassShadingHUAWEI, TRUE)
 {
     struct
     {
@@ -59115,7 +59120,7 @@ static void thunk64_vkCmdTraceRaysIndirect2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdTraceRaysIndirect2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdTraceRaysIndirect2KHR, TRUE)
 {
     struct
     {
@@ -59135,7 +59140,7 @@ static void thunk64_vkCmdTraceRaysIndirectKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdTraceRaysIndirectKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdTraceRaysIndirectKHR, FALSE)
 {
     struct
     {
@@ -59167,7 +59172,7 @@ static void thunk64_vkCmdTraceRaysKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdTraceRaysKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdTraceRaysKHR, FALSE)
 {
     struct
     {
@@ -59201,7 +59206,7 @@ static void thunk64_vkCmdTraceRaysNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdTraceRaysNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdTraceRaysNV, TRUE)
 {
     struct
     {
@@ -59234,7 +59239,7 @@ static void thunk64_vkCmdUpdateBuffer(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdUpdateBuffer(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdUpdateBuffer, FALSE)
 {
     struct
     {
@@ -59257,7 +59262,7 @@ static void thunk64_vkCmdUpdateMemoryKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdUpdateMemoryKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdUpdateMemoryKHR, FALSE)
 {
     struct
     {
@@ -59282,7 +59287,7 @@ static void thunk64_vkCmdUpdatePipelineIndirectBufferNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdUpdatePipelineIndirectBufferNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdUpdatePipelineIndirectBufferNV, TRUE)
 {
     struct
     {
@@ -59303,7 +59308,7 @@ static void thunk64_vkCmdWaitEvents(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWaitEvents(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWaitEvents, FALSE)
 {
     struct
     {
@@ -59342,7 +59347,7 @@ static void thunk64_vkCmdWaitEvents2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWaitEvents2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWaitEvents2, FALSE)
 {
     struct
     {
@@ -59370,7 +59375,7 @@ static void thunk64_vkCmdWaitEvents2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWaitEvents2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWaitEvents2KHR, FALSE)
 {
     struct
     {
@@ -59398,7 +59403,7 @@ static void thunk64_vkCmdWriteAccelerationStructuresPropertiesKHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteAccelerationStructuresPropertiesKHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteAccelerationStructuresPropertiesKHR, FALSE)
 {
     struct
     {
@@ -59422,7 +59427,7 @@ static void thunk64_vkCmdWriteAccelerationStructuresPropertiesNV(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteAccelerationStructuresPropertiesNV(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteAccelerationStructuresPropertiesNV, FALSE)
 {
     struct
     {
@@ -59446,7 +59451,7 @@ static void thunk64_vkCmdWriteBufferMarker2AMD(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteBufferMarker2AMD(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteBufferMarker2AMD, TRUE)
 {
     struct
     {
@@ -59469,7 +59474,7 @@ static void thunk64_vkCmdWriteBufferMarkerAMD(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteBufferMarkerAMD(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteBufferMarkerAMD, TRUE)
 {
     struct
     {
@@ -59492,7 +59497,7 @@ static void thunk64_vkCmdWriteMarkerToMemoryAMD(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteMarkerToMemoryAMD(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteMarkerToMemoryAMD, FALSE)
 {
     struct
     {
@@ -59514,7 +59519,7 @@ static void thunk64_vkCmdWriteMicromapsPropertiesEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteMicromapsPropertiesEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteMicromapsPropertiesEXT, FALSE)
 {
     struct
     {
@@ -59538,7 +59543,7 @@ static void thunk64_vkCmdWriteTimestamp(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteTimestamp(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteTimestamp, TRUE)
 {
     struct
     {
@@ -59560,7 +59565,7 @@ static void thunk64_vkCmdWriteTimestamp2(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteTimestamp2(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteTimestamp2, TRUE)
 {
     struct
     {
@@ -59582,7 +59587,7 @@ static void thunk64_vkCmdWriteTimestamp2KHR(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkCmdWriteTimestamp2KHR(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkCmdWriteTimestamp2KHR, TRUE)
 {
     struct
     {
@@ -64824,7 +64829,7 @@ static void thunk64_vkGetDescriptorEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkGetDescriptorEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkGetDescriptorEXT, FALSE)
 {
     struct
     {
@@ -66064,9 +66069,9 @@ static NTSTATUS thunk32_vkGetFenceWin32HandleKHR(void *args)
     TRACE("%#x, %#x, %#x\n", params->device, params->pGetWin32HandleInfo, params->pHandle);
 
     convert_VkFenceGetWin32HandleInfoKHR_win32_to_unwrapped_host((const VkFenceGetWin32HandleInfoKHR32 *)UlongToPtr(params->pGetWin32HandleInfo), &pGetWin32HandleInfo_host);
-    pHandle_host = UlongToPtr(*(PTR32 *)UlongToPtr(params->pHandle));
+    pHandle_host = wine_vk_raw_ulong_to_ptr(*(PTR32 *)UlongToPtr(params->pHandle));
     params->result = vk_funcs->p_vkGetFenceWin32HandleKHR((VkDevice)UlongToPtr(params->device), &pGetWin32HandleInfo_host, &pHandle_host);
-    *(PTR32 *)UlongToPtr(params->pHandle) = PtrToUlong(pHandle_host);
+    *(PTR32 *)UlongToPtr(params->pHandle) = wine_vk_raw_ptr_to_ulong(pHandle_host);
     return STATUS_SUCCESS;
 }
 
@@ -66924,9 +66929,9 @@ static NTSTATUS thunk32_vkGetMemoryWin32HandleKHR(void *args)
     TRACE("%#x, %#x, %#x\n", params->device, params->pGetWin32HandleInfo, params->pHandle);
 
     convert_VkMemoryGetWin32HandleInfoKHR_win32_to_unwrapped_host((const VkMemoryGetWin32HandleInfoKHR32 *)UlongToPtr(params->pGetWin32HandleInfo), &pGetWin32HandleInfo_host);
-    pHandle_host = UlongToPtr(*(PTR32 *)UlongToPtr(params->pHandle));
+    pHandle_host = wine_vk_raw_ulong_to_ptr(*(PTR32 *)UlongToPtr(params->pHandle));
     params->result = vk_funcs->p_vkGetMemoryWin32HandleKHR((VkDevice)UlongToPtr(params->device), &pGetWin32HandleInfo_host, &pHandle_host);
-    *(PTR32 *)UlongToPtr(params->pHandle) = PtrToUlong(pHandle_host);
+    *(PTR32 *)UlongToPtr(params->pHandle) = wine_vk_raw_ptr_to_ulong(pHandle_host);
     return STATUS_SUCCESS;
 }
 
@@ -66957,7 +66962,7 @@ static NTSTATUS thunk32_vkGetMemoryWin32HandlePropertiesKHR(void *args)
     TRACE("%#x, %#x, %#x, %#x\n", params->device, params->handleType, params->handle, params->pMemoryWin32HandleProperties);
 
     convert_VkMemoryWin32HandlePropertiesKHR_win32_to_host((VkMemoryWin32HandlePropertiesKHR32 *)UlongToPtr(params->pMemoryWin32HandleProperties), &pMemoryWin32HandleProperties_host);
-    params->result = vk_funcs->p_vkGetMemoryWin32HandlePropertiesKHR((VkDevice)UlongToPtr(params->device), params->handleType, (HANDLE)UlongToPtr(params->handle), &pMemoryWin32HandleProperties_host);
+    params->result = vk_funcs->p_vkGetMemoryWin32HandlePropertiesKHR((VkDevice)UlongToPtr(params->device), params->handleType, (HANDLE)wine_vk_raw_ulong_to_ptr(params->handle), &pMemoryWin32HandleProperties_host);
     convert_VkMemoryWin32HandlePropertiesKHR_host_to_win32(&pMemoryWin32HandleProperties_host, (VkMemoryWin32HandlePropertiesKHR32 *)UlongToPtr(params->pMemoryWin32HandleProperties));
     return STATUS_SUCCESS;
 }
@@ -69904,9 +69909,9 @@ static NTSTATUS thunk32_vkGetSemaphoreWin32HandleKHR(void *args)
     TRACE("%#x, %#x, %#x\n", params->device, params->pGetWin32HandleInfo, params->pHandle);
 
     convert_VkSemaphoreGetWin32HandleInfoKHR_win32_to_unwrapped_host((const VkSemaphoreGetWin32HandleInfoKHR32 *)UlongToPtr(params->pGetWin32HandleInfo), &pGetWin32HandleInfo_host);
-    pHandle_host = UlongToPtr(*(PTR32 *)UlongToPtr(params->pHandle));
+    pHandle_host = wine_vk_raw_ulong_to_ptr(*(PTR32 *)UlongToPtr(params->pHandle));
     params->result = vk_funcs->p_vkGetSemaphoreWin32HandleKHR((VkDevice)UlongToPtr(params->device), &pGetWin32HandleInfo_host, &pHandle_host);
-    *(PTR32 *)UlongToPtr(params->pHandle) = PtrToUlong(pHandle_host);
+    *(PTR32 *)UlongToPtr(params->pHandle) = wine_vk_raw_ptr_to_ulong(pHandle_host);
     return STATUS_SUCCESS;
 }
 
@@ -72350,7 +72355,7 @@ static void thunk64_vkUpdateDescriptorSetWithTemplate(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkUpdateDescriptorSetWithTemplate(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkUpdateDescriptorSetWithTemplate, FALSE)
 {
     struct
     {
@@ -72400,7 +72405,7 @@ static void thunk64_vkUpdateDescriptorSets(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkUpdateDescriptorSets(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkUpdateDescriptorSets, FALSE)
 {
     struct
     {
@@ -72778,7 +72783,7 @@ static void thunk64_vkWriteResourceDescriptorsEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkWriteResourceDescriptorsEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkWriteResourceDescriptorsEXT, FALSE)
 {
     struct
     {
@@ -72809,7 +72814,7 @@ static void thunk64_vkWriteSamplerDescriptorsEXT(void *args)
 }
 #endif /* _WIN64 */
 
-static void thunk32_vkWriteSamplerDescriptorsEXT(void *args)
+WINE_VK_GUEST_PERF(thunk32_vkWriteSamplerDescriptorsEXT, FALSE)
 {
     struct
     {
@@ -73607,6 +73612,8 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
 C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == unix_count);
 
 #endif /* _WIN64 */
+
+#include "vulkan_guest_wow64_end.h"
 
 #ifdef _WIN64
 const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
