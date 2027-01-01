@@ -966,8 +966,16 @@ static struct unix_face *unix_face_create( const char *unix_name, void *data_ptr
                 WARN( "full name not found, using %s instead\n", debugstr_w(This->full_name) );
             }
         }
+        if (This->family_name && This->style_name && This->full_name) goto done;
+
+        /* A valid name table may use a code page missing from this installation.
+         * Let FreeType select an alternate record before registering the face. */
+        free( This->family_name );
+        free( This->second_name );
+        free( This->style_name );
+        free( This->full_name );
     }
-    else if ((This->ft_face = new_ft_face( unix_name, data_ptr, data_size, face_index, flags & ADDFONT_ALLOW_BITMAP )))
+    if ((This->ft_face = new_ft_face( unix_name, data_ptr, data_size, face_index, flags & ADDFONT_ALLOW_BITMAP )))
     {
         TT_OS2 *os2;
 
