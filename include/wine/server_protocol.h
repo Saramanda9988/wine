@@ -499,7 +499,9 @@ enum apc_type
     APC_MAP_VIEW_EX,
     APC_UNMAP_VIEW,
     APC_CREATE_THREAD,
-    APC_DUP_HANDLE
+    APC_DUP_HANDLE,
+    APC_GUEST_READ,
+    APC_GUEST_WRITE
 };
 
 struct user_apc
@@ -517,6 +519,14 @@ union apc_call
 {
     enum apc_type type;
     struct user_apc user;
+    struct
+    {
+        enum apc_type    type;
+        unsigned int     size;
+        client_ptr_t     addr;
+        mem_size_t       generation;
+        unsigned char    data[24];
+    } guest_memory;
     struct
     {
         enum apc_type    type;
@@ -642,6 +652,13 @@ union apc_call
 union apc_result
 {
     enum apc_type type;
+    struct
+    {
+        enum apc_type    type;
+        unsigned int     status;
+        unsigned int     transferred;
+        unsigned char    data[24];
+    } guest_memory;
     struct
     {
         enum apc_type    type;
@@ -1210,6 +1227,7 @@ struct init_process_done_request
 {
     struct request_header __header;
     char __pad_12[4];
+    mem_size_t   guest_generation;
     client_ptr_t teb;
     client_ptr_t peb;
 };
@@ -2622,6 +2640,7 @@ struct read_process_memory_request
 struct read_process_memory_reply
 {
     struct reply_header __header;
+    mem_size_t   guest_generation;
     /* VARARG(data,bytes); */
 };
 
@@ -2639,6 +2658,7 @@ struct write_process_memory_reply
     struct reply_header __header;
     data_size_t written;
     char __pad_12[4];
+    mem_size_t   guest_generation;
 };
 
 
@@ -7206,6 +7226,6 @@ union generic_reply
     struct alpc_create_port_reply alpc_create_port_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 993
+#define SERVER_PROTOCOL_VERSION 994
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

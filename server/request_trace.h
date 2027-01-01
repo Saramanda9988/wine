@@ -130,7 +130,8 @@ static void dump_get_startup_info_reply( const struct get_startup_info_reply *re
 
 static void dump_init_process_done_request( const struct init_process_done_request *req )
 {
-    dump_uint64( " teb=", &req->teb );
+    dump_uint64( " guest_generation=", &req->guest_generation );
+    dump_uint64( ", teb=", &req->teb );
     dump_uint64( ", peb=", &req->peb );
 }
 
@@ -1092,7 +1093,8 @@ static void dump_read_process_memory_request( const struct read_process_memory_r
 
 static void dump_read_process_memory_reply( const struct read_process_memory_reply *req )
 {
-    dump_varargs_bytes( " data=", cur_size );
+    dump_uint64( " guest_generation=", &req->guest_generation );
+    dump_varargs_bytes( ", data=", cur_size );
 }
 
 static void dump_write_process_memory_request( const struct write_process_memory_request *req )
@@ -1105,6 +1107,7 @@ static void dump_write_process_memory_request( const struct write_process_memory
 static void dump_write_process_memory_reply( const struct write_process_memory_reply *req )
 {
     fprintf( stderr, " written=%u", req->written );
+    dump_uint64( ", guest_generation=", &req->guest_generation );
 }
 
 static void dump_create_key_request( const struct create_key_request *req )

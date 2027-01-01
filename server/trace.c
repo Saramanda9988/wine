@@ -275,6 +275,12 @@ static void dump_apc_call( const char *prefix, const union apc_call *call )
         dump_uint64( ",size=", &call->virtual_free.size );
         fprintf( stderr, ",op_type=%x", call->virtual_free.op_type );
         break;
+    case APC_GUEST_READ:
+    case APC_GUEST_WRITE:
+        fprintf( stderr, "APC_GUEST_%s,size=%u", call->type == APC_GUEST_READ ? "READ" : "WRITE",
+                 call->guest_memory.size );
+        dump_uint64( ",addr=", &call->guest_memory.addr );
+        break;
     case APC_VIRTUAL_QUERY:
         dump_uint64( "APC_VIRTUAL_QUERY,addr=", &call->virtual_query.addr );
         break;
@@ -358,6 +364,12 @@ static void dump_apc_result( const char *prefix, const union apc_result *result 
                  get_status_name( result->virtual_free.status ));
         dump_uint64( ",addr=", &result->virtual_free.addr );
         dump_uint64( ",size=", &result->virtual_free.size );
+        break;
+    case APC_GUEST_READ:
+    case APC_GUEST_WRITE:
+        fprintf( stderr, "APC_GUEST_%s,status=%s,transferred=%u",
+                 result->type == APC_GUEST_READ ? "READ" : "WRITE",
+                 get_status_name( result->guest_memory.status ), result->guest_memory.transferred );
         break;
     case APC_VIRTUAL_QUERY:
         fprintf( stderr, "APC_VIRTUAL_QUERY,status=%s",

@@ -1844,8 +1844,8 @@ DECL_HANDLER(get_thread_info)
     {
         reply->pid            = get_process_id( thread->process );
         reply->tid            = get_thread_id( thread );
-        reply->teb            = thread->teb;
-        reply->entry_point    = thread->entry_point;
+        reply->teb            = process_query_address( thread->process, current->process, thread->teb );
+        reply->entry_point    = process_query_address( thread->process, current->process, thread->entry_point );
         reply->exit_code      = (thread->state == TERMINATED) ? thread->exit_code : STATUS_PENDING;
         reply->priority       = get_effective_thread_priority( thread );
         reply->base_priority  = thread->base_priority;
@@ -2112,6 +2112,18 @@ DECL_HANDLER(queue_apc)
     case APC_VIRTUAL_UNLOCK:
     case APC_UNMAP_VIEW:
         process = get_process_from_handle( req->handle, PROCESS_VM_OPERATION );
+        break;
+    case APC_GUEST_READ:
+    case APC_GUEST_WRITE:
+        process = get_process_from_handle( req->handle,
+                   apc->call.type == APC_GUEST_READ ? PROCESS_VM_READ : PROCESS_VM_WRITE );
+        if (process && (!process->guest_generation ||
+                        process->guest_generation != apc->call.guest_memory.generation))
+        {
+            release_object( process );
+            process = NULL;
+            set_error( STATUS_PROCESS_IS_TERMINATING );
+        }
         break;
     case APC_VIRTUAL_QUERY:
         process = get_process_from_handle( req->handle, PROCESS_QUERY_LIMITED_INFORMATION );

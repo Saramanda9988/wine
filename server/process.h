@@ -23,6 +23,7 @@
 
 #include "object.h"
 #include "wine/rbtree.h"
+#include "umeshu_guest.h"
 
 struct atom_table;
 struct handle_table;
@@ -84,6 +85,7 @@ struct process
     struct token        *token;           /* security token associated with this process */
     struct list          views;           /* list of memory views */
     struct rb_tree       views_tree;      /* rbtree of memory views */
+    mem_size_t           guest_generation; /* target-local interpretation of Windows addresses */
     client_ptr_t         peb;             /* PEB address in client address space */
     struct dir_cache    *dir_cache;       /* map of client-side directory cache */
     mach_port_t          process_port;    /* mach port of the process task on macOS */
@@ -158,6 +160,20 @@ static inline int is_process_init_done( struct process *process )
 static inline int is_wow64_process( struct process *process )
 {
     return is_machine_64bit( native_machine ) && !is_machine_64bit( process->machine );
+}
+
+/* PEB64 and all paired TEBs are allocated in the same aligned window.
+ * The server retains their native values for internal use and self queries.
+ * A remote query can outlive its target, so decode from the object retained
+ * by the handle, never from a new process with a recycled identifier. */
+static inline client_ptr_t process_query_address( struct process *process, struct process *caller,
+                                                  client_ptr_t addr )
+{
+    client_ptr_t base;
+    if (process == caller || !process->guest_generation || !is_wow64_process( process )) return addr;
+    base = process->peb & ~(UMESHU_GUEST_WINDOW_SIZE - 1);
+    if (!addr || addr < base || addr - base >= UMESHU_GUEST_WINDOW_SIZE) return 0;
+    return addr - base;
 }
 
 static const unsigned int default_session_id = 1;

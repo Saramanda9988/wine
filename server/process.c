@@ -634,6 +634,7 @@ struct process *create_process( int fd, struct process *parent, unsigned int fla
     process->startup_info    = NULL;
     process->idle_event      = NULL;
     process->peb             = 0;
+    process->guest_generation = 0;
     process->dir_cache       = NULL;
     process->winstation      = 0;
     process->desktop         = 0;
@@ -1488,6 +1489,7 @@ DECL_HANDLER(init_process_done)
 
     current->teb = req->teb;
     process->peb = req->peb;
+    process->guest_generation = req->guest_generation;
 
     process->start_time = current_time;
 
@@ -1551,7 +1553,7 @@ DECL_HANDLER(get_process_info)
         reply->base_priority    = process->base_priority;
         reply->disable_boost    = process->disable_boost;
         reply->affinity         = process->affinity;
-        reply->peb              = process->peb;
+        reply->peb              = process_query_address( process, current->process, process->peb );
         reply->start_time       = process->start_time;
         reply->end_time         = process->end_time;
         reply->session_id       = process->session_id;
@@ -1785,7 +1787,9 @@ DECL_HANDLER(read_process_memory)
 
     if (!(process = get_process_from_handle( req->handle, PROCESS_VM_READ ))) return;
 
-    if (len)
+    if (len && process->guest_generation)
+        reply->guest_generation = process->guest_generation;
+    else if (len)
     {
         char *buffer = mem_alloc( len );
         if (buffer)
@@ -1808,7 +1812,9 @@ DECL_HANDLER(write_process_memory)
     {
         data_size_t len = get_req_data_size();
         reply->written = 0;
-        if (len) write_process_memory( process, req->addr, len, get_req_data(), &reply->written );
+        if (len && process->guest_generation)
+            reply->guest_generation = process->guest_generation;
+        else if (len) write_process_memory( process, req->addr, len, get_req_data(), &reply->written );
         release_object( process );
     }
 }

@@ -515,7 +515,9 @@ enum apc_type
     APC_MAP_VIEW_EX,
     APC_UNMAP_VIEW,
     APC_CREATE_THREAD,
-    APC_DUP_HANDLE
+    APC_DUP_HANDLE,
+    APC_GUEST_READ,
+    APC_GUEST_WRITE
 };
 
 struct user_apc
@@ -533,6 +535,14 @@ union apc_call
 {
     enum apc_type type;
     struct user_apc user;
+    struct
+    {
+        enum apc_type    type;       /* APC_GUEST_READ, APC_GUEST_WRITE */
+        unsigned int     size;
+        client_ptr_t     addr;       /* Windows address, never a native address */
+        mem_size_t       generation; /* target instance, validated on every chunk */
+        unsigned char    data[24];
+    } guest_memory;
     struct
     {
         enum apc_type    type;     /* APC_ASYNC_IO */
@@ -658,6 +668,13 @@ union apc_call
 union apc_result
 {
     enum apc_type type;
+    struct
+    {
+        enum apc_type    type;      /* APC_GUEST_READ, APC_GUEST_WRITE */
+        unsigned int     status;
+        unsigned int     transferred;
+        unsigned char    data[24];
+    } guest_memory;
     struct
     {
         enum apc_type    type;      /* APC_ASYNC_IO */
@@ -1198,6 +1215,7 @@ typedef volatile struct
 
 /* Signal the end of the process initialization */
 @REQ(init_process_done)
+    mem_size_t   guest_generation; /* nonzero for target-side memory translation */
     client_ptr_t teb;          /* TEB of new thread (in process address space) */
     client_ptr_t peb;          /* PEB of new process (in process address space) */
 @REPLY
@@ -2102,6 +2120,7 @@ struct process_info
     obj_handle_t handle;       /* process handle */
     client_ptr_t addr;         /* addr to read from */
 @REPLY
+    mem_size_t   guest_generation; /* retry via target APC when nonzero */
     VARARG(data,bytes);        /* result data */
 @END
 
@@ -2113,6 +2132,7 @@ struct process_info
     VARARG(data,bytes);        /* data to write */
 @REPLY
     data_size_t written;       /* number of bytes written */
+    mem_size_t   guest_generation; /* retry via target APC when nonzero */
 @END
 
 
