@@ -292,9 +292,10 @@ static UINT host_opengl_init( UINT version, const struct opengl_funcs *funcs,
                               const struct opengl_driver_funcs **driver )
 {
     UINT status = macdrv_OpenGLInit( version, funcs, driver );
-    if (status)
+    /* WineMetalGL reports the exact reason for a failed driver startup. */
+    if (status && status != STATUS_UNSUCCESSFUL)
         umeshu_diagnostic_send( UMESHU_DIAG_GRAPHICS_FAILED, status, 0, "winemac.drv",
-                                "Apple OpenGL initialization failed for the offscreen host" );
+                                "OpenGL initialization failed for the offscreen host" );
     return status;
 }
 

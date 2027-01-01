@@ -307,6 +307,7 @@ extern void macdrv_update_clipboard_async(void);
 extern bool query_pasteboard_data(HWND hwnd, CFStringRef type);
 extern void macdrv_lost_pasteboard_ownership(HWND hwnd);
 
+extern UINT umeshu_wmgl_init( const char *library, const struct opengl_driver_funcs **driver_funcs );
 extern UINT macdrv_OpenGLInit(UINT version, const struct opengl_funcs *opengl_funcs, const struct opengl_driver_funcs **driver_funcs);
 extern UINT macdrv_VulkanInit(UINT version, void *vulkan_handle, const struct vulkan_driver_funcs **driver_funcs);
 

@@ -45,6 +45,7 @@ SOURCES = \
 	systray.c \
 	umeshu_host.c \
 	umeshu_opengl.c \
+	umeshu_wmgl.c \
 	vulkan.c \
 	window.c \
 	winemac.rc

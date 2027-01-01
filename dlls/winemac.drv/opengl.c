@@ -2115,6 +2115,8 @@ static void macdrv_init_extensions(struct opengl_funcs *funcs, BOOLEAN extension
  */
 UINT macdrv_OpenGLInit(UINT version, const struct opengl_funcs *opengl_funcs, const struct opengl_driver_funcs **driver_funcs)
 {
+    const char *wmgl;
+
     TRACE("()\n");
 
     if (version != WINE_OPENGL_DRIVER_VERSION)
@@ -2122,6 +2124,9 @@ UINT macdrv_OpenGLInit(UINT version, const struct opengl_funcs *opengl_funcs, co
         ERR("version mismatch, opengl32 wants %u but macdrv has %u\n", version, WINE_OPENGL_DRIVER_VERSION);
         return STATUS_INVALID_PARAMETER;
     }
+    wmgl = getenv( "UMESHU_WMGL_LIBRARY" );
+    if (wmgl && *wmgl) return umeshu_wmgl_init( wmgl, driver_funcs );
+
     funcs = opengl_funcs;
 
     opengl_handle = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY|RTLD_LOCAL|RTLD_NOLOAD);
