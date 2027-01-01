@@ -1156,6 +1156,7 @@ SOURCES = \
 	wine/umeshu_diagnostic.h \
 	wine/umeshu_diagnostic_pe.h \
 	wine/umeshu_diagnostic_unix.h \
+	wine/umeshu_gl_memory.h \
 	wine/umeshu_guest_private.h \
 	wine/unixlib.h \
 	wine/video_rect.h \

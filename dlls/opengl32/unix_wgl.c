@@ -44,6 +44,9 @@
 #include "wine/debug.h"
 #include "wine/rbtree.h"
 #include "wine/vulkan_driver.h"
+#ifdef _WIN64
+#include "wine/umeshu_gl_memory.h"
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(opengl);
 
@@ -482,7 +485,8 @@ static void init_client_context( TEB *teb, struct opengl_client_context *client,
     if (!device) device = (const char *)funcs->p_glGetString( GL_RENDERER );
     lstrcpynA( client->device_name, device, ARRAY_SIZE(client->device_name) );
 
-    if (is_win64 && is_wow64() && !ctx->extensions[GL_MESA_map_buffer_client_pointer] &&
+    if (is_win64 && is_wow64() && !funcs->guest_buffer_memory &&
+        !ctx->extensions[GL_MESA_map_buffer_client_pointer] &&
         !initialize_vk_device( teb, ctx ) && !ctx->extensions[GL_AMD_pinned_memory])
     {
         if (client->attrs.major > 4 || (client->attrs.major == 4 && client->attrs.minor > 3))
@@ -1813,46 +1817,12 @@ NTSTATUS opengl_guest_call_ptr_array( unixlib_entry_t fn, void *args,
 static NTSTATUS opengl_guest_vm_alloc( const umeshu_guest_layout_v1 *layout, void **ptr_out, SIZE_T *size_io )
 {
     void *ptr = NULL;
-    SIZE_T alloc_size = *size_io;
     NTSTATUS status;
-    uint32_t guest_ptr = 0;
 
-    if (!opengl_guest_is_window( layout ))
-    {
-        status = NtAllocateVirtualMemory( GetCurrentProcess(), &ptr, zero_bits, &alloc_size,
-                                          MEM_COMMIT, PAGE_READWRITE );
-        if (status) return status;
-        *ptr_out = ptr;
-        *size_io = alloc_size;
-        return STATUS_SUCCESS;
-    }
-
-    {
-        MEM_ADDRESS_REQUIREMENTS req;
-        MEM_EXTENDED_PARAMETER ext;
-        memset( &req, 0, sizeof(req) );
-        memset( &ext, 0, sizeof(ext) );
-        /* The allocation bounds are Windows addresses. Wine returns a
-         * native pointer, checked against this instance before publication. */
-        req.LowestStartingAddress = (void *)(uintptr_t)layout->allocation_granularity;
-        req.HighestEndingAddress = (void *)(uintptr_t)(layout->guest_end - 1);
-        ext.Type = MemExtendedParameterAddressRequirements;
-        ext.Pointer = &req;
-        status = NtAllocateVirtualMemoryEx( GetCurrentProcess(), &ptr, &alloc_size,
-                                            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, &ext, 1 );
-        if (status) return status;
-    }
-
-    if (umeshu_guest_encode_span32( layout, (uintptr_t)ptr, alloc_size, &guest_ptr ) != UMESHU_GUEST_OK)
-    {
-        SIZE_T free_size = 0;
-        NtFreeVirtualMemory( GetCurrentProcess(), &ptr, &free_size, MEM_RELEASE );
-        return STATUS_NO_MEMORY;
-    }
-
-    *ptr_out = ptr;
-    *size_io = alloc_size;
-    return STATUS_SUCCESS;
+    if (opengl_guest_is_window( layout )) return umeshu_gl_alloc_guest_span( layout, ptr_out, size_io, 0 );
+    status = NtAllocateVirtualMemory( GetCurrentProcess(), &ptr, zero_bits, size_io, MEM_COMMIT, PAGE_READWRITE );
+    if (!status) *ptr_out = ptr;
+    return status;
 }
 
 static pthread_mutex_t wgl_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -2476,7 +2446,8 @@ void wow64_glBufferStorage( TEB *teb, GLenum target, GLsizeiptr size, const void
 
     if (use_client_pointer( teb )) return p_glBufferStorage( target, size, data, flags | GL_MAP_CLIENT_POINTER_BIT_MESA );
 
-    if (flags & GL_MAP_PERSISTENT_BIT) buffer = create_buffer_storage( teb, target, 0, size, data, flags );
+    if ((flags & GL_MAP_PERSISTENT_BIT) && !funcs->guest_buffer_memory)
+        buffer = create_buffer_storage( teb, target, 0, size, data, flags );
     previous = set_target_buffer_storage( teb, target, buffer );
     if (!buffer) p_glBufferStorage( target, size, data, flags );
     if (previous) free_buffer( funcs, previous );
@@ -2490,7 +2461,8 @@ void wow64_glNamedBufferStorage( TEB *teb, GLuint name, GLsizeiptr size, const v
 
     if (use_client_pointer( teb )) return p_glNamedBufferStorage( name, size, data, flags | GL_MAP_CLIENT_POINTER_BIT_MESA );
 
-    if (flags & GL_MAP_PERSISTENT_BIT) buffer = create_buffer_storage( teb, 0, name, size, data, flags );
+    if ((flags & GL_MAP_PERSISTENT_BIT) && !funcs->guest_buffer_memory)
+        buffer = create_buffer_storage( teb, 0, name, size, data, flags );
     previous = set_named_buffer_storage( teb, name, buffer );
     if (!buffer) p_glNamedBufferStorage( name, size, data, flags );
     if (previous) free_buffer( funcs, previous );
