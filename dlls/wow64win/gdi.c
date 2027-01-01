@@ -221,6 +221,42 @@ NTSTATUS WINAPI wow64_NtGdiComputeXformCoefficients( UINT *args )
     return NtGdiComputeXformCoefficients( hdc );
 }
 
+/* Optional arrays keep their NULL semantics. Check the complete byte
+ * range without first multiplying the stride and count in PE32. */
+static BOOL guest_array_span( const void *bits, SIZE_T stride, SIZE_T rows )
+{
+    uint32_t address;
+
+    if (!bits || !guest_window_active()) return TRUE;
+    if (!stride || !rows || rows > UMESHU_GUEST_WINDOW_SIZE / stride) return FALSE;
+    return !umeshu_guest_encode_span32( &wow64_layout, (ULONG_PTR)bits, stride * rows, &address );
+}
+
+static BOOL guest_dib_span( const BITMAPINFO *info, const void *bits, UINT usage, UINT scans )
+{
+    const BITMAPINFOHEADER *hdr;
+    SIZE_T colors, extra, rows, stride;
+    uint32_t address;
+
+    if (!guest_window_active() || !info) return TRUE;
+    hdr = &info->bmiHeader;
+    if (!guest_array_span( info, sizeof(*hdr), 1 ) || hdr->biSize < sizeof(*hdr) ||
+        hdr->biWidth <= 0 || hdr->biPlanes != 1 || hdr->biBitCount > 32) return FALSE;
+    colors = hdr->biClrUsed;
+    if (hdr->biBitCount <= 8 && !colors) colors = 1u << hdr->biBitCount;
+    extra = colors * (usage == DIB_PAL_COLORS ? sizeof(WORD) : sizeof(RGBQUAD));
+    if (hdr->biCompression == BI_BITFIELDS && hdr->biSize == sizeof(*hdr)) extra += 3 * sizeof(DWORD);
+    if (umeshu_guest_encode_span32( &wow64_layout, (ULONG_PTR)info, hdr->biSize + extra, &address ))
+        return FALSE;
+    if (!bits) return TRUE;
+    rows = hdr->biHeight < 0 ? -(LONG64)hdr->biHeight : hdr->biHeight;
+    if (scans) rows = min( rows, scans );
+    if (hdr->biCompression != BI_RGB && hdr->biCompression != BI_BITFIELDS)
+        return guest_array_span( bits, hdr->biSizeImage, 1 );
+    stride = (((SIZE_T)hdr->biWidth * hdr->biBitCount + 31) / 32) * 4;
+    return guest_array_span( bits, stride, rows );
+}
+
 NTSTATUS WINAPI wow64_NtGdiCreateBitmap( UINT *args )
 {
     INT width = get_ulong( &args );
@@ -229,6 +265,9 @@ NTSTATUS WINAPI wow64_NtGdiCreateBitmap( UINT *args )
     UINT bpp = get_ulong( &args );
     const void *bits = get_ptr( &args );
 
+    if (guest_window_active() && bits &&
+        (width <= 0 || height <= 0 || planes != 1 || bpp > 32 ||
+         !guest_array_span( bits, (((SIZE_T)width * bpp + 15) / 16) * 2, height ))) return 0;
     return HandleToUlong( NtGdiCreateBitmap( width, height, planes, bpp, bits ));
 }
 
@@ -279,11 +318,19 @@ NTSTATUS WINAPI wow64_NtGdiCreateDIBSection( UINT *args )
     ULONG_PTR color_space = get_ulong( &args );
     void *bits32 = get_ptr( &args );
 
-    void *bits;
+    void *bits = NULL;
     HBITMAP ret;
 
+    if (!guest_dib_span( bmi, NULL, usage, 0 )) return 0;
+    /* bits32 is output only. Do not decode uninitialized slot contents. */
     ret = NtGdiCreateDIBSection( hdc, section, offset, bmi, usage, header_size,
-                                 flags, color_space, addr_32to64( &bits, bits32 ));
+                                 flags, color_space, bits32 ? &bits : NULL );
+    if (ret && !guest_dib_span( bmi, bits, usage, 0 ))
+    {
+        NtGdiDeleteObjectApp( ret );
+        set_last_error32( ERROR_NOT_SUPPORTED );
+        return 0;
+    }
     put_addr( bits32, bits );
     return HandleToUlong( ret );
 }
@@ -302,7 +349,10 @@ NTSTATUS WINAPI wow64_NtGdiCreateDIBitmapInternal( UINT *args )
     ULONG flags = get_ulong( &args );
     HANDLE xform = get_handle( &args );
 
-    HBITMAP ret = NtGdiCreateDIBitmapInternal( hdc, width, height, init, bits, data,
+    HBITMAP ret;
+
+    if (!guest_dib_span( data, bits, coloruse, 0 )) return 0;
+    ret = NtGdiCreateDIBitmapInternal( hdc, width, height, init, bits, data,
                                                coloruse, max_info, max_bits, flags, xform );
     return HandleToUlong( ret );
 }
@@ -1682,11 +1732,13 @@ NTSTATUS WINAPI wow64_NtGdiEnumFonts( UINT *args )
     ULONG type = get_ulong( &args );
     ULONG win32_compat = get_ulong( &args );
     ULONG face_name_len = get_ulong( &args );
-    const WCHAR *face_name = get_ptr( &args );
+    const WCHAR *face_name = guest_buffer( get_ulong( &args ), face_name_len * sizeof(WCHAR) );
     ULONG charset = get_ulong( &args );
-    ULONG *count = get_ptr( &args );
-    void *buf = get_ptr( &args );
+    ULONG *count = guest_buffer( get_ulong( &args ), sizeof(*count) );
+    void *buf = guest_buffer( get_ulong( &args ), guest_window_active() && count ? *count : 0 );
 
+    if (guest_window_active() && (!count || face_name_len > LF_FACESIZE || (face_name_len && !face_name)))
+        return FALSE;
     return NtGdiEnumFonts( hdc, type, win32_compat, face_name_len, face_name, charset, count, buf );
 }
 
@@ -1709,6 +1761,30 @@ NTSTATUS WINAPI wow64_NtGdiEqualRgn( UINT *args )
     return NtGdiEqualRgn( hrgn1, hrgn2 );
 }
 
+/* gdi32 converts BS_DIBPATTERN to BS_DIBPATTERNPT after GlobalLock.
+ * client_hatch remains a Windows value, only hatch addresses the packed DIB.
+ * ExtCreatePen currently supplies zero dib_size, so derive the complete
+ * extent for the supported uncompressed BITMAPINFOHEADER forms. */
+static BOOL guest_pen_dib( const BITMAPINFOHEADER *hdr, ULONG usage, ULONG size )
+{
+    SIZE_T colors, prefix, rows, stride, total;
+
+    if (!hdr || usage > DIB_PAL_COLORS || (size && size < sizeof(*hdr)) ||
+        !guest_array_span( hdr, sizeof(*hdr), 1 )) return FALSE;
+    if (hdr->biSize != sizeof(*hdr) || hdr->biWidth <= 0 || hdr->biHeight == 0 ||
+        hdr->biPlanes != 1 || !hdr->biBitCount || hdr->biBitCount > 32 ||
+        (hdr->biCompression != BI_RGB && hdr->biCompression != BI_BITFIELDS)) return FALSE;
+    colors = min( hdr->biClrUsed, 256 );
+    if (!colors && hdr->biBitCount <= 8) colors = 1u << hdr->biBitCount;
+    prefix = sizeof(*hdr) + colors * (usage == DIB_PAL_COLORS ? sizeof(WORD) : sizeof(RGBQUAD));
+    if (hdr->biCompression == BI_BITFIELDS) prefix += 3 * sizeof(DWORD);
+    rows = hdr->biHeight < 0 ? -(LONG64)hdr->biHeight : hdr->biHeight;
+    stride = (((SIZE_T)hdr->biWidth * hdr->biBitCount + 31) / 32) * 4;
+    if (rows > (MAXDWORD - prefix) / stride) return FALSE;
+    total = prefix + rows * stride;
+    return (!size || size >= total) && guest_array_span( hdr, size ? size : total, 1 );
+}
+
 NTSTATUS WINAPI wow64_NtGdiExtCreatePen( UINT *args )
 {
     DWORD style = get_ulong( &args );
@@ -1723,6 +1799,16 @@ NTSTATUS WINAPI wow64_NtGdiExtCreatePen( UINT *args )
     BOOL old_style = get_ulong( &args );
     HBRUSH brush = get_handle( &args );
 
+    if (guest_window_active())
+    {
+        if (style_count && !guest_array_span( style_bits, sizeof(*style_bits), style_count )) return 0;
+        if (brush_style == BS_DIBPATTERNPT)
+        {
+            const BITMAPINFOHEADER *info = guest_ptr( hatch );
+            if (!guest_pen_dib( info, color, dib_size )) return 0;
+            hatch = (ULONG_PTR)info;
+        }
+    }
     return HandleToUlong( NtGdiExtCreatePen( style, width, brush_style, color, client_hatch,
                                              hatch, style_count, style_bits, dib_size,
                                              old_style, brush ));
@@ -1768,6 +1854,8 @@ NTSTATUS WINAPI wow64_NtGdiExtGetObjectW( UINT *args )
     INT count = get_ulong( &args );
     void *buffer = get_ptr( &args );
 
+    if (guest_window_active() && buffer && (count < 0 ||
+        (count && !guest_array_span( buffer, 1, count )))) return 0;
     switch (gdi_handle_type( handle ))
     {
     case NTGDI_OBJ_BITMAP:
@@ -1800,7 +1888,8 @@ NTSTATUS WINAPI wow64_NtGdiExtGetObjectW( UINT *args )
                 bitmap32->bmWidthBytes = dib.dsBm.bmWidthBytes;
                 bitmap32->bmPlanes = dib.dsBm.bmPlanes;
                 bitmap32->bmBitsPixel = dib.dsBm.bmBitsPixel;
-                bitmap32->bmBits = PtrToUlong( dib.dsBm.bmBits );
+                if (!guest_array_span( dib.dsBm.bmBits, dib.dsBm.bmWidthBytes, dib.dsBm.bmHeight )) return 0;
+                bitmap32->bmBits = guest_addr( dib.dsBm.bmBits );
             }
             if (ret != sizeof(dib)) return sizeof(*bitmap32);
 
@@ -1825,6 +1914,7 @@ NTSTATUS WINAPI wow64_NtGdiExtGetObjectW( UINT *args )
             if (count == sizeof(LOGPEN) || (buffer && !HIWORD( buffer )))
                 return NtGdiExtGetObjectW( handle, count, buffer );
 
+            if (guest_window_active() && pen32 && (!count || count > MAXLONG - (INT)sizeof(ULONG))) return 0;
             if (pen32 && count && !(pen = Wow64AllocateTemp( count + sizeof(ULONG) ))) return 0;
             count = NtGdiExtGetObjectW( handle, count + sizeof(ULONG), pen );
 
@@ -1871,9 +1961,10 @@ NTSTATUS WINAPI wow64_NtGdiExtTextOutW( UINT *args )
     INT y = get_ulong( &args );
     UINT flags = get_ulong( &args );
     const RECT *rect = get_ptr( &args );
-    const WCHAR *str = get_ptr( &args );
+    ULONG str32 = get_ulong( &args );
     UINT count = get_ulong( &args );
-    const INT *dx = get_ptr( &args );
+    const WCHAR *str = guest_buffer( str32, count * sizeof(WCHAR) );
+    const INT *dx = guest_buffer( get_ulong( &args ), count * sizeof(INT) * ((flags & ETO_PDY) ? 2 : 1) );
     DWORD cp = get_ulong( &args );
 
     return NtGdiExtTextOutW( hdc, x, y, flags, rect, str, count, dx, cp );
@@ -1949,6 +2040,7 @@ NTSTATUS WINAPI wow64_NtGdiGetBitmapBits( UINT *args )
     LONG count = get_ulong( &args );
     void *bits = get_ptr( &args );
 
+    if (count > 0 && !guest_array_span( bits, count, 1 )) return 0;
     return NtGdiGetBitmapBits( bitmap, count, bits );
 }
 
@@ -1969,6 +2061,22 @@ NTSTATUS WINAPI wow64_NtGdiGetBoundsRect( UINT *args )
     return NtGdiGetBoundsRect( hdc, rect, flags );
 }
 
+/* With an index flag or explicit input array, last means count. */
+static BOOL guest_width_spans( UINT first, UINT last, const WCHAR *chars, BOOL indices,
+                               const void *out, SIZE_T width )
+{
+    SIZE_T count = last;
+    if (!guest_window_active()) return TRUE;
+    if (!chars && !indices)
+    {
+        if (last < first) return FALSE;
+        count = (SIZE_T)last - first + 1;
+    }
+    if (!count) return TRUE;
+    return out && guest_array_span( out, width, count ) &&
+           guest_array_span( chars, sizeof(*chars), count );
+}
+
 NTSTATUS WINAPI wow64_NtGdiGetCharABCWidthsW( UINT *args )
 {
     HDC hdc = get_handle( &args );
@@ -1978,6 +2086,9 @@ NTSTATUS WINAPI wow64_NtGdiGetCharABCWidthsW( UINT *args )
     ULONG flags = get_ulong( &args );
     void *buffer = get_ptr( &args );
 
+    C_ASSERT( sizeof(ABC) == sizeof(ABCFLOAT) );
+    if (!guest_width_spans( first, last, chars, flags & NTGDI_GETCHARABCWIDTHS_INDICES,
+                             buffer, sizeof(ABC) )) return FALSE;
     return NtGdiGetCharABCWidthsW( hdc, first, last, chars, flags, buffer );
 }
 
@@ -1990,6 +2101,9 @@ NTSTATUS WINAPI wow64_NtGdiGetCharWidthW( UINT *args )
     ULONG flags = get_ulong( &args );
     void *buffer = get_ptr( &args );
 
+    C_ASSERT( sizeof(INT) == sizeof(FLOAT) );
+    if (!guest_width_spans( first_char, last_char, chars, flags & NTGDI_GETCHARWIDTH_INDICES,
+                             buffer, sizeof(INT) )) return FALSE;
     return NtGdiGetCharWidthW( hdc, first_char, last_char, chars, flags, buffer );
 }
 
@@ -2075,6 +2189,7 @@ NTSTATUS WINAPI wow64_NtGdiGetFontData( UINT *args )
     void *buffer = get_ptr( &args );
     DWORD length = get_ulong( &args );
 
+    if (length && !guest_array_span( buffer, 1, length )) return GDI_ERROR;
     return NtGdiGetFontData( hdc, table, offset, buffer, length );
 }
 
@@ -2121,6 +2236,9 @@ NTSTATUS WINAPI wow64_NtGdiGetGlyphIndicesW( UINT *args )
     WORD *indices = get_ptr( &args );
     DWORD flags = get_ulong( &args );
 
+    if (guest_window_active() && (count < 0 || (count && (!str || !indices ||
+        !guest_array_span( str, sizeof(*str), count ) ||
+        !guest_array_span( indices, sizeof(*indices), count ))))) return GDI_ERROR;
     return NtGdiGetGlyphIndicesW( hdc, str, count, indices, flags );
 }
 
@@ -2171,6 +2289,12 @@ NTSTATUS WINAPI wow64_NtGdiGetNearestPaletteIndex( UINT *args )
     return NtGdiGetNearestPaletteIndex( hpalette, color );
 }
 
+static BOOL guest_metric_offset( const OUTLINETEXTMETRICW *otm, const char *name )
+{
+    ULONG_PTR offset = (ULONG_PTR)name;
+    return !offset || (offset >= sizeof(*otm) && offset < otm->otmSize && !(offset % sizeof(WCHAR)));
+}
+
 NTSTATUS WINAPI wow64_NtGdiGetOutlineTextMetricsInternalW( UINT *args )
 {
     HDC hdc = get_handle( &args );
@@ -2182,6 +2306,8 @@ NTSTATUS WINAPI wow64_NtGdiGetOutlineTextMetricsInternalW( UINT *args )
     UINT ret, size64;
     static const size_t otm_size_diff = sizeof(*otm) - sizeof(*otm32);
 
+    if (otm32 && (size > MAXDWORD - otm_size_diff ||
+        (size && !guest_array_span( otm32, 1, size )))) return 0;
     if (!otm32)
     {
         size64 = 0;
@@ -2204,6 +2330,12 @@ NTSTATUS WINAPI wow64_NtGdiGetOutlineTextMetricsInternalW( UINT *args )
     {
         OUTLINETEXTMETRIC32 out;
 
+        if (guest_window_active() && (ret > size64 || ret < sizeof(*otm) ||
+            !guest_metric_offset( otm, otm->otmpFamilyName ) || !guest_metric_offset( otm, otm->otmpFaceName ) ||
+            !guest_metric_offset( otm, otm->otmpStyleName ) || !guest_metric_offset( otm, otm->otmpFullName )))
+            return 0;
+        /* otmp* fields are byte offsets from the beginning of this
+         * structure, not pointers into the host's temporary buffer. */
         memcpy( &out, otm, FIELD_OFFSET( OUTLINETEXTMETRIC32, otmpFamilyName ));
         if (out.otmSize >= sizeof(*otm)) out.otmSize -= otm_size_diff;
 
@@ -2291,12 +2423,13 @@ NTSTATUS WINAPI wow64_NtGdiGetTextCharsetInfo( UINT *args )
 NTSTATUS WINAPI wow64_NtGdiGetTextExtentExW( UINT *args )
 {
     HDC hdc = get_handle( &args );
-    const WCHAR *str = get_ptr( &args );
+    ULONG ptr = get_ulong( &args );
     INT count = get_ulong( &args );
+    const WCHAR *str = guest_buffer( ptr, count > 0 ? count * sizeof(WCHAR) : 0 );
     INT max_ext = get_ulong( &args );
-    INT *nfit = get_ptr( &args );
-    INT *dxs = get_ptr( &args );
-    SIZE *size = get_ptr( &args );
+    INT *nfit = guest_buffer( get_ulong( &args ), sizeof(INT) );
+    INT *dxs = guest_buffer( get_ulong( &args ), count > 0 ? count * sizeof(INT) : 0 );
+    SIZE *size = guest_buffer( get_ulong( &args ), sizeof(SIZE) );
     UINT flags = get_ulong( &args );
 
     return NtGdiGetTextExtentExW( hdc, str, count, max_ext, nfit, dxs, size, flags );
@@ -2577,9 +2710,16 @@ NTSTATUS WINAPI wow64_NtGdiOpenDCW( UINT *args )
     void *pdev = get_ptr( &args );
 
     UNICODE_STRING device, output;
-    HDC ret = NtGdiOpenDCW( unicode_str_32to64( &device, device32 ), devmode,
-                            unicode_str_32to64( &output, output32 ), type,
-                            is_display, hspool, driver_info, pdev );
+    HDC ret;
+
+    if (guest_window_active() && (!is_display || driver_info || pdev))
+    {
+        set_last_error32( ERROR_NOT_SUPPORTED );
+        return 0;
+    }
+    ret = NtGdiOpenDCW( unicode_str_32to64( &device, device32 ), devmode,
+                        unicode_str_32to64( &output, output32 ), type,
+                        is_display, hspool, driver_info, pdev );
     return HandleToUlong( ret );
 }
 
@@ -2750,6 +2890,7 @@ NTSTATUS WINAPI wow64_NtGdiSetBitmapBits( UINT *args )
     LONG count = get_ulong( &args );
     const void *bits = get_ptr( &args );
 
+    if (count > 0 && !guest_array_span( bits, count, 1 )) return 0;
     return NtGdiSetBitmapBits( hbitmap, count, bits );
 }
 
@@ -2809,6 +2950,7 @@ NTSTATUS WINAPI wow64_NtGdiSetDIBitsToDeviceInternal( UINT *args )
     BOOL xform_coords = get_ulong( &args );
     HANDLE xform = get_handle( &args );
 
+    if (!guest_dib_span( bmi, bits, coloruse, lines )) return 0;
     return NtGdiSetDIBitsToDeviceInternal( hdc, x_dst, y_dst, cx, cy, x_src, y_src,
                                            startscan, lines, bits, bmi, coloruse,
                                            max_bits, max_info, xform_coords, xform );
@@ -2982,6 +3124,7 @@ NTSTATUS WINAPI wow64_NtGdiStretchDIBitsInternal( UINT *args )
     UINT max_bits = get_ulong( &args );
     HANDLE xform = get_handle( &args );
 
+    if (!guest_dib_span( bmi, bits, coloruse, 0 )) return 0;
     return NtGdiStretchDIBitsInternal( hdc, x_dst, y_dst, width_dst, height_dst,
                                        x_src, y_src, width_src, height_src, bits, bmi,
                                        coloruse, rop, max_info, max_bits, xform );
@@ -3034,6 +3177,9 @@ NTSTATUS WINAPI wow64_NtGdiTransformPoints( UINT *args )
     INT count = get_ulong( &args );
     UINT mode = get_ulong( &args );
 
+    if (guest_window_active() && count > 0 && (!points_in || !points_out ||
+        !guest_array_span( points_in, sizeof(*points_in), count ) ||
+        !guest_array_span( points_out, sizeof(*points_out), count ))) return FALSE;
     return NtGdiTransformPoints( hdc, points_in, points_out, count, mode );
 }
 

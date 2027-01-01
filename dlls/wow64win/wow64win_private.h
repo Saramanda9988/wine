@@ -23,12 +23,14 @@
 
 #include "../win32u/win32syscalls.h"
 #include "ntuser.h"
+#include "../wow64/guest.h"
 
 #define SYSCALL_ENTRY(id,name,_args) extern NTSTATUS WINAPI wow64_ ## name( UINT *args );
 ALL_SYSCALLS32
 #undef SYSCALL_ENTRY
 
 extern ntuser_callback user_callbacks[];
+extern void init_guest_callbacks(void);
 
 struct object_attr64
 {
@@ -47,17 +49,6 @@ typedef struct
     ULONG SecurityQualityOfService;
 } OBJECT_ATTRIBUTES32;
 
-static inline ULONG get_ulong( UINT **args ) { return *(*args)++; }
-static inline HANDLE get_handle( UINT **args ) { return LongToHandle( *(*args)++ ); }
-static inline void *get_ptr( UINT **args ) { return ULongToPtr( *(*args)++ ); }
-
-static inline void **addr_32to64( void **addr, ULONG *addr32 )
-{
-    if (!addr32) return NULL;
-    *addr = ULongToPtr( *addr32 );
-    return addr;
-}
-
 static inline SIZE_T *size_32to64( SIZE_T *size, ULONG *size32 )
 {
     if (!size32) return NULL;
@@ -65,14 +56,15 @@ static inline SIZE_T *size_32to64( SIZE_T *size, ULONG *size32 )
     return size;
 }
 
-static inline void put_addr( ULONG *addr32, void *addr )
-{
-    if (addr32) *addr32 = PtrToUlong( addr );
-}
-
 static inline void put_size( ULONG *size32, SIZE_T size )
 {
     if (size32) *size32 = min( size, MAXDWORD );
+}
+
+/* Window classes and resource names also accept integer atoms. */
+static inline void *guest_resource( ULONG ptr )
+{
+    return ptr <= 0xffff ? ULongToPtr( ptr ) : guest_ptr( ptr );
 }
 
 static inline UNICODE_STRING *unicode_str_32to64( UNICODE_STRING *str, const UNICODE_STRING32 *str32 )
@@ -80,7 +72,8 @@ static inline UNICODE_STRING *unicode_str_32to64( UNICODE_STRING *str, const UNI
     if (!str32) return NULL;
     str->Length = str32->Length;
     str->MaximumLength = str32->MaximumLength;
-    str->Buffer = ULongToPtr( str32->Buffer );
+    str->Buffer = str32->Buffer <= 0xffff ? ULongToPtr( str32->Buffer ) :
+        guest_buffer( str32->Buffer, max( str32->Length, str32->MaximumLength ) );
     return str;
 }
 
@@ -102,10 +95,10 @@ static inline SECURITY_DESCRIPTOR *secdesc_32to64( SECURITY_DESCRIPTOR *out, con
     }
     else
     {
-        out->Owner = ULongToPtr( sd->Owner );
-        out->Group = ULongToPtr( sd->Group );
-        if (sd->Control & SE_SACL_PRESENT) out->Sacl = ULongToPtr( sd->Sacl );
-        if (sd->Control & SE_DACL_PRESENT) out->Dacl = ULongToPtr( sd->Dacl );
+        out->Owner = guest_ptr( sd->Owner );
+        out->Group = guest_ptr( sd->Group );
+        if (sd->Control & SE_SACL_PRESENT) out->Sacl = guest_ptr( sd->Sacl );
+        if (sd->Control & SE_DACL_PRESENT) out->Dacl = guest_ptr( sd->Dacl );
     }
     return out;
 }
@@ -119,9 +112,9 @@ static inline OBJECT_ATTRIBUTES *objattr_32to64( struct object_attr64 *out, cons
     out->attr.Length = sizeof(out->attr);
     out->attr.RootDirectory = LongToHandle( in->RootDirectory );
     out->attr.Attributes = in->Attributes;
-    out->attr.ObjectName = unicode_str_32to64( &out->str, ULongToPtr( in->ObjectName ));
-    out->attr.SecurityQualityOfService = ULongToPtr( in->SecurityQualityOfService );
-    out->attr.SecurityDescriptor = secdesc_32to64( &out->sd, ULongToPtr( in->SecurityDescriptor ));
+    out->attr.ObjectName = unicode_str_32to64( &out->str, guest_ptr( in->ObjectName ));
+    out->attr.SecurityQualityOfService = guest_ptr( in->SecurityQualityOfService );
+    out->attr.SecurityDescriptor = secdesc_32to64( &out->sd, guest_ptr( in->SecurityDescriptor ));
     return &out->attr;
 }
 

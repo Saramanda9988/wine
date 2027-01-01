@@ -68,10 +68,129 @@ const SYSTEM_SERVICE_TABLE sdwhwin32 =
 };
 
 
+umeshu_guest_layout_v1 wow64_layout;
+
+/* Each entry has explicit pointer semantics. In particular, the kernel graphics
+ * descriptors, async transfers and callback registration APIs are excluded.
+ * Index by generated service identifiers, never by the host syscall number. */
+enum
+{
+#define SYSCALL_ENTRY(id,name,args) slot_ ## name = (id) & 0xfff,
+    ALL_SYSCALLS32
+#undef SYSCALL_ENTRY
+};
+
+static void * const guest_syscalls[ARRAY_SIZE(win32_syscalls)] =
+{
+#define ENTRY(name) [slot_ ## name] = wow64_ ## name
+    ENTRY( NtUserAssociateInputContext ), ENTRY( NtUserCreateInputContext ),
+    ENTRY( NtUserDestroyInputContext ), ENTRY( NtUserUpdateInputContext ),
+    ENTRY( NtUserQueryInputContext ), ENTRY( NtUserWaitMessage ),
+    ENTRY( NtUserBeginPaint ), ENTRY( NtUserCallHwnd ),
+    ENTRY( NtUserCallHwndParam ), ENTRY( NtUserCallNoParam ),
+    ENTRY( NtUserCallOneParam ), ENTRY( NtUserCallTwoParam ),
+    ENTRY( NtUserCreateMenu ), ENTRY( NtUserCreatePopupMenu ),
+    ENTRY( NtUserDeleteMenu ), ENTRY( NtUserDestroyMenu ),
+    ENTRY( NtUserEnableMenuItem ), ENTRY( NtUserCheckMenuItem ),
+    ENTRY( NtUserGetSystemMenu ), ENTRY( NtUserRemoveMenu ),
+    ENTRY( NtUserSetMenu ), ENTRY( NtUserSetMenuContextHelpId ),
+    ENTRY( NtUserSetMenuDefaultItem ), ENTRY( NtUserSetSystemMenu ),
+    ENTRY( NtUserThunkedMenuInfo ), ENTRY( NtUserThunkedMenuItemInfo ),
+    ENTRY( NtUserCreateWindowEx ), ENTRY( NtUserDestroyWindow ),
+    ENTRY( NtUserDisableThreadIme ), ENTRY( NtUserDispatchMessage ),
+    ENTRY( NtUserEnableWindow ), ENTRY( NtUserEndPaint ),
+    ENTRY( NtUserEnumDisplayMonitors ), ENTRY( NtUserEnumDisplaySettings ),
+    ENTRY( NtUserFindWindowEx ), ENTRY( NtUserGetAncestor ),
+    ENTRY( NtUserFindExistingCursorIcon ), ENTRY( NtUserGetProcessDefaultLayout ),
+    ENTRY( NtUserSetProcessDefaultLayout ), ENTRY( NtUserSetCursorIconData ),
+    ENTRY( NtUserDestroyCursor ), ENTRY( NtUserSetTimer ),
+    ENTRY( NtUserGetAsyncKeyState ), ENTRY( NtUserGetAtomName ),
+    ENTRY( NtUserGetClassInfoEx ), ENTRY( NtUserGetClassName ),
+    ENTRY( NtUserGetClipCursor ), ENTRY( NtUserGetCursor ),
+    ENTRY( NtUserGetCursorPos ), ENTRY( NtUserGetDC ),
+    ENTRY( NtUserGetDCEx ), ENTRY( NtUserGetDpiForMonitor ),
+    ENTRY( NtUserGetForegroundWindow ), ENTRY( NtUserGetKeyState ),
+    ENTRY( NtUserGetKeyboardLayout ), ENTRY( NtUserGetKeyboardState ),
+    ENTRY( NtUserGetMessage ), ENTRY( NtUserGetMessagePos ),
+    ENTRY( NtUserGetProcessDpiAwarenessContext ), ENTRY( NtUserGetProcessWindowStation ),
+    ENTRY( NtUserGetProp ), ENTRY( NtUserGetQueueStatus ),
+    ENTRY( NtUserGetSystemDpiForProcess ), ENTRY( NtUserGetThreadDesktop ),
+    ENTRY( NtUserGetThreadState ), ENTRY( NtUserGetUpdateRect ),
+    ENTRY( NtUserGetUpdateRgn ), ENTRY( NtUserGetWindowDC ),
+    ENTRY( NtUserGetWindowPlacement ), ENTRY( NtUserInitializeClientPfnArrays ),
+    ENTRY( NtUserInternalGetWindowText ), ENTRY( NtUserInvalidateRect ),
+    ENTRY( NtUserInvalidateRgn ), ENTRY( NtUserKillTimer ),
+    ENTRY( NtUserMapVirtualKeyEx ), ENTRY( NtUserMessageCall ),
+    ENTRY( NtUserMoveWindow ), ENTRY( NtUserMsgWaitForMultipleObjectsEx ),
+    ENTRY( NtUserPeekMessage ), ENTRY( NtUserPostMessage ),
+    ENTRY( NtUserPostQuitMessage ), ENTRY( NtUserPostThreadMessage ),
+    ENTRY( NtUserQueryWindow ), ENTRY( NtUserRedrawWindow ),
+    ENTRY( NtUserRegisterClassExWOW ), ENTRY( NtUserRegisterWindowMessage ),
+    ENTRY( NtUserReleaseCapture ), ENTRY( NtUserReleaseDC ),
+    ENTRY( NtUserRemoveProp ), ENTRY( NtUserSetActiveWindow ),
+    ENTRY( NtUserSetCapture ), ENTRY( NtUserSetClassLong ),
+    ENTRY( NtUserSetClassLongPtr ), ENTRY( NtUserSetCursor ),
+    ENTRY( NtUserSetCursorPos ), ENTRY( NtUserSetFocus ),
+    ENTRY( NtUserSetForegroundWindow ), ENTRY( NtUserSetParent ),
+    ENTRY( NtUserSetProcessDpiAwarenessContext ), ENTRY( NtUserSetProp ),
+    ENTRY( NtUserSetWindowLong ), ENTRY( NtUserSetWindowLongPtr ),
+    ENTRY( NtUserSetWindowFNID ),
+    ENTRY( NtUserSetWindowPlacement ), ENTRY( NtUserSetWindowPos ),
+    ENTRY( NtUserShowCursor ), ENTRY( NtUserShowWindow ),
+    ENTRY( NtUserShowWindowAsync ), ENTRY( NtUserTranslateMessage ),
+    ENTRY( NtUserUnregisterClass ), ENTRY( NtUserValidateRect ),
+    ENTRY( NtUserValidateRgn ), ENTRY( NtUserWindowFromPoint ),
+    ENTRY( NtGdiCombineRgn ), ENTRY( NtGdiComputeXformCoefficients ),
+    ENTRY( NtGdiGetRandomRgn ), ENTRY( NtGdiTransformPoints ),
+    ENTRY( NtGdiGetGlyphIndicesW ), ENTRY( NtGdiGetFontData ),
+    ENTRY( NtGdiGetCharABCWidthsW ), ENTRY( NtGdiGetCharWidthW ),
+    ENTRY( NtGdiGetOutlineTextMetricsInternalW ), ENTRY( NtGdiExtCreatePen ),
+    ENTRY( NtGdiRectVisible ), ENTRY( NtGdiPtVisible ),
+    ENTRY( NtGdiGetTextExtentExW ), ENTRY( NtGdiEnumFonts ),
+    ENTRY( NtGdiCreatePatternBrushInternal ),
+    ENTRY( NtGdiOpenDCW ), ENTRY( NtGdiHfontCreate ),
+    ENTRY( NtGdiBitBlt ), ENTRY( NtGdiCreateBitmap ),
+    ENTRY( NtGdiCreateCompatibleBitmap ), ENTRY( NtGdiCreateCompatibleDC ),
+    ENTRY( NtGdiCreateDIBSection ), ENTRY( NtGdiCreateDIBitmapInternal ),
+    ENTRY( NtGdiCreatePen ), ENTRY( NtGdiCreateRectRgn ),
+    ENTRY( NtGdiCreateSolidBrush ), ENTRY( NtGdiDeleteObjectApp ),
+    ENTRY( NtGdiDescribePixelFormat ), ENTRY( NtGdiExtGetObjectW ),
+    ENTRY( NtGdiExtSelectClipRgn ), ENTRY( NtGdiExtTextOutW ),
+    ENTRY( NtGdiFlush ), ENTRY( NtGdiGetAndSetDCDword ),
+    ENTRY( NtGdiGetAppClipBox ), ENTRY( NtGdiGetBitmapBits ),
+    ENTRY( NtGdiGetDCDword ), ENTRY( NtGdiGetDCObject ),
+    ENTRY( NtGdiGetDCPoint ), ENTRY( NtGdiGetDeviceCaps ),
+    ENTRY( NtGdiGetPixel ), ENTRY( NtGdiGetRgnBox ),
+    ENTRY( NtGdiGetTextMetricsW ), ENTRY( NtGdiIntersectClipRect ),
+    ENTRY( NtGdiLineTo ), ENTRY( NtGdiMoveTo ),
+    ENTRY( NtGdiPatBlt ), ENTRY( NtGdiRectangle ),
+    ENTRY( NtGdiRestoreDC ), ENTRY( NtGdiSaveDC ),
+    ENTRY( NtGdiSelectBitmap ), ENTRY( NtGdiSelectBrush ),
+    ENTRY( NtGdiSelectFont ), ENTRY( NtGdiSelectPen ),
+    ENTRY( NtGdiSetBitmapBits ), ENTRY( NtGdiSetDIBitsToDeviceInternal ),
+    ENTRY( NtGdiSetPixel ), ENTRY( NtGdiSetPixelFormat ),
+    ENTRY( NtGdiSetRectRgn ), ENTRY( NtGdiStretchBlt ),
+    ENTRY( NtGdiStretchDIBitsInternal ), ENTRY( NtGdiSwapBuffers ),
+#undef ENTRY
+};
+
+const SYSTEM_SERVICE_TABLE __wine_umeshu_sdwhwin32_v1 =
+{
+    (ULONG_PTR *)guest_syscalls,
+    NULL,
+    ARRAY_SIZE(guest_syscalls),
+    arguments
+};
+
+
 BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, void *reserved )
 {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
+    if (__wine_umeshu_guest_layout( &wow64_layout, sizeof(wow64_layout), UMESHU_GUEST_ABI_VERSION ) ||
+        umeshu_guest_validate( &wow64_layout ) || (wow64_layout.base && !guest_window_active()))
+        return FALSE;
     LdrDisableThreadCalloutsForDll( inst );
+    if (guest_window_active()) init_guest_callbacks();
     NtCurrentTeb()->Peb->KernelCallbackTable = user_callbacks;
     return TRUE;
 }
