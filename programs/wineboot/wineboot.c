@@ -1723,7 +1723,11 @@ static void update_wineprefix( BOOL force )
 
         if ((process = start_rundll32( inf_path, L"PreInstall", IMAGE_FILE_MACHINE_TARGET_HOST )))
         {
-            HWND hwnd = show_wait_window();
+            const WCHAR *quiet = _wgetenv( L"UMESHU_WINEBOOT_QUIET" );
+            HWND hwnd = NULL;
+
+            if (!quiet || wcscmp( quiet, L"1" )) hwnd = show_wait_window();
+            else TRACE( "skipping wait window for embedded startup\n" );
             for (;;)
             {
                 if (process)
@@ -1744,7 +1748,7 @@ static void update_wineprefix( BOOL force )
                     process = start_rundll32( inf_path, L"Wow64Install", machines[count].Machine );
                 count++;
             }
-            DestroyWindow( hwnd );
+            if (hwnd) DestroyWindow( hwnd );
         }
         install_root_pnp_devices();
         update_user_profile();
