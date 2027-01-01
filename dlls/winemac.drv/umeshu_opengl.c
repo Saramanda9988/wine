@@ -25,7 +25,7 @@ void umeshu_gl_release( struct umeshu_gl_target *target )
 
 /* Offscreen contexts have no display link. Pace swaps on the render thread;
  * a front buffer flush must not wait for retrace. */
-static void pace( uint64_t *next_swap, int interval )
+void umeshu_gl_pace( uint64_t *next_swap, int interval )
 {
     uint64_t now, period, delay;
     unsigned int refresh = umeshu_macdrv_refresh_mhz();
@@ -88,7 +88,7 @@ int umeshu_gl_present( struct umeshu_gl_target *target, void *hwnd, int width, i
     glBlitFramebuffer( 0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST );
     glFinish();
     if (glGetError() != GL_NO_ERROR) goto done;
-    pace( next_swap, interval );
+    umeshu_gl_pace( next_swap, interval );
     if (IOSurfaceLock( target->surface, kIOSurfaceLockReadOnly, NULL )) goto done;
     result = umeshu_macdrv_publish_gl( hwnd, width, height, IOSurfaceGetBaseAddress( target->surface ),
                                       IOSurfaceGetBytesPerRow( target->surface ) );
