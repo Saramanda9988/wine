@@ -56,30 +56,6 @@ struct macdrv_window_surface
 
 static struct macdrv_window_surface *get_mac_surface(struct window_surface *surface);
 
-IOSurfaceRef create_io_surface(int width, int height)
-{
-    CFStringRef keys[] = { kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat };
-    CFNumberRef values[4];
-    CFDictionaryRef properties;
-    IOSurfaceRef surface;
-    uint32_t surface_width = width, surface_height = height;
-    uint32_t bytes_per_element = 4, pixel_format = 'BGRA';
-
-    values[0] = CFNumberCreate(NULL, kCFNumberSInt32Type, &surface_width);
-    values[1] = CFNumberCreate(NULL, kCFNumberSInt32Type, &surface_height);
-    values[2] = CFNumberCreate(NULL, kCFNumberSInt32Type, &bytes_per_element);
-    values[3] = CFNumberCreate(NULL, kCFNumberSInt32Type, &pixel_format);
-    properties = CFDictionaryCreate(NULL, (const void **)keys, (const void **)values, ARRAY_SIZE(keys),
-                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    surface = IOSurfaceCreate(properties);
-    CFRelease(properties);
-    CFRelease(values[0]);
-    CFRelease(values[1]);
-    CFRelease(values[2]);
-    CFRelease(values[3]);
-    return surface;
-}
-
 static void fill_io_surface(IOSurfaceRef surface, DWORD color)
 {
     BYTE *base;

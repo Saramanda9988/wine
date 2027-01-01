@@ -36,6 +36,7 @@ SOURCES = \
 	gdi.c \
 	image.c \
 	ime.c \
+	io_surface.c \
 	keyboard.c \
 	macdrv_main.c \
 	mouse.c \
@@ -43,6 +44,7 @@ SOURCES = \
 	surface.c \
 	systray.c \
 	umeshu_host.c \
+	umeshu_opengl.c \
 	vulkan.c \
 	window.c \
 	winemac.rc

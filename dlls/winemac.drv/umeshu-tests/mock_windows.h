@@ -52,6 +52,11 @@ static void post( HWND hwnd, UINT msg, WPARAM wp )
 #define __wine_set_user_driver(funcs,ver) ((void)(driver = (funcs)))
 #define macdrv_CreateClientSurface NULL
 #define macdrv_VulkanInit NULL
+static UINT macdrv_OpenGLInit( UINT version, const struct opengl_funcs *funcs,
+                               const struct opengl_driver_funcs **driver_funcs )
+{
+    return version ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
 #define NtUserClipCursor(rect) abort()
 #define NtUserSetCursorPos(x,y) abort()
 #define NtUserGetSystemDpiForProcess(proc) 96

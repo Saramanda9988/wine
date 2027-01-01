@@ -18,6 +18,7 @@
 #include "macdrv.h"
 #include "wine/umeshu_diagnostic_unix.h"
 #include "umeshu_macdrv_metal.h"
+#include "umeshu_opengl.h"
 #include "../wineandroid.drv/umeshu_protocol.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
@@ -87,21 +88,69 @@ static void track_parent( HWND hwnd, HWND parent )
 
 /* Called also by the graphics producers on non-Wine threads. No NtUser
  * functions may be used here. The primary ID remains 1 across handoffs. */
-uint64_t umeshu_macdrv_window_id( void *hwnd )
+static struct bridge_window *presentation_window( HWND hwnd )
 {
     struct bridge_window *w;
     struct child_window *child;
     unsigned int depth = 0;
+
+    /* Bound transient cycles during concurrent reparenting. */
+    while (depth++ < 256 && (child = *child_slot( hwnd ))) hwnd = child->parent;
+    if (attached && foreground && (w = find_window( hwnd )) && !w->minimized && (w == primary || w->popup))
+        return w;
+    return NULL;
+}
+
+uint64_t umeshu_macdrv_window_id( void *hwnd )
+{
+    struct bridge_window *w;
     uint64_t id = 0;
 
     if (!enabled) return 0;
     pthread_mutex_lock( &mutex );
-    /* Bound transient cycles during concurrent reparenting. */
-    while (depth++ < 256 && (child = *child_slot( hwnd ))) hwnd = child->parent;
-    if (attached && foreground && (w = find_window( hwnd )) && !w->minimized && (w == primary || w->popup))
-        id = window_id( w );
+    if ((w = presentation_window( hwnd ))) id = window_id( w );
     pthread_mutex_unlock( &mutex );
     return id;
+}
+
+unsigned int umeshu_macdrv_refresh_mhz(void)
+{
+    return display.max_refresh_mhz;
+}
+
+/* The host uses the swapchain category for GPU-produced frames, just as for
+ * Metal. Reuse the control socket and its slot release tracking for WGL.
+ * No buffer is made global and no GL work runs under the bridge mutex. */
+int umeshu_macdrv_publish_gl( void *hwnd, int width, int height, const uint32_t *bgra, size_t stride )
+{
+    struct umeshu_frame_present_payload frame = {.backend = UMESHU_BACKEND_VULKAN_SWAPCHAIN};
+    struct damage_region damage = {0};
+    struct bridge_window *w;
+    BOOL ok = TRUE;
+    int x, y;
+
+    if (!bgra || width <= 0 || height <= 0 || stride < (size_t)width * 4 || stride % 4) return FALSE;
+    pthread_mutex_lock( &mutex );
+    if (!(w = presentation_window( hwnd ))) goto done;
+    frame.window_id = window_id( w );
+    add_damage( &damage, (RECT){0, 0, width, height} );
+    if (!(ok = prepare_buffer( frame.window_id, width, height ) && reserve_ring_slot( w, &damage ))) goto done;
+    for (y = 0; y < height; y++)
+    {
+        const uint32_t *src = bgra + y * (stride / 4);
+        DWORD *dst = ring_slots[buffer.slot].bits + (size_t)y * width;
+        for (x = 0; x < width; x++)
+        {
+            uint32_t pixel = src[x];
+            dst[x] = 0xff000000u | ((pixel & 0xff0000) >> 16) | (pixel & 0xff00) | ((pixel & 0xff) << 16);
+        }
+    }
+    /* GL updates the slot only; the next GDI frame must refresh its retained image. */
+    full_redraw = TRUE;
+    if ((ok = submit_ring_slot( &frame, &damage ))) ++frame_number;
+done:
+    pthread_mutex_unlock( &mutex );
+    return ok;
 }
 
 static UINT update_displays( const struct gdi_device_manager *manager, void *param )
@@ -242,9 +291,11 @@ static BOOL process_events( DWORD mask )
 static UINT host_opengl_init( UINT version, const struct opengl_funcs *funcs,
                               const struct opengl_driver_funcs **driver )
 {
-    umeshu_diagnostic_send( UMESHU_DIAG_GRAPHICS_FAILED, STATUS_NOT_SUPPORTED, 0, "winemac.drv",
-                            "OpenGL requires native Wine windows. Restart with --presentation wine." );
-    return STATUS_NOT_SUPPORTED;
+    UINT status = macdrv_OpenGLInit( version, funcs, driver );
+    if (status)
+        umeshu_diagnostic_send( UMESHU_DIAG_GRAPHICS_FAILED, status, 0, "winemac.drv",
+                                "Apple OpenGL initialization failed for the offscreen host" );
+    return status;
 }
 
 static const struct user_driver_funcs host_funcs = {

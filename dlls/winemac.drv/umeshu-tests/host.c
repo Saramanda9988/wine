@@ -132,7 +132,8 @@ static void test_windows(void)
     STYLESTRUCT style = {WS_VISIBLE, WS_VISIBLE | WS_DISABLED};
     unsigned int before;
 
-    assert(driver->pOpenGLInit( 0, NULL, NULL ) == STATUS_NOT_SUPPORTED);
+    assert(driver->pOpenGLInit( 0, NULL, NULL ) == STATUS_INVALID_PARAMETER);
+    assert(driver->pOpenGLInit( 1, NULL, NULL ) == STATUS_SUCCESS);
     assert(driver->pCreateWindow( panel ));
     driver->pWindowPosChanged( viewport, NULL, NULL, 0, &rects, NULL );
     assert(umeshu_macdrv_window_id( viewport ) == 1);

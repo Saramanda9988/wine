@@ -25,6 +25,8 @@
 
 #include "config.h"
 #include "macdrv.h"
+#include "wine/umeshu_diagnostic_unix.h"
+#include "umeshu_opengl.h"
 
 #include <dlfcn.h>
 
@@ -48,6 +50,7 @@ struct macdrv_context
     struct opengl_context   base;
     WineOpenGLContext      *context;
     int                     swap_interval;
+    struct umeshu_gl_target output;
 };
 
 static struct macdrv_context *macdrv_context_from_opengl_context(struct opengl_context *base)
@@ -58,7 +61,7 @@ static struct macdrv_context *macdrv_context_from_opengl_context(struct opengl_c
 static void *opengl_handle;
 static const struct opengl_funcs *funcs;
 static const struct opengl_driver_funcs macdrv_driver_funcs;
-static const struct opengl_drawable_funcs macdrv_surface_funcs;
+static const struct opengl_drawable_funcs macdrv_surface_funcs, host_gl_funcs;
 
 static void (*pglCopyColorTable)(GLenum target, GLenum internalformat, GLint x, GLint y,
                                  GLsizei width);
@@ -1129,10 +1132,32 @@ static BOOL init_gl_info(void)
     return TRUE;
 }
 
+/* win32u supplies the default WGL framebuffer, including read/draw bindings,
+ * front/back attachment rotation, resizing, MSAA resolve and a private
+ * presentation context. Native windows keep the Cocoa drawable below. */
+struct host_gl_drawable
+{
+    struct opengl_drawable base;
+    uint64_t next_swap;
+};
+
+static BOOL host_gl_present( struct opengl_drawable *base, SIZE size )
+{
+    struct host_gl_drawable *drawable = CONTAINING_RECORD( base, struct host_gl_drawable, base );
+    struct macdrv_context *context = macdrv_context_from_opengl_context( NtCurrentTeb()->glReserved2 );
+    int interval = allow_vsync && base->doublebuffer ? base->interval : 0;
+
+    if (umeshu_gl_present( &context->output, base->hwnd, size.cx, size.cy, interval, &drawable->next_swap )) return TRUE;
+    umeshu_diagnostic_send( UMESHU_DIAG_GRAPHICS_FAILED, STATUS_UNSUCCESSFUL, 0, "winemac.drv",
+                            "CGL offscreen framebuffer or host presentation failed" );
+    return FALSE;
+}
+
 static BOOL macdrv_surface_create(struct client_surface *client, int format, struct opengl_drawable **drawable)
 {
+    const struct opengl_drawable_funcs *surface = umeshu_bridge_is_active() ? &host_gl_funcs : &macdrv_surface_funcs;
     TRACE("client %s, format %d, drawable %p\n", debugstr_client_surface(client), format, drawable);
-    return !!(*drawable = opengl_drawable_create(&macdrv_surface_funcs, format, client, NULL));
+    return !!(*drawable = opengl_drawable_create(surface, format, client, NULL));
 }
 
 static void macdrv_surface_destroy(struct opengl_drawable *base)
@@ -1146,6 +1171,7 @@ static void macdrv_context_select_drawable(struct macdrv_context *context, struc
 
     TRACE("context %p, drawable %s\n", context, debugstr_opengl_drawable(drawable));
 
+    if (umeshu_bridge_is_active()) return;
     if (drawable && drawable->client)
     {
         struct macdrv_client_surface *surface = impl_from_client_surface(drawable->client);
@@ -1810,6 +1836,8 @@ static struct opengl_context *macdrv_context_create(const struct opengl_context_
         return FALSE;
     }
 
+    if (umeshu_bridge_is_active()) return &context->base;
+
     if (gl_surface_mode == GL_SURFACE_IN_FRONT_TRANSPARENT)
     {
         GLint opacity = 0;
@@ -1850,6 +1878,9 @@ static BOOL macdrv_context_activate(struct opengl_context *base, struct opengl_d
     TRACE("context %p, draw %s, read %s\n", context, debugstr_opengl_drawable(draw), debugstr_opengl_drawable(read));
 
     if (NtCurrentTeb()->glReserved2) funcs->p_glFlush();
+
+    if (umeshu_bridge_is_active())
+        return base->host_context && CGLSetCurrentContext(base->host_context) == kCGLNoError;
 
     /* set the context current before selecting the view, preventing incorrect modification of the context viewport */
     CGLSetCurrentContext(context->base.host_context);
@@ -2223,7 +2254,17 @@ static BOOL macdrv_context_destroy(struct opengl_context *base)
     struct macdrv_context *context = macdrv_context_from_opengl_context(base);
 
     TRACE("deleting context %p/%p/%p\n", context, context->context, context->base.host_context);
-    macdrv_dispose_opengl_context(context->context);
+    if (context->output.surface)
+    {
+        CGLContextObj old = CGLGetCurrentContext();
+        if (!CGLSetCurrentContext( base->host_context ))
+        {
+            umeshu_gl_release( &context->output );
+            CGLSetCurrentContext( old == base->host_context ? NULL : old );
+        }
+        else CFRelease( context->output.surface );
+    }
+    if (context->context) macdrv_dispose_opengl_context(context->context);
     CGLReleaseContext(context->base.host_context);
     free(context);
 
@@ -2343,6 +2384,13 @@ static const struct opengl_driver_funcs macdrv_driver_funcs =
     .p_texture_import = macdrv_texture_import,
     .p_cleanup_thread = macdrv_cleanup_thread,
     .broken_sharing = TRUE,
+};
+
+static const struct opengl_drawable_funcs host_gl_funcs =
+{
+    .size = sizeof(struct host_gl_drawable),
+    .destroy = macdrv_surface_destroy,
+    .present_fbo = host_gl_present,
 };
 
 static const struct opengl_drawable_funcs macdrv_surface_funcs =
