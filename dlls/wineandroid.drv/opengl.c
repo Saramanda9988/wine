@@ -164,6 +164,14 @@ static BOOL android_surface_create( struct client_surface *client, int format, s
                     return FALSE;
                 }
 
+                /* Android window surfaces queue only the EGL back buffer.
+                 * Match Wine's other EGL drivers so a front-buffer flush
+                 * triggers GL_FLUSH_FORCE_SWAP. Leave pbuffers untouched. */
+                opengl_drawable_map_buffer( &gl->base, GL_FRONT_LEFT, GL_BACK_LEFT );
+                opengl_drawable_map_buffer( &gl->base, GL_FRONT, GL_BACK );
+                opengl_drawable_map_buffer( &gl->base, GL_FRONT_AND_BACK, GL_BACK );
+                if (gl->base.stereo) opengl_drawable_map_buffer( &gl->base, GL_FRONT_RIGHT, GL_BACK_RIGHT );
+
                 android_bind_client_surface( surface, window );
                 window->common.incRef( &window->common );
                 gl->window = window;
