@@ -60,6 +60,7 @@
 #include "winternl.h"
 #include "wine/asm.h"
 #include "unix_private.h"
+#include "umeshu_guest.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(seh);
@@ -68,6 +69,26 @@ WINE_DEFAULT_DEBUG_CHANNEL(seh);
 #include "dwarf.h"
 
 #if defined(__APPLE__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+/* Legacy Darwin processes start each thread with the x18 register
+ * already reserved for the application. The kernel restores this policy
+ * on preemption, so explicit toggles race the scheduler. Sample only
+ * the initial Wine pthread before installing handlers or entering PE.
+ * The capability probe below separately checks a new thread and its
+ * register contents across scheduling. */
+static bool guest_legacy_x18;
+
+void guest_init_thread_abi(void)
+{
+    guest_legacy_x18 = os_custom_x18_abi_enabled();
+}
+
+static void __attribute__((used,noinline)) guest_set_thread_abi( bool custom )
+{
+    if (!guest_legacy_x18 && os_custom_x18_abi_enabled() != custom)
+        os_set_custom_x18_abi_enabled( custom );
+}
+#define SET_X18_ABI __ASM_NAME("guest_set_thread_abi")
+
 /* A successful toggle is insufficient. On some systems both the ABI flag
  * and x18 disappear on preemption. Only touch our handshake and the two
  * permitted OS ABI functions while the foreign ABI is selected. */
@@ -77,22 +98,24 @@ static void *guest_x18_worker( void *arg )
     uintptr_t after;
     BOOL enabled;
 
-    if (os_custom_x18_abi_enabled())
+    if (os_custom_x18_abi_enabled() != guest_legacy_x18)
     {
         __atomic_store_n( phase, 1, __ATOMIC_RELEASE );
         return NULL;
     }
-    os_set_custom_x18_abi_enabled( true );
-    __asm__ volatile( "mov x18,%1\n\t"
+    guest_set_thread_abi( true );
+    __asm__ volatile( "mov x10,x18\n\t"
+                      "mov x18,%1\n\t"
                       "mov w9,#1\n\t"
                       "stlr w9,[%1]\n"
                       "1: ldar w9,[%1]\n\t"
                       "cmp w9,#1\n\t"
                       "b.eq 1b\n\t"
-                      "mov %0,x18"
-                      : "=r"(after) : "r"(arg) : "x9", "memory", "cc" );
+                      "mov %0,x18\n\t"
+                      "mov x18,x10"
+                      : "=r"(after) : "r"(arg) : "x9", "x10", "memory", "cc" );
     enabled = os_custom_x18_abi_enabled();
-    if (enabled) os_set_custom_x18_abi_enabled( false );
+    guest_set_thread_abi( false );
     return enabled && after == (uintptr_t)arg ? arg : NULL;
 }
 
@@ -102,12 +125,17 @@ BOOL guest_check_thread_abi(void)
     pthread_t worker;
     void *result;
 
+    if (os_custom_x18_abi_enabled() != guest_legacy_x18) return FALSE;
     if (pthread_create( &worker, NULL, guest_x18_worker, &phase )) return FALSE;
     while (!__atomic_load_n( &phase, __ATOMIC_ACQUIRE )) usleep( 100 );
     usleep( 20000 );
     __atomic_store_n( &phase, 2, __ATOMIC_RELEASE );
     return !pthread_join( worker, &result ) && result == &phase;
 }
+#elif defined(__APPLE__)
+#define guest_legacy_x18 false
+#define guest_set_thread_abi os_set_custom_x18_abi_enabled
+#define SET_X18_ABI __ASM_NAME("os_set_custom_x18_abi_enabled")
 #endif
 
 struct arm64_thread_data
@@ -358,9 +386,9 @@ static inline struct thread_data *init_handler( ucontext_t *sigcontext )
 {
 #ifdef __APPLE__
     /* If enabled, disable the custom x18 ABI and set the low bit of uc_link for later reference. */
-    if (os_custom_x18_abi_enabled())
+    if (!guest_legacy_x18 && os_custom_x18_abi_enabled())
     {
-        os_set_custom_x18_abi_enabled( false );
+        guest_set_thread_abi( false );
         sigcontext->uc_link = (void *)((uintptr_t)sigcontext->uc_link | 0x1);
     }
 #endif
@@ -374,16 +402,17 @@ static inline struct thread_data *init_handler( ucontext_t *sigcontext )
 static inline void leave_handler( struct thread_data *data, ucontext_t *sigcontext )
 {
 #ifdef __APPLE__
+    if (guest_legacy_x18) return;
     if (!is_inside_signal_stack( data, (void *)SP_sig(sigcontext )) &&
         !is_inside_syscall( data, SP_sig(sigcontext )))
     {
-        os_set_custom_x18_abi_enabled( true );
+        guest_set_thread_abi( true );
     }
     else
     {
         /* Could be returning to PE or not: restore the x18 ABI state from when the signal was raised. */
         if ((uintptr_t)sigcontext->uc_link & 0x1)
-            os_set_custom_x18_abi_enabled( true );
+            guest_set_thread_abi( true );
     }
     sigcontext->uc_link = (void *)((uintptr_t)sigcontext->uc_link & ~0x1);
 #endif
@@ -1046,7 +1075,7 @@ __ASM_GLOBAL_FUNC( call_user_mode_callback,
                    "mov x21, x3\n\t"
                    "mov x22, x4\n\t"
                    "mov x0, #1\n\t"
-                   "bl " __ASM_NAME("os_set_custom_x18_abi_enabled") "\n\t"
+                   "bl " SET_X18_ABI "\n\t"
                    "mov x4,  x22\n\t"
                    "mov x3,  x21\n\t"
                    "mov x0,  x20\n\t"
@@ -1270,6 +1299,252 @@ static BOOL handle_syscall_fault( struct thread_data *data, ucontext_t *context,
 }
 
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+
+/* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+ * Emulate stores into a W+X host page from code in that same page, or into a write-mixed
+ * 16K host page, using Wine's existing SIGSEGV handler under virtual_mutex. */
+static DWORD64 wx_get_gpr( const ucontext_t *sigcontext, unsigned int reg, BOOL sp )
+{
+    if (reg == 31) return sp ? SP_sig(sigcontext) : 0;
+    if (reg == 29) return FP_sig(sigcontext);
+    if (reg == 30) return LR_sig(sigcontext);
+    return REGn_sig( reg, sigcontext );
+}
+
+static void wx_set_gpr( ucontext_t *sigcontext, unsigned int reg, BOOL sp, DWORD64 val )
+{
+    if (reg == 31) { if (sp) SP_sig(sigcontext) = val; }
+    else if (reg == 29) FP_sig(sigcontext) = val;
+    else if (reg == 30) LR_sig(sigcontext) = val;
+    else REGn_sig( reg, sigcontext ) = val;
+}
+
+static DWORD64 wx_sign_extend( DWORD64 val, unsigned int bits )
+{
+    return (val ^ (1ull << (bits - 1))) - (1ull << (bits - 1));
+}
+
+static DWORD64 wx_atomic_op( unsigned int op, DWORD64 old, DWORD64 val, unsigned int size )
+{
+    unsigned int bits = size * 8;
+    DWORD64 mask = bits == 64 ? ~0ull : (1ull << bits) - 1;
+    INT64 sold = wx_sign_extend( old & mask, bits ), sval = wx_sign_extend( val & mask, bits );
+
+    switch (op)
+    {
+    case 0: return old + val;                          /* ldadd */
+    case 1: return old & ~val;                         /* ldclr */
+    case 2: return old ^ val;                          /* ldeor */
+    case 3: return old | val;                          /* ldset */
+    case 4: return sold > sval ? old : val;            /* ldsmax */
+    case 5: return sold < sval ? old : val;            /* ldsmin */
+    case 6: return (old & mask) > (val & mask) ? old : val;  /* ldumax */
+    case 7: return (old & mask) < (val & mask) ? old : val;  /* ldumin */
+    default: return val;                               /* swp */
+    }
+}
+
+static void wx_store_value( BYTE *dst, const ucontext_t *sigcontext, unsigned int rt, BOOL simd, unsigned int size )
+{
+    if (simd) memcpy( dst, &sigcontext->uc_mcontext->__ns.__v[rt], size );
+    else
+    {
+        DWORD64 val = wx_get_gpr( sigcontext, rt, FALSE );
+        memcpy( dst, &val, size );
+    }
+}
+
+/***********************************************************************
+ *           emulate_wx_store
+ *
+ * Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later).
+ *
+ * Emulate a store into a W+X host page from code in that same page, or into a
+ * write-mixed host page, see virtual_wx_begin_store(). Handles stores, store pairs,
+ * release/exclusive stores, CAS/CASP and LSE atomics.
+ */
+static BOOL emulate_wx_store( ucontext_t *sigcontext, const void *fault_addr )
+{
+    DWORD insn = *(const DWORD *)PC_sig(sigcontext);
+    unsigned int rt = insn & 0x1f, rn = (insn >> 5) & 0x1f, rt2 = 0, rs = 0, size, count = 1, kind = 0;
+    BOOL simd = (insn >> 26) & 1, writeback = FALSE, post = FALSE;
+    DWORD64 base, addr, wb_addr;
+    INT64 offset = 0;
+    BYTE *dst;
+
+    enum { PLAIN, EXCLUSIVE, ATOMIC, CAS, CASP };
+
+    if ((insn & 0x3a000000) == 0x28000000)  /* load/store pair */
+    {
+        unsigned int opc = insn >> 30, idx = (insn >> 23) & 3;
+        if ((insn >> 22) & 1) return FALSE;  /* load */
+        if (simd) { if (opc == 3) return FALSE; size = 4 << opc; }
+        else if (opc == 0) size = 4;
+        else if (opc == 2) size = 8;
+        else return FALSE;
+        offset = wx_sign_extend( (insn >> 15) & 0x7f, 7 ) * size;
+        rt2 = (insn >> 10) & 0x1f;
+        count = 2;
+        if (idx == 1) writeback = post = TRUE;
+        else if (idx == 3) writeback = TRUE;
+    }
+    else if ((insn & 0x3ffffc00) == 0x089ffc00 ||  /* stlr */
+             ((insn & 0x3fe00c00) == 0x19000000))  /* stlur */
+    {
+        size = 1 << (insn >> 30);
+        simd = FALSE;
+        if (insn & 0x10000000) offset = wx_sign_extend( (insn >> 12) & 0x1ff, 9 );
+    }
+    else if ((insn & 0x3fe07c00) == 0x08007c00)  /* stxr/stlxr */
+    {
+        rs = (insn >> 16) & 0x1f;
+        size = 1 << (insn >> 30);
+        simd = FALSE;
+        kind = EXCLUSIVE;
+    }
+    else if ((insn & 0xbfe00000) == 0x88200000)  /* stxp/stlxp */
+    {
+        rs = (insn >> 16) & 0x1f;
+        rt2 = (insn >> 10) & 0x1f;
+        size = (insn & 0x40000000) ? 8 : 4;
+        count = 2;
+        simd = FALSE;
+        kind = EXCLUSIVE;
+    }
+    else if ((insn & 0x3fa07c00) == 0x08a07c00)  /* cas */
+    {
+        rs = (insn >> 16) & 0x1f;
+        size = 1 << (insn >> 30);
+        simd = FALSE;
+        kind = CAS;
+    }
+    else if ((insn & 0xbfa07c00) == 0x08207c00)  /* casp */
+    {
+        rs = (insn >> 16) & 0x1f;
+        if ((rs & 1) || (rt & 1)) return FALSE;
+        rt2 = (rt + 1) & 0x1f;
+        size = (insn & 0x40000000) ? 8 : 4;
+        count = 2;
+        simd = FALSE;
+        kind = CASP;
+    }
+    else if ((insn & 0x3f200c00) == 0x38200000)  /* lse atomics */
+    {
+        if ((insn & 0x8000) && ((insn >> 12) & 7)) return FALSE;  /* only o3=1,opc=0 is swp */
+        rs = (insn >> 16) & 0x1f;
+        size = 1 << (insn >> 30);
+        simd = FALSE;
+        kind = ATOMIC;
+    }
+    else if ((insn & 0x3a000000) == 0x38000000)  /* load/store register */
+    {
+        unsigned int opc = (insn >> 22) & 3, sz = insn >> 30;
+
+        if (simd)
+        {
+            if (opc == 0) size = 1 << sz;
+            else if (opc == 2 && sz == 0) size = 16;
+            else return FALSE;
+        }
+        else
+        {
+            if (opc != 0) return FALSE;
+            size = 1 << sz;
+        }
+
+        if (insn & 0x01000000)  /* unsigned immediate */
+            offset = ((insn >> 10) & 0xfff) * size;
+        else if ((insn & 0x00200c00) == 0x00200800)  /* register offset */
+        {
+            unsigned int option = (insn >> 13) & 7, shift = ((insn >> 12) & 1) ? __builtin_ctz( size ) : 0;
+            DWORD64 rm = wx_get_gpr( sigcontext, (insn >> 16) & 0x1f, FALSE );
+            switch (option)
+            {
+            case 2: rm = (DWORD)rm; break;
+            case 3: case 7: break;
+            case 6: rm = wx_sign_extend( (DWORD)rm, 32 ); break;
+            default: return FALSE;
+            }
+            offset = rm << shift;
+        }
+        else if (!(insn & 0x00200000))  /* unscaled, post/pre-indexed, unprivileged */
+        {
+            offset = wx_sign_extend( (insn >> 12) & 0x1ff, 9 );
+            switch ((insn >> 10) & 3)
+            {
+            case 1: writeback = post = TRUE; break;
+            case 3: writeback = TRUE; break;
+            }
+        }
+        else return FALSE;
+    }
+    else return FALSE;
+
+    base = wx_get_gpr( sigcontext, rn, TRUE );
+    wb_addr = base + offset;
+    addr = post ? base : wb_addr;
+    if (addr + count * size < addr ||
+        (ULONG_PTR)fault_addr < addr || (ULONG_PTR)fault_addr >= addr + count * size)
+        return FALSE;
+    if (!virtual_wx_begin_store( (void *)addr, count * size )) return FALSE;
+
+    dst = (BYTE *)addr;
+    switch (kind)
+    {
+    case PLAIN:
+    case EXCLUSIVE:
+        wx_store_value( dst, sigcontext, rt, simd, size );
+        if (count == 2) wx_store_value( dst + size, sigcontext, rt2, simd, size );
+        /* the page is serialized by virtual_mutex, report exclusive stores as successful */
+        if (kind == EXCLUSIVE) wx_set_gpr( sigcontext, rs, FALSE, 0 );
+        break;
+    case ATOMIC:
+    {
+        unsigned int op = (insn & 0x8000) ? 8 : (insn >> 12) & 7;
+        DWORD64 old = 0, val;
+        memcpy( &old, dst, size );
+        val = wx_atomic_op( op, old, wx_get_gpr( sigcontext, rs, FALSE ), size );
+        memcpy( dst, &val, size );
+        wx_set_gpr( sigcontext, rt, FALSE, old );
+        break;
+    }
+    case CAS:
+    {
+        DWORD64 old = 0, cmp = wx_get_gpr( sigcontext, rs, FALSE );
+        memcpy( &old, dst, size );
+        if (!memcmp( &old, &cmp, size )) wx_store_value( dst, sigcontext, rt, FALSE, size );
+        wx_set_gpr( sigcontext, rs, FALSE, old );
+        break;
+    }
+    case CASP:
+    {
+        unsigned int rs2 = (rs + 1) & 0x1f;
+        DWORD64 old0 = 0, old1 = 0;
+        DWORD64 cmp0 = wx_get_gpr( sigcontext, rs, FALSE );
+        DWORD64 cmp1 = wx_get_gpr( sigcontext, rs2, FALSE );
+        memcpy( &old0, dst, size );
+        memcpy( &old1, dst + size, size );
+        if (!memcmp( &old0, &cmp0, size ) && !memcmp( &old1, &cmp1, size ))
+        {
+            wx_store_value( dst, sigcontext, rt, FALSE, size );
+            wx_store_value( dst + size, sigcontext, rt2, FALSE, size );
+        }
+        wx_set_gpr( sigcontext, rs, FALSE, old0 );
+        wx_set_gpr( sigcontext, rs2, FALSE, old1 );
+        break;
+    }
+    }
+    virtual_wx_end_store( (void *)addr, count * size );
+
+    if (writeback) wx_set_gpr( sigcontext, rn, TRUE, wb_addr );
+    PC_sig(sigcontext) += 4;
+    return TRUE;
+}
+
+#endif /* __APPLE__ && __aarch64__ && UMESHU_GUEST_EXPERIMENTAL */
+
+
 /**********************************************************************
  *		segv_handler
  *
@@ -1301,7 +1576,23 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
         }
 
         if (ESR_ELx_ISS_DABT_WNR(esr))
+        {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+            /* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+             * A store into its own host page can't complete by flipping W^X, and a host page
+             * mixing writable and write-protected executable pages can't be made writable:
+             * emulate the store under virtual_mutex. */
+            if (!(PSTATE_sig( sigcontext ) & 0x10) && !(PC_sig( sigcontext ) & 3) &&
+                (!((PC_sig( sigcontext ) ^ (ULONG_PTR)siginfo->si_addr) & ~(ULONG_PTR)(get_host_page_size() - 1)) ||
+                 virtual_is_write_emulated( siginfo->si_addr )) &&
+                emulate_wx_store( sigcontext, siginfo->si_addr ))
+            {
+                leave_handler( data, sigcontext );
+                return;
+            }
+#endif
             rec.ExceptionInformation[0] = EXCEPTION_WRITE_FAULT;
+        }
         else
             rec.ExceptionInformation[0] = EXCEPTION_READ_FAULT;
         break;
@@ -1312,6 +1603,28 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
     rec.ExceptionInformation[1] = (ULONG_PTR)siginfo->si_addr;
     rec.NumberParameters = 2;
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    /* ARM64EC FEX checks the access before touching guest memory. Its fault
+     * gate encodes the saved register containing the original operand. */
+    if (guest_page_fault_gate && rec.ExceptionInformation[1] - guest_page_fault_gate < 2 * UMESHU_GUEST_SUBPAGE64_TAIL &&
+        !(rec.ExceptionInformation[1] & 7) && rec.ExceptionInformation[0] == EXCEPTION_READ_FAULT &&
+        (*(const DWORD *)PC_sig(sigcontext) & 0xffc0001f) == 0xf940001f)
+    {
+        unsigned int offset = rec.ExceptionInformation[1] - guest_page_fault_gate;
+        UINT_PTR addr = wx_get_gpr( sigcontext, (offset / 8) & 31, FALSE );
+        if (offset & UMESHU_GUEST_SUBPAGE64_TAIL) addr = (addr & ~(UINT_PTR)4095) + 4096;
+        rec.ExceptionInformation[0] = (offset & UMESHU_GUEST_SUBPAGE64_WRITE) ? EXCEPTION_WRITE_FAULT : EXCEPTION_READ_FAULT;
+        rec.ExceptionInformation[1] = addr;
+        rec.ExceptionCode = virtual_handle_guest_page_fault( data, (void *)addr, (void *)SP_sig(sigcontext) );
+        if (!rec.ExceptionCode)
+        {
+            PC_sig(sigcontext) += 4;
+            leave_handler( data, sigcontext );
+            return;
+        }
+    }
+    else
+#endif
     if (!virtual_handle_fault( data, &rec, (void *)SP_sig(sigcontext) ))
     {
         leave_handler( data, sigcontext );
@@ -1772,7 +2085,7 @@ void signal_init_process( TEB *teb )
 void syscall_dispatcher_return_slowpath(void)
 {
 #ifdef __APPLE__
-    os_set_custom_x18_abi_enabled( false );
+    guest_set_thread_abi( false );
 #endif
     raise( SIGUSR2 );
 }
@@ -1947,7 +2260,7 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
                    "stp x6, x7, [sp, #0x30]\n\t"
                    "str x8,     [sp, #0x40]\n\t"
                    "mov x0, xzr\n\t"
-                   "bl " __ASM_NAME("os_set_custom_x18_abi_enabled") "\n\t"
+                   "bl " SET_X18_ABI "\n\t"
                    "ldp x2, x3, [sp, #0x10]\n\t"
                    "ldp x4, x5, [sp, #0x20]\n\t"
                    "ldp x6, x7, [sp, #0x30]\n\t"
@@ -1983,7 +2296,7 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
 #ifdef __APPLE__
                    "mov x21, x0\n\t"
                    "mov x0, #1\n\t"
-                   "bl " __ASM_NAME("os_set_custom_x18_abi_enabled") "\n\t"
+                   "bl " SET_X18_ABI "\n\t"
                    "mov x0, x21\n\t"
 #endif
                    "ldr w16, [sp, #0x10c]\n\t"  /* frame->restore_flags */
@@ -2120,7 +2433,7 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
                    "mov x20, x0\n\t"
                    "mov x21, x16\n\t"
                    "mov x0, xzr\n\t"
-                   "bl " __ASM_NAME("os_set_custom_x18_abi_enabled") "\n\t"
+                   "bl " SET_X18_ABI "\n\t"
                    "mov x16, x21\n\t"
                    "mov x0,  x20\n\t"
 #endif
@@ -2131,7 +2444,7 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
 #ifdef __APPLE__
                    "mov x20, x0\n\t"
                    "mov x0, #1\n\t"
-                   "bl " __ASM_NAME("os_set_custom_x18_abi_enabled") "\n\t"
+                   "bl " SET_X18_ABI "\n\t"
                    "mov x0,  x20\n\t"
                    "ldp x20, x21, [sp, #0xa0]\n\t"
 #endif

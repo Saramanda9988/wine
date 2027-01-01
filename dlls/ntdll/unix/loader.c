@@ -2037,6 +2037,7 @@ static void start_main_thread(void)
 #ifdef __APPLE__
 static void *apple_wine_thread( void *arg )
 {
+    guest_init_thread_abi();
     start_main_thread();
     return NULL;
 }

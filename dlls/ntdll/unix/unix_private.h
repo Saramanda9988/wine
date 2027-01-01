@@ -328,6 +328,11 @@ extern NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_
                                             SIZE_T reserve_size, SIZE_T commit_size, BOOL guard_page );
 extern void virtual_map_user_shared_data(void);
 extern BOOL guest_check_thread_abi(void);
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+extern void guest_init_thread_abi(void);
+#else
+static inline void guest_init_thread_abi(void) {}
+#endif
 extern void *guest_wow_pointer( ULONG address );
 extern void *guest_wow_buffer( ULONG address, SIZE_T size );
 extern ULONG guest_wow_address( const void *address );
@@ -339,7 +344,15 @@ extern ULONG_PTR guest_target_limit( BOOL self );
 extern client_ptr_t guest_target_address( void *ptr, BOOL self );
 extern NTSTATUS guest_memory_apc( const union apc_call *call, union apc_result *result, BOOL self );
 extern void virtual_init_user_shared_data(void);
+extern NTSTATUS virtual_handle_guest_page_fault( struct thread_data *data, void *target, void *stack );
 extern NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack );
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+/* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later) */
+extern UINT_PTR guest_page_fault_gate;
+extern BOOL virtual_wx_begin_store( void *addr, SIZE_T size );
+extern void virtual_wx_end_store( void *addr, SIZE_T size );
+extern BOOL virtual_is_write_emulated( void *addr );
+#endif
 extern unsigned int virtual_locked_server_call( void *req_ptr );
 extern ssize_t virtual_locked_read( int fd, void *addr, size_t size );
 extern ssize_t virtual_locked_pread( int fd, void *addr, size_t size, off_t offset );

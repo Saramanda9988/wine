@@ -1061,6 +1061,11 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
     {
         UINT (WINAPI *get_abi)(void) = RtlFindExportedRoutineByName( module, "__wine_umeshu_fex_guest_abi" );
         if (!get_abi || get_abi() != UMESHU_GUEST_ABI_VERSION) guest_init_failure( "guest_fex_abi" );
+        if (guest_window_active() && wow64_layout.host_page_size != wow64_layout.guest_page_size)
+        {
+            UINT (WINAPI *pages_abi)(void) = RtlFindExportedRoutineByName( module, "__wine_umeshu_fex_subpage_abi" );
+            if (!pages_abi || pages_abi() != UMESHU_GUEST_SUBPAGE_ABI) guest_init_failure( "guest_page_protection" );
+        }
     }
     GET_PTR( BTCpuGetBopCode );
     GET_PTR( BTCpuGetContext );

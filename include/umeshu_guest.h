@@ -35,6 +35,35 @@ typedef struct umeshu_guest_layout_v1
     uint32_t allocation_granularity; /* 65536 */
 } umeshu_guest_layout_v1;
 
+/* Optional native-only query for a 16 KiB host. Each byte describes one
+ * 4 KiB guest page. The owner keeps the table mapped for the process lifetime.
+ * Two inaccessible windows retain the fault offset and read/write intent,
+ * including atomic instructions whose first host access is a read. */
+#define UMESHU_GUEST_SUBPAGE_ABI 0x10001u
+/* Optional 64-bit variant. protections points to one page-table pointer
+ * per 4 GiB, each non-null table contains one byte per 4 KiB. fault_base
+ * lies in a permanently inaccessible page of the private S reservation.
+ * A faulting 8-byte load encodes the original address register and intent. */
+#define UMESHU_GUEST_SUBPAGE64_ABI 0x10002u
+#define UMESHU_GUEST_SUBPAGE64_WRITE 256u
+#define UMESHU_GUEST_SUBPAGE64_TAIL 512u
+#define UMESHU_GUEST_V_READ      0x01u
+#define UMESHU_GUEST_V_WRITE     0x02u
+#define UMESHU_GUEST_V_EXEC      0x04u
+#define UMESHU_GUEST_V_WRITECOPY 0x08u
+#define UMESHU_GUEST_V_GUARD     0x10u
+#define UMESHU_GUEST_V_COMMIT    0x20u
+
+typedef struct umeshu_guest_subpages_v1
+{
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint64_t instance_id;
+    uint64_t generation;
+    uint64_t protections;
+    uint64_t fault_base;
+} umeshu_guest_subpages_v1;
+
 enum umeshu_guest_status
 {
     UMESHU_GUEST_OK = 0,

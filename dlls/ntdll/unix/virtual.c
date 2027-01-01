@@ -70,6 +70,9 @@
 # include <mach/task.h>
 # include <mach/thread_state.h>
 # include <mach/vm_map.h>
+# if defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+#  include <libkern/OSCacheControl.h>
+# endif
 #undef host_page_size
 #endif
 
@@ -96,6 +99,9 @@
 WINE_DEFAULT_DEBUG_CHANNEL(virtual);
 WINE_DECLARE_DEBUG_CHANNEL(module);
 WINE_DECLARE_DEBUG_CHANNEL(mem_areas);
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+WINE_DECLARE_DEBUG_CHANNEL(wx);
+#endif
 
 struct preload_info
 {
@@ -131,6 +137,11 @@ struct file_view
 #define VPROT_GUARD      0x10
 #define VPROT_COMMITTED  0x20
 #define VPROT_WRITEWATCH 0x40
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+/* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+ * executable for Windows, but only run by an emulator: no host PROT_EXEC. */
+#define VPROT_NOEXEC_HOST 0x80
+#endif
 /* per-mapping protection flags */
 #define VPROT_ARM64EC          0x0100  /* view may contain ARM64EC code */
 #define VPROT_SYSTEM           0x0200  /* system view (underlying mmap not under our control) */
@@ -201,6 +212,24 @@ static umeshu_guest_layout_v1 guest_layout;
 static BOOL guest_window_requested, guest_relocated;
 static NTSTATUS map_shared_section( void *address );
 static ULONG_PTR guest_window_base;
+#ifdef _WIN64  /* on 64-bit the page protection bytes use a 2-level table */
+static const size_t pages_vprot_shift = 20;
+static const size_t pages_vprot_mask = (1 << 20) - 1;
+static size_t pages_vprot_size;
+static BYTE **pages_vprot;
+#else  /* on 32-bit we use a simple array with one byte per page */
+static BYTE *pages_vprot;
+#endif
+
+static const BYTE *guest_subpages;
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+UINT_PTR guest_page_fault_gate;
+#else
+#define guest_page_fault_gate 0
+#endif
+C_ASSERT( VPROT_READ == UMESHU_GUEST_V_READ && VPROT_WRITE == UMESHU_GUEST_V_WRITE );
+C_ASSERT( VPROT_EXEC == UMESHU_GUEST_V_EXEC && VPROT_WRITECOPY == UMESHU_GUEST_V_WRITECOPY );
+C_ASSERT( VPROT_COMMITTED == UMESHU_GUEST_V_COMMIT && VPROT_GUARD == UMESHU_GUEST_V_GUARD );
 C_ASSERT( UMESHU_GUEST_SHARED_RESERVATION_SIZE >= 2 * UMESHU_GUEST_FAULT_OFFSET );
 
 BOOL in_guest_window( const void *addr )
@@ -232,6 +261,34 @@ struct _KUSER_SHARED_DATA * CDECL __wine_umeshu_user_shared_data(void)
 
 NTSTATUS CDECL __wine_umeshu_guest_layout( umeshu_guest_layout_v1 *out, UINT size, UINT version )
 {
+    if (version == UMESHU_GUEST_SUBPAGE_ABI || version == UMESHU_GUEST_SUBPAGE64_ABI)
+    {
+        umeshu_guest_subpages_v1 pages;
+        if (!out || size != sizeof(pages)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (!guest_layout.abi_version) return STATUS_DEVICE_NOT_READY;
+        pages = (umeshu_guest_subpages_v1){ version, sizeof(pages), guest_layout.instance_id, guest_layout.generation };
+        if (version == UMESHU_GUEST_SUBPAGE_ABI)
+        {
+            if (!guest_subpages || !guest_layout.base) return STATUS_NOT_SUPPORTED;
+            pages.protections = (UINT_PTR)guest_subpages;
+            pages.fault_base = guest_layout.base + UMESHU_GUEST_WINDOW_SIZE;
+        }
+        else
+        {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+            if (!guest_relocated || guest_layout.guest_bits != 64 || host_page_size != 16384 ||
+                main_image_info.Machine != IMAGE_FILE_MACHINE_AMD64 || !pages_vprot ||
+                ((guest_layout.guest_end - 1) >> 32) >= pages_vprot_size) return STATUS_NOT_SUPPORTED;
+            pages.protections = (UINT_PTR)pages_vprot;
+            pages.fault_base = guest_layout.shared_data + host_page_size;
+            guest_page_fault_gate = pages.fault_base;
+#else
+            return STATUS_NOT_SUPPORTED;
+#endif
+        }
+        memcpy( out, &pages, sizeof(pages) );
+        return STATUS_SUCCESS;
+    }
     if (!out || size != sizeof(*out)) return STATUS_INFO_LENGTH_MISMATCH;
     if (version != UMESHU_GUEST_ABI_VERSION) return STATUS_REVISION_MISMATCH;
     if (!guest_layout.abi_version) return STATUS_DEVICE_NOT_READY;
@@ -371,15 +428,6 @@ static struct list teb_list = LIST_INIT( teb_list );
 # endif
 #endif
 
-#ifdef _WIN64  /* on 64-bit the page protection bytes use a 2-level table */
-static const size_t pages_vprot_shift = 20;
-static const size_t pages_vprot_mask = (1 << 20) - 1;
-static size_t pages_vprot_size;
-static BYTE **pages_vprot;
-#else  /* on 32-bit we use a simple array with one byte per page */
-static BYTE *pages_vprot;
-#endif
-
 static int use_kernel_writewatch;
 #ifdef USE_UFFD_WRITEWATCH
 static int uffd_fd, pagemap_fd;
@@ -435,6 +483,7 @@ static inline BOOL needs_force_exec( const void *addr )
     return force_exec_prot && ((UINT_PTR)addr <= limit_4g - 1 || in_guest_window( addr ));
 }
 
+#if !(defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL)
 /* check if a write or exec fault can be caused by write+exec being disallowed */
 static inline BOOL is_write_exec_fault( const void *addr, BYTE vprot )
 {
@@ -443,6 +492,7 @@ static inline BOOL is_write_exec_fault( const void *addr, BYTE vprot )
     if (vprot & VPROT_EXEC) return TRUE;  /* explicit exec */
     return needs_force_exec( addr ) && (vprot & VPROT_READ); /* forced exec */
 }
+#endif
 
 /* mmap() anonymous memory at a fixed address */
 void *anon_mmap_fixed( void *start, size_t size, int prot, int flags )
@@ -1019,8 +1069,52 @@ static BYTE get_host_page_vprot( const void *addr )
     vprot_ptr = pages_vprot + idx;
 #endif
     for (i = 0; i < host_page_size / page_size; i++) vprot |= vprot_ptr[i];
+    if ((vprot & VPROT_GUARD) && (guest_page_fault_gate || (guest_subpages && in_guest_window( addr ))))
+    {
+        BYTE accessible = 0;
+        /* One guard must not suppress a sibling's access. The JIT consults
+         * the individual bytes, including the guarded page, before each use. */
+        for (i = 0; i < host_page_size / page_size; i++)
+            if ((vprot_ptr[i] & (VPROT_COMMITTED | VPROT_GUARD)) == VPROT_COMMITTED)
+                accessible |= vprot_ptr[i];
+        if (accessible) return accessible;
+    }
     return vprot;
 }
+
+
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+/***********************************************************************
+ *           is_host_page_write_mixed
+ *
+ * Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later).
+ *
+ * Whether the host page holds both writable anonymous pages and executable pages without write
+ * access (e.g. JIT code an emulator write-protected for SMC detection). Such a host page can't
+ * be writable without silently allowing writes to the protected pages: it's kept read-only and
+ * writes to its writable pages are emulated (emulate_wx_store()).
+ */
+static BOOL is_host_page_write_mixed( const void *addr )
+{
+    size_t i, idx = (size_t)ROUND_ADDR( addr, host_page_mask ) >> page_shift;
+    const BYTE *vprot_ptr;
+    BOOL writable = FALSE, readonly = FALSE;
+
+    if (host_page_size == page_size) return FALSE;
+    if ((idx >> pages_vprot_shift) >= pages_vprot_size) return FALSE;
+    if (!pages_vprot[idx >> pages_vprot_shift]) return FALSE;
+    vprot_ptr = pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask);
+    for (i = 0; i < host_page_size / page_size; i++)
+    {
+        if (!(vprot_ptr[i] & VPROT_COMMITTED) || (vprot_ptr[i] & VPROT_GUARD)) continue;
+        if (vprot_ptr[i] & VPROT_WRITE) writable = TRUE;
+        /* only executable pages without write access count (code write-protected for SMC
+         * detection or W^X JITs); plain read-only data stays permissive like other platforms */
+        else if ((vprot_ptr[i] & VPROT_EXEC) && !(vprot_ptr[i] & VPROT_WRITECOPY)) readonly = TRUE;
+    }
+    return writable && readonly;
+}
+#endif
 
 
 /***********************************************************************
@@ -1333,10 +1427,28 @@ static int get_unix_prot( BYTE vprot )
         if (vprot & VPROT_WRITECOPY) prot |= PROT_WRITE | PROT_READ;
         if (vprot & VPROT_EXEC) prot |= PROT_EXEC | PROT_READ;
         if (vprot & VPROT_WRITEWATCH) prot &= ~PROT_WRITE;
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        if (vprot & VPROT_NOEXEC_HOST) prot &= ~PROT_EXEC;
+#endif
     }
     if (!prot) prot = PROT_NONE;
     return prot;
 }
+
+
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+/* Whether the host page requires W^X RX <-> RW flipping on Apple Silicon without MAP_JIT. */
+static inline BOOL is_host_page_wx( const void *addr, BYTE vprot )
+{
+    int unix_prot;
+
+    if (vprot & VPROT_NOEXEC_HOST) return FALSE;
+    unix_prot = get_unix_prot( vprot );
+    if (!(unix_prot & PROT_WRITE)) return FALSE;
+    if (unix_prot & PROT_EXEC) return TRUE;
+    return needs_force_exec( addr ) && (unix_prot & PROT_READ);
+}
+#endif
 
 
 /***********************************************************************
@@ -2269,6 +2381,13 @@ static NTSTATUS get_vprot_flags( DWORD protect, unsigned int *vprot, BOOL image 
  */
 static inline int mprotect_exec( void *base, size_t size, int unix_prot )
 {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    /* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+     * W+X is never granted without MAP_JIT; start executable, virtual_handle_fault() and
+     * emulate_wx_store() flip the host page between RX and RW as needed. */
+    if ((unix_prot & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
+        unix_prot &= ~PROT_WRITE;
+#endif
     if (write_exec_disallowed && (unix_prot & PROT_WRITE))
         return mprotect( base, size, unix_prot & ~PROT_EXEC );
 
@@ -2300,10 +2419,16 @@ static int mprotect_range( void *base, size_t size, BYTE set, BYTE clear )
 
     vprot = get_host_page_vprot( addr );
     prot = get_unix_prot( (vprot & ~clear) | set );
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    if (is_host_page_write_mixed( addr )) prot &= ~PROT_WRITE;
+#endif
     for (count = i = 1; i < size / host_page_size; i++, count++)
     {
         vprot = get_host_page_vprot( addr + count * host_page_size );
         next = get_unix_prot( (vprot & ~clear) | set );
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        if (is_host_page_write_mixed( addr + count * host_page_size )) next &= ~PROT_WRITE;
+#endif
         if (next == prot) continue;
         if (mprotect_exec( addr, count * host_page_size, prot )) return -1;
         addr += count * host_page_size;
@@ -2321,6 +2446,9 @@ static int mprotect_range( void *base, size_t size, BYTE set, BYTE clear )
  */
 static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot )
 {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    vprot |= view->protect & VPROT_NOEXEC_HOST;
+#endif
     if (!use_kernel_writewatch && view->protect & VPROT_WRITEWATCH)
     {
         set_page_vprot_default( base, size, vprot | VPROT_WRITEWATCH );
@@ -2329,7 +2457,14 @@ static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vpr
     }
     else
     {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        /* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+         * ARM64EC code views belong to the x64 emulator's JIT, not to the application. */
+        if (enable_write_exceptions && is_vprot_exec_write( vprot ) && !(view->protect & VPROT_ARM64EC))
+            vprot |= VPROT_WRITEWATCH;
+#else
         if (enable_write_exceptions && is_vprot_exec_write( vprot )) vprot |= VPROT_WRITEWATCH;
+#endif
         else if (use_kernel_writewatch && view->protect & VPROT_WRITEWATCH) vprot &= ~VPROT_WRITEWATCH;
         set_page_vprot( base, size, vprot );
     }
@@ -2392,6 +2527,16 @@ static void update_write_watches( void *base, size_t size, size_t accessed_size 
     set_page_vprot_bits( base, accessed_size, 0, VPROT_WRITEWATCH );
     /* restore page protections on the entire range */
     mprotect_range( base, size, 0, 0 );
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    if (accessed_size)
+    {
+        char *page = ROUND_ADDR( base, host_page_mask );
+        char *end = page + ROUND_SIZE( base, accessed_size, host_page_mask );
+        for (; page < end; page += host_page_size)
+            if (get_unix_prot( get_host_page_vprot( page ) ) & PROT_EXEC)
+                sys_icache_invalidate( page, host_page_size );
+    }
+#endif
 }
 
 
@@ -3466,6 +3611,18 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
 
     TRACE_(module)( "mapping PE file %s at %p-%p\n", debugstr_us(nt_name), ptr, ptr + total_size );
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    /* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+     * x86/x64 code is only ever run by the emulator; not asking the host for PROT_EXEC avoids
+     * W+X host pages when 4K sections share a larger host page. */
+    if ((image_info->machine == IMAGE_FILE_MACHINE_I386 || image_info->machine == IMAGE_FILE_MACHINE_AMD64) &&
+        !image_info->is_hybrid)
+    {
+        view->protect |= VPROT_NOEXEC_HOST;
+        set_page_vprot_bits( ptr, total_size, VPROT_NOEXEC_HOST, 0 );
+    }
+#endif
+
 #ifdef __ANDROID__
     /* Android SELinux W^X (targetSdk >= 29) forbids PROT_EXEC on file-backed
      * mappings under app_data_file. Force pread() into anonymous memory. */
@@ -3759,16 +3916,25 @@ static unsigned int get_mapping_info( HANDLE handle, ACCESS_MASK access, unsigne
  * isolate the free lists even if an adjacent native reservation is extended. */
 static NTSTATUS reserve_guest_window(void)
 {
-    void *reservation = map_anon_area( limit_4g, PROT_NONE, limit_4g - 1 );
+    SIZE_T size = host_page_size == page_size ? limit_4g : 3 * limit_4g;
+    void *reservation = map_anon_area( size, PROT_NONE, limit_4g - 1 );
 
     if (reservation == MAP_FAILED) return STATUS_NO_MEMORY;
-    if (!reservation || is_beyond_limit( reservation, limit_4g, min( host_addr_space_limit, user_space_limit )))
+    if (!reservation || is_beyond_limit( reservation, size, min( host_addr_space_limit, user_space_limit )) ||
+        (size > limit_4g && !alloc_pages_vprot( reservation, limit_4g )))
     {
-        munmap( reservation, limit_4g );
+        munmap( reservation, size );
         return STATUS_NO_MEMORY;
     }
     guest_window_base = (ULONG_PTR)reservation;
-    set_mem_area_state( reservation, limit_4g, AREA_BLOCKED );
+    if (size > limit_4g)
+    {
+        /* A directory covers exactly one aligned guest window. Do not
+         * duplicate or periodically synchronize permissions in the JIT. */
+        assert( (1ull << (pages_vprot_shift + page_shift)) == limit_4g );
+        guest_subpages = pages_vprot[guest_window_base >> page_shift >> pages_vprot_shift];
+    }
+    set_mem_area_state( reservation, size, AREA_BLOCKED );
     set_mem_area_state( (char *)reservation + 0x10000, limit_4g - 0x30000, AREA_RESERVED );
     return STATUS_SUCCESS;
 }
@@ -3787,16 +3953,21 @@ static void prepare_guest_window( USHORT machine )
     unsigned int status;
 
     if (!guest_window_requested || machine != IMAGE_FILE_MACHINE_I386 || guest_window_base) return;
-    if (host_page_size != page_size)
-        guest_failure( STATUS_NOT_SUPPORTED, 0, "guest_page_protection" );
+    if (host_page_size != page_size
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        && !(host_page_size == 16384 && guest_relocated)
+#endif
+        ) guest_failure( STATUS_NOT_SUPPORTED, 0, "guest_page_protection" );
     if ((status = reserve_guest_window())) guest_failure( status, 0, "guest_window_reserve" );
     status = reserve_shared_alias( &alias );
     if (!status) status = map_shared_section( alias->base );
     if (status)
     {
         if (alias) delete_view( alias );
-        set_mem_area_state( (void *)guest_window_base, limit_4g, AREA_FREE );
-        munmap( (void *)guest_window_base, limit_4g );
+        SIZE_T size = guest_subpages ? 3 * limit_4g : limit_4g;
+        set_mem_area_state( (void *)guest_window_base, size, AREA_FREE );
+        munmap( (void *)guest_window_base, size );
+        guest_subpages = NULL;
         guest_window_base = 0;
         guest_failure( status, UMESHU_GUEST_SHARED_ADDRESS, "guest_window_alias" );
     }
@@ -5225,6 +5396,29 @@ static NTSTATUS grow_thread_stack( struct thread_data *data, char *page, struct 
 }
 
 
+/* FEX may reject an access before touching the host page. Consume only
+ * the addressed 4 KiB guard, never an adjacent guard or the fault range. */
+NTSTATUS virtual_handle_guest_page_fault( struct thread_data *data, void *target, void *stack )
+{
+    struct thread_stack_info info;
+    char *page = ROUND_ADDR( target, host_page_mask );
+    NTSTATUS status = STATUS_ACCESS_VIOLATION;
+
+    mutex_lock( &virtual_mutex );
+    if (!is_inside_signal_stack( data, stack ) && (get_page_vprot( target ) & VPROT_GUARD))
+    {
+        if (is_inside_thread_stack( data, page, &info )) status = grow_thread_stack( data, page, &info );
+        else
+        {
+            set_page_vprot_bits( ROUND_ADDR( target, page_mask ), page_size, 0, VPROT_GUARD );
+            mprotect_range( page, host_page_size, 0, 0 );
+            status = STATUS_GUARD_PAGE_VIOLATION;
+        }
+    }
+    mutex_unlock( &virtual_mutex );
+    return status;
+}
+
 /***********************************************************************
  *           virtual_handle_fault
  */
@@ -5236,6 +5430,17 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, 
     char *page = ROUND_ADDR( addr, host_page_mask );
     BYTE vprot;
 
+    if (guest_subpages && (UINT_PTR)addr - guest_window_base - UMESHU_GUEST_WINDOW_SIZE < 2 * UMESHU_GUEST_WINDOW_SIZE)
+    {
+        void *target = (char *)guest_window_base + (ULONG)(UINT_PTR)addr;
+        rec->ExceptionInformation[0] = (UINT_PTR)addr - guest_window_base >= 2 * UMESHU_GUEST_WINDOW_SIZE ?
+                                       EXCEPTION_WRITE_FAULT : EXCEPTION_READ_FAULT;
+        ret = virtual_handle_guest_page_fault( data, target, stack );
+        /* WoW64 FEX must recompute the translated operand after stack growth. */
+        if (!ret) ret = STATUS_ACCESS_VIOLATION;
+        rec->ExceptionCode = ret;
+        return ret;
+    }
     mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
     vprot = get_host_page_vprot( page );
 
@@ -5275,6 +5480,40 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, 
                 mprotect_range( page, host_page_size, 0, 0 );
             }
         }
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        /* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+         * W^X: a W+X host page is mapped RX (see mprotect_exec); flip it to RW for writes from
+         * outside the page when the addressed 4K page is writable and the host page isn't write-mixed. */
+        if (ret != STATUS_IN_PAGE_ERROR)
+        {
+            BYTE host_vprot = get_host_page_vprot( page );
+            BYTE page_vprot = get_page_vprot( addr );
+            BOOL target_writable = (page_vprot & VPROT_COMMITTED) && !(page_vprot & VPROT_GUARD) &&
+                                   (page_vprot & (VPROT_WRITE | VPROT_WRITECOPY));
+            if (target_writable && is_host_page_wx( page, host_vprot ) && !is_host_page_write_mixed( page ))
+            {
+                if (ROUND_ADDR( rec->ExceptionAddress, host_page_mask ) == page)
+                {
+                    if (!(vprot & VPROT_WRITEWATCH))
+                        FIXME_(wx)( "%p: unhandled self-page store at %p (target %p)\n",
+                                    page, rec->ExceptionAddress, addr );
+                }
+                else if (!mprotect( page, host_page_size, PROT_READ | PROT_WRITE ))
+                {
+                    TRACE_(wx)( "%p: RX -> RW for write to %p\n", page, addr );
+                    ret = STATUS_SUCCESS;
+                }
+            }
+            if (ret != STATUS_SUCCESS && (get_unix_prot( host_vprot ) & PROT_WRITE))
+            {
+                if ((vprot & VPROT_WRITEWATCH) ||
+                    (target_writable && is_write_watch_range( page, 1 ) &&
+                     !is_host_page_write_mixed( page ) &&
+                     ROUND_ADDR( rec->ExceptionAddress, host_page_mask ) != page))
+                    ret = STATUS_SUCCESS;
+            }
+        }
+#else
         else if (is_write_exec_fault( page, vprot ))
         {
             mprotect_range( page, host_page_size, 0, VPROT_EXEC );
@@ -5286,19 +5525,129 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, 
             if ((vprot & VPROT_WRITEWATCH) || is_write_watch_range( page, 1 ))
                 ret = STATUS_SUCCESS;
         }
+#endif
     }
     else if (err == EXCEPTION_EXECUTE_FAULT)
     {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        BYTE page_vprot = get_page_vprot( addr );
+        if ((page_vprot & VPROT_COMMITTED) && !(page_vprot & VPROT_GUARD) &&
+            ((page_vprot & VPROT_EXEC) || (needs_force_exec( page ) && (page_vprot & VPROT_READ))) &&
+            (is_host_page_wx( page, vprot ) ||
+             (is_vprot_exec_write( vprot ) && (vprot & VPROT_WRITEWATCH) && !(vprot & VPROT_NOEXEC_HOST))) &&
+            !mprotect( page, host_page_size, PROT_READ | PROT_EXEC ))
+        {
+            /* W^X: page was RW, make it RX again and synchronize instruction cache */
+            TRACE_(wx)( "%p: RW -> RX for exec at %p\n", page, addr );
+            sys_icache_invalidate( page, host_page_size );
+            ret = STATUS_SUCCESS;
+        }
+#else
         if (is_write_exec_fault( page, vprot ))
         {
             mprotect_range( page, host_page_size, 0, VPROT_WRITE | VPROT_WRITECOPY );
             ret = STATUS_SUCCESS;
         }
+#endif
     }
     mutex_unlock( &virtual_mutex );
     rec->ExceptionCode = ret;
     return ret;
 }
+
+
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+
+/***********************************************************************
+ *           virtual_wx_begin_store
+ *
+ * Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later).
+ *
+ * W^X / write-mixed emulation of a store from code in a W+X host page or into a
+ * write-mixed host page. On success the range is temporarily writable and
+ * virtual_mutex is held until virtual_wx_end_store(); all writers to such pages
+ * are serialized by the mutex.
+ */
+BOOL virtual_wx_begin_store( void *addr, SIZE_T size )
+{
+    char *start, *end, *page;
+    BOOL has_wx_or_mixed = FALSE;
+
+    if (!size || (char *)addr + size < (char *)addr) return FALSE;
+    start = ROUND_ADDR( addr, host_page_mask );
+    end = (char *)addr + size;
+
+    mutex_lock( &virtual_mutex );
+    /* the target 4K pages themselves must allow the write */
+    for (page = ROUND_ADDR( addr, page_mask ); page < end; page += page_size)
+    {
+        BYTE vprot = get_page_vprot( page );
+        if (!(vprot & VPROT_COMMITTED) || (vprot & (VPROT_GUARD | VPROT_WRITEWATCH)) ||
+            !(vprot & (VPROT_WRITE | VPROT_WRITECOPY))) goto fail;
+    }
+    /* at least one host page must be kept non-writable (W+X or write-mixed), and any
+     * other host page spanned by an unaligned store must already allow writes */
+    for (page = start; page < end; page += host_page_size)
+    {
+        BYTE vprot = get_host_page_vprot( page );
+        if (is_host_page_wx( page, vprot ) || is_host_page_write_mixed( page ))
+            has_wx_or_mixed = TRUE;
+        else if (!(get_unix_prot( vprot ) & PROT_WRITE))
+            goto fail;
+    }
+    if (!has_wx_or_mixed) goto fail;
+    if (!mprotect( start, ROUND_SIZE( start, end - start, host_page_mask ), PROT_READ | PROT_WRITE ))
+    {
+        TRACE_(wx)( "%p: emulating store of %lu bytes\n", addr, (unsigned long)size );
+        return TRUE;
+    }
+fail:
+    mutex_unlock( &virtual_mutex );
+    return FALSE;
+}
+
+
+/***********************************************************************
+ *           virtual_is_write_emulated
+ *
+ * Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later).
+ *
+ * Whether writes to addr must be emulated because its host page is write-mixed.
+ */
+BOOL virtual_is_write_emulated( void *addr )
+{
+    BOOL ret;
+
+    mutex_lock( &virtual_mutex );
+    ret = is_host_page_write_mixed( addr );
+    if (ret && TRACE_ON(wx))
+    {
+        char *page = ROUND_ADDR( addr, host_page_mask );
+        TRACE_(wx)( "%p: write-mixed host page, vprots %02x %02x %02x %02x\n", page,
+                    get_page_vprot( page ), get_page_vprot( page + page_size ),
+                    get_page_vprot( page + 2 * page_size ), get_page_vprot( page + 3 * page_size ) );
+    }
+    mutex_unlock( &virtual_mutex );
+    return ret;
+}
+
+
+/***********************************************************************
+ *           virtual_wx_end_store
+ *
+ * Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later).
+ */
+void virtual_wx_end_store( void *addr, SIZE_T size )
+{
+    char *start = ROUND_ADDR( addr, host_page_mask );
+    size_t len = ROUND_SIZE( start, (char *)addr + size - start, host_page_mask );
+
+    mprotect_range( start, len, 0, 0 );
+    sys_icache_invalidate( start, len );
+    mutex_unlock( &virtual_mutex );
+}
+
+#endif
 
 
 /***********************************************************************
@@ -5352,6 +5701,29 @@ void *virtual_setup_exception( struct thread_data *data, void *stack_ptr, size_t
 }
 
 
+/* The host can expose several Windows pages through one physical mapping.
+ * Wine's own memory-copy APIs bypass the guest CPU, so validate the actual
+ * Windows pages here as well. Called with virtual_mutex held. */
+static SIZE_T guest_accessible_prefix( const void *base, SIZE_T size, int access )
+{
+    SIZE_T pos = 0;
+    UINT_PTR addr = (UINT_PTR)base;
+
+    if (host_page_size == page_size) return size;
+    if (in_guest_window( base )) size = min( size, UMESHU_GUEST_WINDOW_SIZE - (addr - guest_window_base) );
+    else if (!guest_page_fault_gate) return size;
+    else if (addr >= guest_layout.guest_end) return 0;
+    else size = min( size, guest_layout.guest_end - addr );
+    while (pos < size)
+    {
+        BYTE vprot = get_page_vprot( (const void *)(addr + pos) );
+        if (!(vprot & VPROT_COMMITTED) || (vprot & VPROT_GUARD) ||
+            !(get_unix_prot( vprot & ~VPROT_WRITEWATCH ) & access)) break;
+        pos += min( size - pos, page_size - ((addr + pos) & page_mask) );
+    }
+    return pos;
+}
+
 /***********************************************************************
  *           check_write_access
  *
@@ -5361,7 +5733,12 @@ static NTSTATUS check_write_access( void *base, size_t size, BOOL *has_write_wat
 {
     size_t i;
     char *addr = ROUND_ADDR( base, host_page_mask );
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    BOOL needs_rw = FALSE;
+    char *page, *end = (char *)base + size;
+#endif
 
+    if (guest_accessible_prefix( base, size, PROT_WRITE ) != size) return STATUS_INVALID_USER_BUFFER;
     size = ROUND_SIZE( base, size, host_page_mask );
     for (i = 0; i < size; i += host_page_size)
     {
@@ -5369,7 +5746,31 @@ static NTSTATUS check_write_access( void *base, size_t size, BOOL *has_write_wat
         if (vprot & VPROT_WRITEWATCH) *has_write_watch = TRUE;
         if (!(get_unix_prot( vprot & ~VPROT_WRITEWATCH ) & PROT_WRITE))
             return STATUS_INVALID_USER_BUFFER;
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        if (is_host_page_write_mixed( addr + i ) || is_host_page_wx( addr + i, vprot & ~VPROT_WRITEWATCH ))
+            needs_rw = TRUE;
+#endif
     }
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    if (needs_rw)
+    {
+        /* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+         * Only the accessed 4K pages have to be writable; temporarily open the host pages for
+         * the duration of the kernel/internal write, and let update_write_watches() restore them. */
+        if (end < (char *)base) return STATUS_INVALID_USER_BUFFER;
+        for (page = ROUND_ADDR( base, page_mask ); page < end; page += page_size)
+        {
+            BYTE vprot = get_page_vprot( page );
+            if (!(vprot & VPROT_COMMITTED) || (vprot & VPROT_GUARD) ||
+                !(vprot & (VPROT_WRITE | VPROT_WRITECOPY)))
+                return STATUS_INVALID_USER_BUFFER;
+        }
+        if (size && mprotect( addr, size, PROT_READ | PROT_WRITE ))
+            return STATUS_INVALID_USER_BUFFER;
+        *has_write_watch = TRUE;
+    }
+    else
+#endif
     if (*has_write_watch)
         mprotect_range( addr, size, 0, VPROT_WRITEWATCH );  /* temporarily enable write access */
     return STATUS_SUCCESS;
@@ -5583,7 +5984,8 @@ SIZE_T virtual_uninterrupted_read_memory( const void *addr, void *buffer, SIZE_T
     if (!size) return 0;
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
-    if ((view = find_view( addr, size )))
+    size = guest_accessible_prefix( addr, size, PROT_READ );
+    if (size && (view = find_view( addr, size )))
     {
         if (!(view->protect & VPROT_SYSTEM))
         {
@@ -5668,7 +6070,11 @@ void virtual_enable_write_exceptions( BOOL enable )
     if (!enable_write_exceptions && enable)  /* change all existing views */
     {
         WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+            if (!(view->protect & VPROT_ARM64EC) && set_page_vprot_exec_write_protect( view->base, view->size ))
+#else
             if (set_page_vprot_exec_write_protect( view->base, view->size ))
+#endif
                 mprotect_range( view->base, view->size, 0, 0 );
     }
     enable_write_exceptions = enable;
@@ -7590,6 +7996,13 @@ NTSTATUS WINAPI NtReadVirtualMemory( HANDLE process, const void *addr, void *buf
                 }
             }
         }
+        if (guest_page_fault_gate || (in_guest_window( addr ) && host_page_size != page_size))
+        {
+            sigset_t sigset;
+            server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+            size = guest_accessible_prefix( addr, size, PROT_READ );
+            server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+        }
         __TRY
         {
             memmove( buffer, addr, size );
@@ -7809,6 +8222,39 @@ NTSTATUS WINAPI NtFlushInstructionCache( HANDLE handle, const void *addr, SIZE_T
 {
 #if defined(__x86_64__) || defined(__i386__)
     /* no-op */
+#elif defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    if (handle == GetCurrentProcess())
+    {
+        /* Adapted from MetalSharp-Wine (Copyright (C) 2026 Avery Felts, LGPL-2.1-or-later):
+         * JITs flush after writing code: make W+X host pages executable again now rather than
+         * waiting for the next execute fault (see mprotect_exec). */
+        BOOL flushed_all = FALSE;
+        if (addr && size && size <= 16 * 1024 * 1024 && (ULONG_PTR)addr + size > (ULONG_PTR)addr)
+        {
+            char *page = ROUND_ADDR( addr, host_page_mask ), *end = (char *)addr + size;
+            sigset_t sigset;
+
+            flushed_all = TRUE;
+            server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+            for (; page < end; page += host_page_size)
+            {
+                BYTE vprot = get_host_page_vprot( page );
+                if (is_host_page_wx( page, vprot ) && !is_host_page_write_mixed( page ) &&
+                    !mprotect( page, host_page_size, PROT_READ | PROT_EXEC ))
+                    sys_icache_invalidate( page, host_page_size );
+                else
+                    flushed_all = FALSE;
+            }
+            server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+        }
+        if (addr && size && !flushed_all)
+            sys_icache_invalidate( (void *)addr, size );
+    }
+    else
+    {
+        static int once;
+        if (!once++) FIXME( "%p %p %ld other process not supported\n", handle, addr, size );
+    }
 #elif defined(HAVE___CLEAR_CACHE)
     if (handle == GetCurrentProcess())
     {
