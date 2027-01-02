@@ -748,7 +748,7 @@ static bool amt_from_wg_format_video_mpeg1(AM_MEDIA_TYPE *mt, const struct wg_fo
     uint32_t frame_time;
     DWORD size;
 
-    size = offsetof(MPEG1VIDEOINFO, bSequenceHeader) + format->u.video.codec_data_len;
+    size = max(sizeof(MPEG1VIDEOINFO), offsetof(MPEG1VIDEOINFO, bSequenceHeader) + format->u.video.codec_data_len);
     if (!(video_format = CoTaskMemAlloc(size)))
         return false;
 

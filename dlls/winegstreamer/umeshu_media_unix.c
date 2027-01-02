@@ -2804,6 +2804,74 @@ static NTSTATUS wg_parser_create(void *args)
     return wg_parser_create_impl(args, NULL);
 }
 
+static void cache_mpeg_seq_hdr(struct media_stream *s, const AVPacket *packet);
+
+/* FFmpeg's MPEG-PS demuxer keeps MPEG-1/2 sequence headers (00 00 01 B3)
+ * in-band with par->extradata_size == 0. Probe the initial packets so
+ * MPEG1VIDEOINFO carries the stream's sequence header as Windows' splitter does. */
+static void probe_mpeg_seq_headers(struct media_parser *p)
+{
+    unsigned int i, missing = 0, read_count;
+    AVPacket *packet;
+
+    if (!p->file_size || !p->input.format) return;
+    for (i = 0; i < p->count; ++i)
+    {
+        struct media_stream *s = &p->streams[i];
+        enum AVCodecID id = s->av->codecpar->codec_id;
+        if ((id == AV_CODEC_ID_MPEG1VIDEO || id == AV_CODEC_ID_MPEG2VIDEO) &&
+            !s->codec_format.u.video.codec_data_len)
+            ++missing;
+    }
+    if (!missing || !(packet = av_packet_alloc())) return;
+
+    for (read_count = 0; read_count < 512 && missing && av_read_frame(p->input.format, packet) >= 0; ++read_count)
+    {
+        struct media_stream *s = (unsigned int)packet->stream_index < p->index_count
+                                 ? p->by_index[packet->stream_index] : NULL;
+        if (s && packet->dts != AV_NOPTS_VALUE)
+        {
+            int64_t dts_us = av_rescale_q(packet->dts, s->av->time_base, AV_TIME_BASE_Q);
+            if (p->first_dts == AV_NOPTS_VALUE || dts_us < p->first_dts) p->first_dts = dts_us;
+        }
+        if (s && !s->codec_format.u.video.codec_data_len &&
+            (s->av->codecpar->codec_id == AV_CODEC_ID_MPEG1VIDEO ||
+             s->av->codecpar->codec_id == AV_CODEC_ID_MPEG2VIDEO))
+        {
+            cache_mpeg_seq_hdr(s, packet);
+            if (s->mpeg_seq_hdr && s->mpeg_seq_hdr_len >= 12)
+            {
+                size_t copy_len = min(s->mpeg_seq_hdr_len, sizeof(s->codec_format.u.video.codec_data));
+                s->codec_format.u.video.codec_data_len = (uint32_t)copy_len;
+                memcpy(s->codec_format.u.video.codec_data, s->mpeg_seq_hdr, copy_len);
+                if (p->output_compressed)
+                {
+                    s->current_format.u.video.codec_data_len = (uint32_t)copy_len;
+                    memcpy(s->current_format.u.video.codec_data, s->mpeg_seq_hdr, copy_len);
+                }
+                --missing;
+            }
+        }
+        av_packet_unref(packet);
+    }
+    av_packet_free(&packet);
+
+    if (read_count)
+    {
+        int64_t target = 0;
+        if (p->first_dts != AV_NOPTS_VALUE && p->first_dts < target)
+            target = p->first_dts;
+        if (p->input.format->start_time != AV_NOPTS_VALUE && p->input.format->start_time < target)
+            target = p->input.format->start_time;
+        if (av_seek_frame(p->input.format, -1, target, AVSEEK_FLAG_BACKWARD) < 0)
+        {
+            int64_t fallback = p->input.format->start_time != AV_NOPTS_VALUE ? p->input.format->start_time : 0;
+            if (target == fallback || av_seek_frame(p->input.format, -1, fallback, AVSEEK_FLAG_BACKWARD) < 0)
+                p->at_start = false;
+        }
+    }
+}
+
 static NTSTATUS wg_parser_connect(void *args)
 {
     const struct wg_parser_connect_params *params = args;
@@ -2846,6 +2914,7 @@ static NTSTATUS wg_parser_connect(void *args)
         p->by_index[i] = s;
     }
     if (!p->count) goto fail;
+    probe_mpeg_seq_headers(p);
     status = STATUS_SUCCESS;
     goto done;
 fail:
