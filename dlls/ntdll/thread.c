@@ -50,7 +50,7 @@ NTSTATUS WINAPI __wine_umeshu_guest_layout( umeshu_guest_layout_v1 *out, UINT si
 #ifdef _WIN64
     struct umeshu_guest_query query = { out, size, version };
     if (version != UMESHU_GUEST_ABI_VERSION && version != UMESHU_GUEST_SUBPAGE_ABI &&
-        version != UMESHU_GUEST_SUBPAGE64_ABI)
+        version != UMESHU_GUEST_SUBPAGE64_ABI && version != UMESHU_GUEST_SUBPAGE64_FLAT_ABI)
         return STATUS_REVISION_MISMATCH;
     if (!out || size != (version == UMESHU_GUEST_ABI_VERSION ? sizeof(*out) : sizeof(umeshu_guest_subpages_v1)))
         return STATUS_INFO_LENGTH_MISMATCH;

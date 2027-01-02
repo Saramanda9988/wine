@@ -45,6 +45,10 @@ typedef struct umeshu_guest_layout_v1
  * lies in a permanently inaccessible page of the private S reservation.
  * A faulting 8-byte load encodes the original address register and intent. */
 #define UMESHU_GUEST_SUBPAGE64_ABI 0x10002u
+/* Optional ARM64EC query. protections is a contiguous, process-lifetime
+ * view of the same bytes, indexed by guest address >> 12. Unmapped pages
+ * read as zero. The directory query and its fault encoding remain valid. */
+#define UMESHU_GUEST_SUBPAGE64_FLAT_ABI 0x10003u
 #define UMESHU_GUEST_SUBPAGE64_WRITE 256u
 #define UMESHU_GUEST_SUBPAGE64_TAIL 512u
 #define UMESHU_GUEST_V_READ      0x01u
