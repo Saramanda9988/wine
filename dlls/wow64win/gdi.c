@@ -1820,9 +1820,9 @@ NTSTATUS WINAPI wow64_NtGdiExtCreatePen( UINT *args )
 
 NTSTATUS WINAPI wow64_NtGdiExtCreateRegion( UINT *args )
 {
-    const XFORM *xform = get_ptr( &args );
+    const XFORM *xform = guest_buffer( get_ulong( &args ), sizeof(*xform) );
     DWORD count = get_ulong( &args );
-    const RGNDATA *data = get_ptr( &args );
+    const RGNDATA *data = guest_buffer( get_ulong( &args ), count );
 
     return HandleToUlong( NtGdiExtCreateRegion( xform, count, data ));
 }
@@ -2408,9 +2408,9 @@ NTSTATUS WINAPI wow64_NtGdiGetRealizationInfo( UINT *args )
 
 NTSTATUS WINAPI wow64_NtGdiGetRegionData( UINT *args )
 {
-    HRGN hrgn = get_ptr( &args );
+    HRGN hrgn = get_handle( &args );
     DWORD count = get_ulong( &args );
-    RGNDATA *data = get_ptr( &args );
+    RGNDATA *data = guest_buffer( get_ulong( &args ), count );
 
     return NtGdiGetRegionData( hrgn, count, data );
 }
@@ -2785,7 +2785,7 @@ NTSTATUS WINAPI wow64_NtGdiPtVisible( UINT *args )
 NTSTATUS WINAPI wow64_NtGdiRectInRegion( UINT *args )
 {
     HRGN hrgn = get_handle( &args );
-    const RECT *rect = get_ptr( &args );
+    const RECT *rect = guest_buffer( get_ulong( &args ), sizeof(*rect) );
 
     return NtGdiRectInRegion( hrgn, rect );
 }
