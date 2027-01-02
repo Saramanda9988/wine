@@ -852,6 +852,7 @@ static BOOL present_vk_slot( struct umeshu_vk_window *win, uint64_t epoch, uint6
         ++frame_number;
         w->vk = win;
         w->vk_epoch = epoch;
+        w->gpu_active = TRUE;
     }
 done:
     pthread_mutex_unlock( &mutex );

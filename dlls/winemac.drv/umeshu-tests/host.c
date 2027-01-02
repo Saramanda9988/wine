@@ -185,6 +185,103 @@ static void test_windows(void)
     assert(driver->pProcessEvents( QS_ALLINPUT ));
 }
 
+static void wait_foreground( BOOL expected )
+{
+    int64_t deadline = now_ms() + 3000;
+    while (now_ms() < deadline)
+    {
+        BOOL cur;
+        pthread_mutex_lock( &mutex );
+        cur = foreground;
+        pthread_mutex_unlock( &mutex );
+        if (cur == expected) return;
+        usleep( 1000 );
+    }
+    assert(!"foreground state did not converge");
+}
+
+static void test_lifecycle_and_refresh( const struct window_rects *rects )
+{
+    struct umeshu_lifecycle_cmd_payload bg = {UMESHU_LIFECYCLE_PREPARE_BACKGROUND, 10};
+    struct umeshu_lifecycle_cmd_payload fg = {UMESHU_LIFECYCLE_RESUME_FOREGROUND, 11};
+
+    /* 1. KEY_DOWN(VK_CONTROL) followed by back-to-back KEY_UP(VK_CONTROL) +
+     * PREPARE_BACKGROUND must still deliver KEY_UP even after input_epoch
+     * advances and foreground becomes FALSE. */
+    focused = main_window;
+    send_input( 1, UMESHU_INPUT_KEY_DOWN, VK_CONTROL );
+    drain_input();
+    assert(last_input.type == INPUT_KEYBOARD && last_input.ki.wVk == VK_CONTROL &&
+           !(last_input.ki.dwFlags & KEYEVENTF_KEYUP));
+    key_up_count = 0;
+    last_key_up_vk = 0;
+    send_input( 1, UMESHU_INPUT_KEY_UP, VK_CONTROL );
+    assert(send_packet( peer, UMESHU_MSG_LIFECYCLE_CMD, &bg, sizeof(bg), -1 ));
+    wait_foreground( FALSE );
+    drain_input();
+    assert(key_up_count == 1 && last_key_up_vk == VK_CONTROL);
+    assert(send_packet( peer, UMESHU_MSG_LIFECYCLE_CMD, &fg, sizeof(fg), -1 ));
+    wait_foreground( TRUE );
+    drain_input();
+
+    /* 2. KEY_DOWN(VK_ESCAPE) followed by PREPARE_BACKGROUND without explicit
+     * KEY_UP must synthesize KEY_UP(VK_ESCAPE) on ACTION_BACKGROUND. */
+    send_input( 1, UMESHU_INPUT_KEY_DOWN, VK_ESCAPE );
+    drain_input();
+    assert(last_input.type == INPUT_KEYBOARD && last_input.ki.wVk == VK_ESCAPE &&
+           !(last_input.ki.dwFlags & KEYEVENTF_KEYUP));
+    key_up_count = 0;
+    last_key_up_vk = 0;
+    bg.epoch = 12;
+    assert(send_packet( peer, UMESHU_MSG_LIFECYCLE_CMD, &bg, sizeof(bg), -1 ));
+    wait_foreground( FALSE );
+    drain_input();
+    assert(key_up_count == 1 && last_key_up_vk == VK_ESCAPE);
+    fg.epoch = 13;
+    assert(send_packet( peer, UMESHU_MSG_LIFECYCLE_CMD, &fg, sizeof(fg), -1 ));
+    wait_foreground( TRUE );
+    drain_input();
+
+    /* 3. WM_WINE_FIRST_DRIVER_MSG must call NtUserExposeWindowSurface on a
+     * pure GDI window and NtUserRedrawWindow on a GPU-active window. */
+    focused = other;
+    umeshu_bridge_window_changed( other, rects, WS_VISIBLE | WS_CAPTION );
+    geometry( 1, UMESHU_WINDOW_VISIBLE_PRIMARY );
+    drain_input();
+    assert(!umeshu_bridge_window_is_gpu_active( other ));
+    redraw_count = expose_count = 0;
+    driver->pWindowMessage( other, WM_WINE_FIRST_DRIVER_MSG, 0, 0 );
+    assert(expose_count == 1 && redraw_count == 0);
+    assert(umeshu_macdrv_window_id( other ) == 1);
+    assert(umeshu_bridge_window_is_gpu_active( other ));
+    redraw_count = expose_count = 0;
+    driver->pWindowMessage( other, WM_WINE_FIRST_DRIVER_MSG, 0, 0 );
+    assert(redraw_count == 1 && expose_count == 0);
+    driver->pDestroyWindow( other );
+    geometry( 1, UMESHU_WINDOW_VISIBLE_PRIMARY );
+    focused = main_window;
+    drain_input();
+
+    /* 4. Minimized window receiving RESUME_FOREGROUND must re-focus and post
+     * both WM_SYSCOMMAND(SC_RESTORE) and WM_ACTIVATEAPP(TRUE). */
+    bg.epoch = 14;
+    assert(send_packet( peer, UMESHU_MSG_LIFECYCLE_CMD, &bg, sizeof(bg), -1 ));
+    wait_foreground( FALSE );
+    drain_input();
+    umeshu_bridge_window_changed( main_window, rects, WS_VISIBLE | WS_POPUP | WS_MINIMIZE );
+    focused = NULL;
+    sc_restore_count = activate_app_true_count = 0;
+    fg.epoch = 15;
+    assert(send_packet( peer, UMESHU_MSG_LIFECYCLE_CMD, &fg, sizeof(fg), -1 ));
+    wait_foreground( TRUE );
+    drain_input();
+    assert(focused == main_window && sc_restore_count == 1 && activate_app_true_count == 1);
+    assert(last_post_msg == WM_WINE_FIRST_DRIVER_MSG);
+    umeshu_bridge_window_changed( main_window, rects, WS_VISIBLE | WS_POPUP );
+    geometry( 1, UMESHU_WINDOW_VISIBLE_PRIMARY );
+    drain_input();
+}
+
 int main( int argc, char **argv )
 {
     struct sockaddr_un address = {.sun_family = AF_UNIX};
@@ -235,6 +332,7 @@ int main( int argc, char **argv )
     assert(send_packet( peer, UMESHU_MSG_LIFECYCLE_CMD, &lifecycle, sizeof(lifecycle), -1 ));
     drain_input();
     assert(umeshu_macdrv_window_id( main_window ) == 1);
+    test_lifecycle_and_refresh( &rects );
     lifecycle = (struct umeshu_lifecycle_cmd_payload){UMESHU_LIFECYCLE_REQUEST_SHUTDOWN, 3};
     assert(send_packet( peer, UMESHU_MSG_LIFECYCLE_CMD, &lifecycle, sizeof(lifecycle), -1 ));
     drain_input();

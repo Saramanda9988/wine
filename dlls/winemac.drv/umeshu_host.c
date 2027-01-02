@@ -108,7 +108,11 @@ uint64_t umeshu_macdrv_window_id( void *hwnd )
 
     if (!enabled) return 0;
     pthread_mutex_lock( &mutex );
-    if ((w = presentation_window( hwnd ))) id = window_id( w );
+    if ((w = presentation_window( hwnd )))
+    {
+        w->gpu_active = TRUE;
+        id = window_id( w );
+    }
     pthread_mutex_unlock( &mutex );
     return id;
 }
@@ -132,9 +136,11 @@ int umeshu_macdrv_publish_gl( void *hwnd, int width, int height, const uint32_t 
     if (!bgra || width <= 0 || height <= 0 || stride < (size_t)width * 4 || stride % 4) return FALSE;
     pthread_mutex_lock( &mutex );
     if (!(w = presentation_window( hwnd ))) goto done;
+    w->gpu_active = TRUE;
     frame.window_id = window_id( w );
+    if (!(ok = prepare_buffer( frame.window_id, width, height ))) goto done;
     add_damage( &damage, (RECT){0, 0, width, height} );
-    if (!(ok = prepare_buffer( frame.window_id, width, height ) && reserve_ring_slot( w, &damage ))) goto done;
+    if (!(ok = reserve_ring_slot( w, &damage ))) goto done;
     for (y = 0; y < height; y++)
     {
         const uint32_t *src = bgra + y * (stride / 4);
@@ -279,7 +285,13 @@ static void set_style( HWND hwnd, INT offset, STYLESTRUCT *style )
 
 static LRESULT window_message( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
 {
-    if (msg == WM_WINE_FIRST_DRIVER_MSG) NtUserExposeWindowSurface( hwnd, 0, NULL );
+    if (msg == WM_WINE_FIRST_DRIVER_MSG)
+    {
+        if (umeshu_bridge_window_is_gpu_active( hwnd ))
+            NtUserRedrawWindow( hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN );
+        else
+            NtUserExposeWindowSurface( hwnd, 0, NULL );
+    }
     return 0;
 }
 

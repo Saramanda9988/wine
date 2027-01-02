@@ -1231,6 +1231,10 @@ LRESULT ANDROID_WindowMessage( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
 
             detach_client_surfaces( hwnd );
         }
+        else if (umeshu_bridge_window_is_gpu_active( hwnd ))
+        {
+            NtUserRedrawWindow( hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN );
+        }
         else
         {
             NtUserExposeWindowSurface( hwnd, 0, NULL );

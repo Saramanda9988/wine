@@ -120,6 +120,7 @@ extern int ioctl_set_cursor( int id, int width, int height,
 
 extern BOOL umeshu_bridge_init( const char *path );
 extern BOOL umeshu_bridge_is_active(void);
+extern BOOL umeshu_bridge_window_is_gpu_active( HWND hwnd );
 extern BOOL umeshu_bridge_process_events(void);
 extern void umeshu_bridge_thread_detach(void);
 extern void umeshu_bridge_destroy_window( HWND hwnd );

@@ -167,7 +167,7 @@ struct bridge_window
     HWND hwnd;
     struct gui_queue *queue;
     HWND owner;
-    BOOL minimized, popup, disabled, owner_disabled;
+    BOOL minimized, popup, disabled, owner_disabled, gpu_active;
     struct window_rects rects;
     RECT last_clamped_client;
     struct umeshu_vk_window *vk;
@@ -182,6 +182,8 @@ static BOOL enabled, foreground = TRUE, attached, full_redraw, close_pending;
 static struct umeshu_handshake_ack_payload display;
 static struct umeshu_surface_delivered_payload delivery;
 static uint64_t frame_number, input_epoch;
+static uint32_t held_vks[8];
+static uint8_t held_buttons;
 #define UMESHU_RING_SLOTS 4
 struct damage_region
 {
@@ -260,6 +262,18 @@ static struct bridge_window *find_window( HWND hwnd )
     return NULL;
 }
 
+BOOL umeshu_bridge_window_is_gpu_active( HWND hwnd )
+{
+    struct bridge_window *w;
+    BOOL active;
+
+    pthread_mutex_lock( &mutex );
+    w = find_window( hwnd );
+    active = w && (w->gpu_active || w->vk != NULL);
+    pthread_mutex_unlock( &mutex );
+    return active;
+}
+
 /* The session primary keeps its historical alias. Popup ids must match in
  * geometry, buffer registrations, frame submissions and targeted input. */
 static uint64_t window_id( const struct bridge_window *w )
@@ -333,18 +347,59 @@ static void enqueue( UINT msg, const struct umeshu_input_event_payload *input )
     enqueue_window( w, msg, input );
 }
 
+static void release_held_inputs( HWND hwnd, const RECT *client )
+{
+    static const DWORD up[] = {0, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP};
+    unsigned int vk, b;
+
+    (void)client;
+    for (vk = 1; vk < 256; ++vk)
+    {
+        if (held_vks[vk >> 5] & (1u << (vk & 31)))
+        {
+            INPUT in = {0};
+            held_vks[vk >> 5] &= ~(1u << (vk & 31));
+            in.type = INPUT_KEYBOARD;
+            in.ki.wVk = vk;
+#ifdef __APPLE__
+            in.ki.wScan = NtUserMapVirtualKeyEx( vk, MAPVK_VK_TO_VSC_EX, 0 );
+#else
+            in.ki.wScan = ANDROID_MapVirtualKeyEx( vk, MAPVK_VK_TO_VSC_EX, 0 );
+#endif
+            if (in.ki.wScan & 0xff00) in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+            in.ki.wScan &= 0xff;
+            in.ki.dwFlags |= KEYEVENTF_KEYUP;
+            NtUserSendHardwareInput( 0, 0, &in, 0 );
+        }
+    }
+    for (b = 1; b < ARRAY_SIZE(up); ++b)
+    {
+        if (held_buttons & (1u << b))
+        {
+            INPUT in = {0};
+            held_buttons &= (uint8_t)~(1u << b);
+            in.type = INPUT_MOUSE;
+            in.mi.dwFlags = up[b];
+            NtUserSendHardwareInput( hwnd, 0, &in, 0 );
+        }
+    }
+}
+
 static void inject( HWND hwnd, const RECT *client, const struct umeshu_input_event_payload *e )
 {
     static const DWORD down[] = {0, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_MIDDLEDOWN};
     static const DWORD up[] = {0, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP};
     INPUT in = {0};
     HWND focus = NtUserGetForegroundWindow();
+    BOOL is_release = e->kind == UMESHU_INPUT_KEY_UP || e->kind == UMESHU_INPUT_MOUSE_UP;
 
     /* Keep untargeted broadcasts and cross-window keyboard input restricted to
      * the local foreground window. When foreground is NULL or owned by another
      * process (e.g. explorer.exe or a closed splash/video window), activate the
-     * host-selected target window so input cannot deadlock on lost focus. */
-    if (hwnd != focus)
+     * host-selected target window so input cannot deadlock on lost focus.
+     * Release events always proceed without stealing focus so keys/buttons
+     * cannot get stuck across focus loss or backgrounding. */
+    if (hwnd != focus && !is_release)
     {
         BOOL local;
         if (!e->window_id) return;
@@ -365,6 +420,8 @@ static void inject( HWND hwnd, const RECT *client, const struct umeshu_input_eve
     case UMESHU_INPUT_KEY_DOWN:
     case UMESHU_INPUT_KEY_UP:
         if (!e->code || e->code > 255) return;
+        if (e->kind == UMESHU_INPUT_KEY_DOWN) held_vks[e->code >> 5] |= 1u << (e->code & 31);
+        else held_vks[e->code >> 5] &= ~(1u << (e->code & 31));
         in.type = INPUT_KEYBOARD;
         in.ki.wVk = e->code; /* Win32 VK, not Android KeyEvent.KEYCODE_*. */
 #ifdef __APPLE__
@@ -407,6 +464,8 @@ static void inject( HWND hwnd, const RECT *client, const struct umeshu_input_eve
     case UMESHU_INPUT_MOUSE_DOWN:
     case UMESHU_INPUT_MOUSE_UP:
         if (!e->code || e->code >= ARRAY_SIZE(down)) return;
+        if (e->kind == UMESHU_INPUT_MOUSE_DOWN) held_buttons |= (uint8_t)(1u << e->code);
+        else held_buttons &= (uint8_t)~(1u << e->code);
         in.mi.dwFlags = e->kind == UMESHU_INPUT_MOUSE_DOWN ? down[e->code] : up[e->code];
         break;
     case UMESHU_INPUT_MOUSE_WHEEL:
@@ -504,12 +563,13 @@ BOOL umeshu_bridge_process_events(void)
     {
         RECT client;
         struct bridge_window *w;
-        BOOL valid, minimized;
+        BOOL valid, minimized, is_release;
         next = a->next;
+        is_release = !a->msg && (a->input.kind == UMESHU_INPUT_KEY_UP || a->input.kind == UMESHU_INPUT_MOUSE_UP);
         pthread_mutex_lock( &mutex );
         w = find_window( a->hwnd );
         valid = w && (w == primary || (w->popup && !w->minimized)) &&
-                (a->msg || (!w->disabled && a->epoch == input_epoch && foreground && attached));
+                (a->msg || is_release || (!w->disabled && a->epoch == input_epoch && foreground && attached));
         minimized = valid && w->minimized;
         if (valid) client = w->rects.client;
         pthread_mutex_unlock( &mutex );
@@ -524,7 +584,8 @@ BOOL umeshu_bridge_process_events(void)
             {
                 BOOL active = a->msg == ACTION_FOREGROUND;
                 HWND focus = NtUserGetForegroundWindow();
-                if (active && !minimized && a->hwnd != focus)
+                if (!active) release_held_inputs( a->hwnd, &client );
+                if (active && a->hwnd != focus)
                 {
                     BOOL local;
                     pthread_mutex_lock( &mutex );
@@ -536,13 +597,10 @@ BOOL umeshu_bridge_process_events(void)
                 {
                     if (active && minimized)
                         NtUserPostMessage( a->hwnd, WM_SYSCOMMAND, SC_RESTORE, 0 );
-                    else
-                    {
-                        NtUserPostMessage( a->hwnd, WM_ACTIVATEAPP, active, 0 );
-                        NtUserPostMessage( a->hwnd, WM_NCACTIVATE, active, 0 );
-                        NtUserPostMessage( a->hwnd, WM_ACTIVATE,
-                                           MAKEWPARAM( active ? WA_ACTIVE : WA_INACTIVE, minimized ), 0 );
-                    }
+                    NtUserPostMessage( a->hwnd, WM_ACTIVATEAPP, active, 0 );
+                    NtUserPostMessage( a->hwnd, WM_NCACTIVATE, active, 0 );
+                    NtUserPostMessage( a->hwnd, WM_ACTIVATE,
+                                       MAKEWPARAM( active ? WA_ACTIVE : WA_INACTIVE, minimized ), 0 );
                 }
             }
             else if (a->msg == ACTION_CLOSE)
@@ -643,6 +701,7 @@ static void deactivate_vulkan( struct bridge_window *w )
 {
     if (!w->vk) return;
     w->vk = NULL;
+    w->gpu_active = FALSE;
     full_redraw = TRUE;
     /* Popup AHB frames never set the host's session-wide swapchain flag. */
     if (w != primary) return;
@@ -828,6 +887,11 @@ void umeshu_bridge_thread_detach(void)
     pthread_mutex_lock( &mutex );
     LIST_FOR_EACH_ENTRY_SAFE( w, next, &windows, struct bridge_window, entry )
         if (w->queue == &gui) forget_window( w );
+    if (list_empty( &windows ))
+    {
+        memset( held_vks, 0, sizeof(held_vks) );
+        held_buttons = 0;
+    }
     while ((a = gui.first))
     {
         gui.first = a->next;
@@ -965,7 +1029,8 @@ static void *control_reader( void *unused )
             break;
 #endif
         case UMESHU_MSG_INPUT_EVENT:
-            if (attached && foreground)
+            if ((attached && foreground) || p.input.kind == UMESHU_INPUT_KEY_UP ||
+                p.input.kind == UMESHU_INPUT_MOUSE_UP)
                 enqueue( 0, &p.input );
             break;
         }
