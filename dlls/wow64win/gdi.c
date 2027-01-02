@@ -517,7 +517,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDICheckVidPnExclusiveOwnership( UINT *args )
 
 NTSTATUS WINAPI wow64_NtGdiDdDDICloseAdapter( UINT *args )
 {
-    const D3DKMT_CLOSEADAPTER *desc = get_ptr( &args );
+    const D3DKMT_CLOSEADAPTER *desc = guest_buffer( get_ulong( &args ), sizeof(*desc) );
 
     return NtGdiDdDDICloseAdapter( desc );
 }
@@ -753,19 +753,19 @@ NTSTATUS WINAPI wow64_NtGdiDdDDICreateDCFromMemory( UINT *args )
         ULONG pColorTable;
         ULONG hDc;
         ULONG hBitmap;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
 
     D3DKMT_CREATEDCFROMMEMORY desc;
     NTSTATUS status;
 
     if (!desc32) return STATUS_INVALID_PARAMETER;
-    desc.pMemory = UlongToPtr( desc32->pMemory );
+    desc.pMemory = guest_buffer( desc32->pMemory, (SIZE_T)desc32->Pitch * desc32->Height );
     desc.Format = desc32->Format;
     desc.Width = desc32->Width;
     desc.Height = desc32->Height;
     desc.Pitch = desc32->Pitch;
     desc.hDeviceDc = UlongToHandle( desc32->hDeviceDc );
-    desc.pColorTable = UlongToPtr( desc32->pColorTable );
+    desc.pColorTable = guest_ptr( desc32->pColorTable );
     desc.hDc = UlongToHandle( desc32->hDc );
     desc.hBitmap = UlongToHandle( desc32->hBitmap );
 
@@ -790,7 +790,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDICreateDevice( UINT *args )
         UINT AllocationListSize;
         ULONG pPatchLocationList;
         UINT PatchLocationListSize;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
 
     D3DKMT_CREATEDEVICE desc;
     NTSTATUS status;
@@ -799,11 +799,11 @@ NTSTATUS WINAPI wow64_NtGdiDdDDICreateDevice( UINT *args )
     desc.hAdapter = desc32->hAdapter;
     desc.hDevice = desc32->hDevice;
     desc.Flags = desc32->Flags;
-    desc.pCommandBuffer = UlongToPtr( desc32->pCommandBuffer );
+    desc.pCommandBuffer = guest_buffer( desc32->pCommandBuffer, desc32->CommandBufferSize );
     desc.CommandBufferSize = desc32->CommandBufferSize;
-    desc.pAllocationList = UlongToPtr( desc32->pAllocationList );
+    desc.pAllocationList = guest_buffer( desc32->pAllocationList, desc32->AllocationListSize );
     desc.AllocationListSize = desc32->AllocationListSize;
-    desc.pPatchLocationList = UlongToPtr( desc32->pPatchLocationList );
+    desc.pPatchLocationList = guest_buffer( desc32->pPatchLocationList, desc32->PatchLocationListSize );
     desc.PatchLocationListSize = desc32->PatchLocationListSize;
     if (!(status = NtGdiDdDDICreateDevice( &desc )))
         desc32->hDevice = desc.hDevice;
@@ -908,7 +908,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIDestroyDCFromMemory( UINT *args )
     {
         ULONG hDc;
         ULONG hBitmap;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
     D3DKMT_DESTROYDCFROMMEMORY desc;
 
     if (!desc32) return STATUS_INVALID_PARAMETER;
@@ -920,7 +920,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIDestroyDCFromMemory( UINT *args )
 
 NTSTATUS WINAPI wow64_NtGdiDdDDIDestroyDevice( UINT *args )
 {
-    const D3DKMT_DESTROYDEVICE *desc = get_ptr( &args );
+    const D3DKMT_DESTROYDEVICE *desc = guest_buffer( get_ulong( &args ), sizeof(*desc) );
 
     return NtGdiDdDDIDestroyDevice( desc );
 }
@@ -977,7 +977,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIEscape( UINT *args )
         ULONG              pPrivateDriverData;
         UINT               PrivateDriverDataSize;
         D3DKMT_HANDLE      hContext;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
     D3DKMT_ESCAPE desc;
 
     if (!desc32) return STATUS_INVALID_PARAMETER;
@@ -985,7 +985,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIEscape( UINT *args )
     desc.hDevice = desc32->hDevice;
     desc.Type = desc32->Type;
     desc.Flags = desc32->Flags;
-    desc.pPrivateDriverData = UlongToPtr( desc32->pPrivateDriverData );
+    desc.pPrivateDriverData = guest_buffer( desc32->pPrivateDriverData, desc32->PrivateDriverDataSize );
     desc.PrivateDriverDataSize = desc32->PrivateDriverDataSize;
     desc.hContext = desc32->hContext;
 
@@ -999,12 +999,12 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenAdapterFromDeviceName( UINT *args )
         ULONG pDeviceName;
         D3DKMT_HANDLE hAdapter;
         LUID AdapterLuid;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
     D3DKMT_OPENADAPTERFROMDEVICENAME desc;
     NTSTATUS status;
 
     if (!desc32) return STATUS_INVALID_PARAMETER;
-    desc.pDeviceName = UlongToPtr( desc32->pDeviceName );
+    desc.pDeviceName = guest_ptr( desc32->pDeviceName );
     desc.hAdapter = desc32->hAdapter;
     desc.AdapterLuid = desc32->AdapterLuid;
 
@@ -1024,7 +1024,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenAdapterFromHdc( UINT *args )
         D3DKMT_HANDLE hAdapter;
         LUID AdapterLuid;
         D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
 
     D3DKMT_OPENADAPTERFROMHDC desc;
     NTSTATUS status;
@@ -1046,7 +1046,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenAdapterFromHdc( UINT *args )
 
 NTSTATUS WINAPI wow64_NtGdiDdDDIOpenAdapterFromLuid( UINT *args )
 {
-    D3DKMT_OPENADAPTERFROMLUID *desc = get_ptr( &args );
+    D3DKMT_OPENADAPTERFROMLUID *desc = guest_buffer( get_ulong( &args ), sizeof(*desc) );
 
     return NtGdiDdDDIOpenAdapterFromLuid( desc );
 }
@@ -1413,14 +1413,14 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIQueryAdapterInfo( UINT *args )
         KMTQUERYADAPTERINFOTYPE Type;
         ULONG                   pPrivateDriverData;
         UINT                    PrivateDriverDataSize;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
     D3DKMT_QUERYADAPTERINFO desc;
 
     if (!desc32) return STATUS_INVALID_PARAMETER;
 
     desc.hAdapter = desc32->hAdapter;
     desc.Type = desc32->Type;
-    desc.pPrivateDriverData = UlongToPtr( desc32->pPrivateDriverData );
+    desc.pPrivateDriverData = guest_buffer( desc32->pPrivateDriverData, desc32->PrivateDriverDataSize );
     desc.PrivateDriverDataSize = desc32->PrivateDriverDataSize;
 
     return NtGdiDdDDIQueryAdapterInfo( &desc );
@@ -1505,7 +1505,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIQueryVideoMemoryInfo( UINT *args )
         UINT64                      CurrentReservation;
         UINT64                      AvailableForReservation;
         UINT                        PhysicalAdapterIndex;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
     D3DKMT_QUERYVIDEOMEMORYINFO desc;
     NTSTATUS status;
 
@@ -1574,13 +1574,17 @@ NTSTATUS WINAPI wow64_NtGdiDdDDISetVidPnSourceOwner( UINT *args )
         ULONG pType;
         ULONG pVidPnSourceId;
         UINT VidPnSourceCount;
-    } *desc32 = get_ptr( &args );
+    } *desc32 = guest_buffer( get_ulong( &args ), sizeof(*desc32) );
     D3DKMT_SETVIDPNSOURCEOWNER desc;
 
     if (!desc32) return STATUS_INVALID_PARAMETER;
     desc.hDevice = desc32->hDevice;
-    desc.pType = UlongToPtr( desc32->pType );
-    desc.pVidPnSourceId = UlongToPtr( desc32->pVidPnSourceId );
+    desc.pType = desc32->VidPnSourceCount
+        ? guest_buffer( desc32->pType, (SIZE_T)desc32->VidPnSourceCount * sizeof(*desc.pType) )
+        : NULL;
+    desc.pVidPnSourceId = desc32->VidPnSourceCount
+        ? guest_buffer( desc32->pVidPnSourceId, (SIZE_T)desc32->VidPnSourceCount * sizeof(*desc.pVidPnSourceId) )
+        : NULL;
     desc.VidPnSourceCount = desc32->VidPnSourceCount;
 
     return NtGdiDdDDISetVidPnSourceOwner( &desc );
@@ -2176,7 +2180,7 @@ NTSTATUS WINAPI wow64_NtGdiGetDeviceCaps( UINT *args )
 NTSTATUS WINAPI wow64_NtGdiGetDeviceGammaRamp( UINT *args )
 {
     HDC hdc = get_handle( &args );
-    void *ptr = get_ptr( &args );
+    void *ptr = guest_buffer( get_ulong( &args ), 3 * 256 * sizeof(WORD) );
 
     return NtGdiGetDeviceGammaRamp( hdc, ptr );
 }
@@ -2959,7 +2963,7 @@ NTSTATUS WINAPI wow64_NtGdiSetDIBitsToDeviceInternal( UINT *args )
 NTSTATUS WINAPI wow64_NtGdiSetDeviceGammaRamp( UINT *args )
 {
     HDC hdc = get_handle( &args );
-    void *ptr = get_ptr( &args );
+    void *ptr = guest_buffer( get_ulong( &args ), 3 * 256 * sizeof(WORD) );
 
     return NtGdiSetDeviceGammaRamp( hdc, ptr );
 }

@@ -24,6 +24,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "ntuser.h"
+#include "ddk/d3dkmthk.h"
 #include "shellapi.h"
 #include "shlobj.h"
 #include "wow64win_private.h"
@@ -1682,14 +1683,19 @@ NTSTATUS WINAPI wow64_NtUserBuildHwndList( UINT *args )
     BOOL non_immersive = get_ulong( &args );
     ULONG thread_id = get_ulong( &args );
     ULONG count = get_ulong( &args );
-    UINT32 *buffer32 = get_ptr( &args );
-    ULONG *size = get_ptr( &args );
+    ULONG buffer_guest = get_ulong( &args );
+    ULONG *size = guest_buffer( get_ulong( &args ), sizeof(*size) );
+    UINT32 *buffer32;
 
-    HWND *buffer;
+    HWND *buffer = NULL;
     ULONG i;
     NTSTATUS status;
 
-    if (!(buffer = Wow64AllocateTemp( count * sizeof(*buffer) ))) return STATUS_NO_MEMORY;
+    if (!size) return STATUS_INVALID_PARAMETER;
+    if (count > MAXDWORD / sizeof(*buffer)) return STATUS_NO_MEMORY;
+    buffer32 = count ? guest_buffer( buffer_guest, (SIZE_T)count * sizeof(*buffer32) ) : NULL;
+    if (count && !buffer32) return STATUS_ACCESS_VIOLATION;
+    if (count && !(buffer = Wow64AllocateTemp( count * sizeof(*buffer) ))) return STATUS_NO_MEMORY;
 
     if ((status = NtUserBuildHwndList( desktop, hwnd, children, non_immersive,
                                        thread_id, count, buffer, size )))
@@ -1901,6 +1907,8 @@ NTSTATUS WINAPI wow64_NtUserCallOneParam( UINT *args )
             arg = (ULONG_PTR)guest_buffer( arg, 256 );
             break;
         case NtUserCallOneParam_D3DKMTOpenAdapterFromGdiDisplayName:
+            arg = (ULONG_PTR)guest_buffer( arg, sizeof(D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME) );
+            break;
         case NtUserCallOneParam_EnableThunkLock:
             return unsupported_guest_call( __func__ );
         default:
@@ -2010,7 +2018,7 @@ NTSTATUS WINAPI wow64_NtUserChildWindowFromPointEx( UINT *args )
 
 NTSTATUS WINAPI wow64_NtUserClipCursor( UINT *args )
 {
-    const RECT *rect = get_ptr( &args );
+    const RECT *rect = guest_buffer( get_ulong( &args ), sizeof(*rect) );
 
     return NtUserClipCursor( rect );
 }
@@ -2374,7 +2382,7 @@ NTSTATUS WINAPI wow64_NtUserEnumDisplayDevices( UINT *args )
 {
     UNICODE_STRING32 *device32 = get_ptr( &args );
     DWORD index = get_ulong( &args );
-    DISPLAY_DEVICEW *info = get_ptr( &args );
+    DISPLAY_DEVICEW *info = guest_buffer( get_ulong( &args ), sizeof(*info) );
     DWORD flags = get_ulong( &args );
 
     UNICODE_STRING device;
@@ -4487,18 +4495,20 @@ NTSTATUS WINAPI wow64_NtUserSelectPalette( UINT *args )
 NTSTATUS WINAPI wow64_NtUserSendInput( UINT *args )
 {
     UINT count = get_ulong( &args );
-    INPUT32 *inputs32 = get_ptr( &args );
+    ULONG inputs_guest = get_ulong( &args );
     int size = get_ulong( &args );
+    INPUT32 *inputs32;
 
     INPUT *inputs = NULL;
     unsigned int i;
 
-    if (size != sizeof(*inputs32) || !count)
+    if (size != sizeof(*inputs32) || !count || count > MAXDWORD / sizeof(*inputs))
     {
         set_last_error32( ERROR_INVALID_PARAMETER );
         return 0;
     }
 
+    inputs32 = guest_buffer( inputs_guest, (SIZE_T)count * sizeof(*inputs32) );
     if (!inputs32)
     {
         set_last_error32( ERROR_NOACCESS );
@@ -5083,11 +5093,89 @@ NTSTATUS WINAPI wow64_NtUserSwitchDesktop( UINT *args )
     return NtUserSwitchDesktop( handle );
 }
 
+static void *spi_ptr_32to64( UINT action, ULONG ptr32 )
+{
+    switch (action)
+    {
+    case SPI_SETDESKWALLPAPER:
+        return ptr32 == (ULONG)(ULONG_PTR)SETWALLPAPER_DEFAULT ? SETWALLPAPER_DEFAULT : guest_ptr( ptr32 );
+    case SPI_SETBEEP:
+    case SPI_SETBORDER:
+    case SPI_SETKEYBOARDSPEED:
+    case SPI_SETSCREENSAVETIMEOUT:
+    case SPI_SETSCREENSAVEACTIVE:
+    case SPI_SETGRIDGRANULARITY:
+    case SPI_SETKEYBOARDDELAY:
+    case SPI_SETICONTITLEWRAP:
+    case SPI_SETMENUDROPALIGNMENT:
+    case SPI_SETDOUBLECLKWIDTH:
+    case SPI_SETDOUBLECLKHEIGHT:
+    case SPI_SETDOUBLECLICKTIME:
+    case SPI_SETMOUSEBUTTONSWAP:
+    case SPI_SETFASTTASKSWITCH:
+    case SPI_SETDRAGFULLWINDOWS:
+    case SPI_SETSHOWSOUNDS:
+    case SPI_SETKEYBOARDPREF:
+    case SPI_SETSCREENREADER:
+    case SPI_SETFONTSMOOTHING:
+    case SPI_SETDRAGWIDTH:
+    case SPI_SETDRAGHEIGHT:
+    case SPI_SETLOWPOWERACTIVE:
+    case SPI_SETPOWEROFFACTIVE:
+    case SPI_SETMOUSETRAILS:
+    case SPI_SETSNAPTODEFBUTTON:
+    case SPI_SETSCREENSAVERRUNNING:
+    case SPI_SETMOUSEHOVERWIDTH:
+    case SPI_SETMOUSEHOVERHEIGHT:
+    case SPI_SETMOUSEHOVERTIME:
+    case SPI_SETWHEELSCROLLLINES:
+    case SPI_SETWHEELSCROLLCHARS:
+    case SPI_SETMENUSHOWDELAY:
+    case SPI_SETMOUSESPEED:
+    case SPI_SETACTIVEWINDOWTRACKING:
+    case SPI_SETMENUANIMATION:
+    case SPI_SETCOMBOBOXANIMATION:
+    case SPI_SETLISTBOXSMOOTHSCROLLING:
+    case SPI_SETGRADIENTCAPTIONS:
+    case SPI_SETKEYBOARDCUES:
+    case SPI_SETACTIVEWNDTRKZORDER:
+    case SPI_SETHOTTRACKING:
+    case SPI_SETMENUFADE:
+    case SPI_SETSELECTIONFADE:
+    case SPI_SETTOOLTIPANIMATION:
+    case SPI_SETTOOLTIPFADE:
+    case SPI_SETCURSORSHADOW:
+    case SPI_SETMOUSESONAR:
+    case SPI_SETMOUSECLICKLOCK:
+    case SPI_SETMOUSEVANISH:
+    case SPI_SETFLATMENU:
+    case SPI_SETDROPSHADOW:
+    case SPI_SETUIEFFECTS:
+    case SPI_SETDISABLEOVERLAPPEDCONTENT:
+    case SPI_SETCLIENTAREAANIMATION:
+    case SPI_SETCLEARTYPE:
+    case SPI_SETSPEECHRECOGNITION:
+    case SPI_SETFOREGROUNDLOCKTIMEOUT:
+    case SPI_SETFOREGROUNDFLASHCOUNT:
+    case SPI_SETCARETWIDTH:
+    case SPI_SETMOUSECLICKLOCKTIME:
+    case SPI_SETFONTSMOOTHINGTYPE:
+    case SPI_SETFONTSMOOTHINGCONTRAST:
+    case SPI_SETFOCUSBORDERWIDTH:
+    case SPI_SETFOCUSBORDERHEIGHT:
+    case SPI_SETFONTSMOOTHINGORIENTATION:
+    case SPI_SETAUDIODESCRIPTION:
+        return ULongToPtr( ptr32 );
+    default:
+        return guest_ptr( ptr32 );
+    }
+}
+
 NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
 {
     UINT action = get_ulong( &args );
     UINT val = get_ulong( &args );
-    void *ptr = get_ptr( &args );
+    void *ptr = spi_ptr_32to64( action, get_ulong( &args ) );
     UINT winini = get_ulong( &args );
 
     switch (action)
@@ -5111,8 +5199,8 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
             keys.cbSize = sizeof(keys);
             if (!NtUserSystemParametersInfo( action, val, &keys, winini )) return FALSE;
             keys32->dwFlags = keys.dwFlags;
-            keys32->lpszActivePort = PtrToUlong( keys.lpszActivePort );
-            keys32->lpszPort = PtrToUlong( keys.lpszPort );
+            keys32->lpszActivePort = guest_addr( keys.lpszActivePort );
+            keys32->lpszPort = guest_addr( keys.lpszPort );
             keys32->iBaudRate = keys.iBaudRate;
             keys32->iPortState = keys.iPortState;
             keys32->iActive = keys.iActive;
@@ -5152,7 +5240,7 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
             entry32->iFSGrafEffectColor = entry.iFSGrafEffectColor;
             entry32->iWindowsEffect = entry.iWindowsEffect;
             entry32->iWindowsEffectMSec = entry.iWindowsEffectMSec;
-            entry32->lpszWindowsEffectDLL = PtrToUlong( entry.lpszWindowsEffectDLL );
+            entry32->lpszWindowsEffectDLL = guest_addr( entry.lpszWindowsEffectDLL );
             entry32->iWindowsEffectOrdinal = entry.iWindowsEffectOrdinal;
             return TRUE;
         }
@@ -5173,7 +5261,7 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
             info.cbSize = sizeof(info);
             if (!NtUserSystemParametersInfo( action, val, &info, winini )) return FALSE;
             info32->dwFlags = info.dwFlags;
-            info32->lpszDefaultScheme = PtrToUlong( info.lpszDefaultScheme );
+            info32->lpszDefaultScheme = guest_addr( info.lpszDefaultScheme );
             return TRUE;
         }
         break;
@@ -5197,7 +5285,7 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfoForDpi( UINT *args )
 {
     UINT action = get_ulong( &args );
     UINT val = get_ulong( &args );
-    void *ptr = get_ptr( &args );
+    void *ptr = spi_ptr_32to64( action, get_ulong( &args ) );
     UINT winini = get_ulong( &args );
     UINT dpi = get_ulong( &args );
 
@@ -5331,11 +5419,11 @@ NTSTATUS WINAPI wow64_NtUserTrackMouseEvent( UINT *args )
         DWORD  dwFlags;
         UINT32 hwndTrack;
         DWORD  dwHoverTime;
-    } *info32 = get_ptr( &args );
+    } *info32 = guest_buffer( get_ulong( &args ), sizeof(*info32) );
     TRACKMOUSEEVENT info;
     BOOL ret;
 
-    if (info32->cbSize != sizeof(*info32))
+    if (!info32 || info32->cbSize != sizeof(*info32))
     {
         set_last_error32( ERROR_INVALID_PARAMETER );
         return FALSE;
