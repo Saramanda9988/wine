@@ -1555,6 +1555,7 @@ void init_guest_callbacks(void)
         switch (i)
         {
         case NtUserCallWinProc:
+        case NtUserCallWindowsHook:
         case NtUserCallEnumDisplayMonitor:
         case NtUserCopyImage:
         case NtUserDrawNonClientButton:
@@ -1860,6 +1861,7 @@ NTSTATUS WINAPI wow64_NtUserCallMsgFilter( UINT *args )
     MSG msg;
     BOOL ret;
 
+    if (!msg32) return FALSE;
     ret = NtUserCallMsgFilter( msg_32to64( &msg, msg32 ), code );
     msg_64to32( &msg, msg32 );
     return ret;
@@ -5007,16 +5009,22 @@ NTSTATUS WINAPI wow64_NtUserSetWindowWord( UINT *args )
 
 NTSTATUS WINAPI wow64_NtUserSetWindowsHookEx( UINT *args )
 {
-    HINSTANCE inst = get_ptr( &args );
+    HINSTANCE inst = ULongToPtr( get_ulong( &args ) );
     UNICODE_STRING32 *module32 = get_ptr( &args );
     DWORD tid = get_ulong( &args );
     INT id = get_ulong( &args );
-    HOOKPROC proc = get_ptr( &args );
+    HOOKPROC proc = ULongToPtr( get_ulong( &args ) );
     BOOL ansi = get_ulong( &args );
     UNICODE_STRING module;
     HHOOK ret;
 
-    ret = NtUserSetWindowsHookEx( inst, unicode_str_32to64( &module, module32 ),
+    unicode_str_32to64( &module, module32 );
+    if (inst && (!module32 || (module32->Length && !module.Buffer)))
+    {
+        RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
+        return 0;
+    }
+    ret = NtUserSetWindowsHookEx( inst, module32 ? &module : NULL,
                                   tid, id, proc, ansi );
     return HandleToUlong( ret );
 }
@@ -5386,7 +5394,7 @@ NTSTATUS WINAPI wow64_NtUserUnhookWinEvent( UINT *args )
 NTSTATUS WINAPI wow64_NtUserUnhookWindowsHook( UINT *args )
 {
     INT id = get_ulong( &args );
-    HOOKPROC proc = get_ptr( &args );
+    HOOKPROC proc = ULongToPtr( get_ulong( &args ) );
 
     return NtUserUnhookWindowsHook( id, proc );
 }
