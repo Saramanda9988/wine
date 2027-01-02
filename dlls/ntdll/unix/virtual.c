@@ -224,6 +224,8 @@ static BYTE *pages_vprot;
 static const BYTE *guest_subpages;
 #if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
 UINT_PTR guest_page_fault_gate;
+static BYTE *guest_flat_vprot;
+static void prepare_flat_vprot(void);
 #else
 #define guest_page_fault_gate 0
 #endif
@@ -261,7 +263,8 @@ struct _KUSER_SHARED_DATA * CDECL __wine_umeshu_user_shared_data(void)
 
 NTSTATUS CDECL __wine_umeshu_guest_layout( umeshu_guest_layout_v1 *out, UINT size, UINT version )
 {
-    if (version == UMESHU_GUEST_SUBPAGE_ABI || version == UMESHU_GUEST_SUBPAGE64_ABI)
+    if (version == UMESHU_GUEST_SUBPAGE_ABI || version == UMESHU_GUEST_SUBPAGE64_ABI ||
+        version == UMESHU_GUEST_SUBPAGE64_FLAT_ABI)
     {
         umeshu_guest_subpages_v1 pages;
         if (!out || size != sizeof(pages)) return STATUS_INFO_LENGTH_MISMATCH;
@@ -279,7 +282,12 @@ NTSTATUS CDECL __wine_umeshu_guest_layout( umeshu_guest_layout_v1 *out, UINT siz
             if (!guest_relocated || guest_layout.guest_bits != 64 || host_page_size != 16384 ||
                 main_image_info.Machine != IMAGE_FILE_MACHINE_AMD64 || !pages_vprot ||
                 ((guest_layout.guest_end - 1) >> 32) >= pages_vprot_size) return STATUS_NOT_SUPPORTED;
-            pages.protections = (UINT_PTR)pages_vprot;
+            if (version == UMESHU_GUEST_SUBPAGE64_FLAT_ABI)
+            {
+                if (!guest_flat_vprot) return STATUS_NOT_SUPPORTED;
+                pages.protections = (UINT_PTR)guest_flat_vprot;
+            }
+            else pages.protections = (UINT_PTR)pages_vprot;
             pages.fault_base = guest_layout.shared_data + host_page_size;
             guest_page_fault_gate = pages.fault_base;
 #else
@@ -395,6 +403,10 @@ static void publish_guest_layout(void)
         flags |= UMESHU_DIAG_GUEST_WINDOW;
     }
     if (umeshu_guest_validate( &layout )) guest_failure( STATUS_REVISION_MISMATCH, 0, "guest_abi" );
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+    if (guest_relocated && host_page_size == 16384 && main_image_info.Machine == IMAGE_FILE_MACHINE_AMD64)
+        prepare_flat_vprot();
+#endif
     guest_layout = layout;
     if (guest_relocated || guest_window_requested)
         umeshu_diagnostic_send( UMESHU_DIAG_GUEST_LAYOUT, host_page_size, flags, "ntdll", "active" );
@@ -510,6 +522,41 @@ void *anon_mmap_alloc( size_t size, int prot )
 
     return mmap( NULL, size, prot, MAP_PRIVATE | MAP_ANON, -1, 0 );
 }
+
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+/* Called once during first TEB setup, before any PE code may observe the
+ * directory. Preserve the loader's existing entries. Subsequent directories
+ * point into the same anonymous mapping as the translator, so page protection
+ * changes never need a second store or a translation cache invalidation. */
+static void prepare_flat_vprot(void)
+{
+    const size_t chunk = pages_vprot_mask + 1;
+    const size_t size = pages_vprot_size * chunk;
+    const size_t alignment = UMESHU_GUEST_WINDOW_SIZE;
+    BYTE *mapping, *base;
+    size_t i, prefix;
+
+    if (guest_flat_vprot) return;
+    /* A 4 GiB boundary lets the JIT materialize the base with a single
+     * MOVZ. Return the padding immediately. The remaining 32 GiB demand
+     * zero range costs physical memory only for populated host pages. */
+    mapping = anon_mmap_alloc( size + alignment, PROT_READ | PROT_WRITE );
+    if (mapping == MAP_FAILED) return; /* retain the sparse directory ABI */
+    prefix = -(UINT_PTR)mapping & (alignment - 1);
+    base = mapping + prefix;
+    if (prefix) munmap( mapping, prefix );
+    munmap( base + size, alignment - prefix );
+
+    for (i = 0; i < pages_vprot_size; ++i)
+    {
+        BYTE *old = pages_vprot[i];
+        if (!old) continue;
+        pages_vprot[i] = memcpy( base + i * chunk, old, chunk );
+        munmap( old, chunk );
+    }
+    guest_flat_vprot = base;
+}
+#endif
 
 static inline UINT_PTR make_mem_area( void *base, enum area_state state )
 {
@@ -1322,6 +1369,13 @@ static BOOL alloc_pages_vprot( const void *addr, size_t size )
     for (i = idx >> pages_vprot_shift; i < (end + pages_vprot_mask) >> pages_vprot_shift; i++)
     {
         if (pages_vprot[i]) continue;
+#if defined(__APPLE__) && defined(__aarch64__) && defined(UMESHU_GUEST_EXPERIMENTAL) && UMESHU_GUEST_EXPERIMENTAL
+        if (guest_flat_vprot)
+        {
+            pages_vprot[i] = guest_flat_vprot + (i << pages_vprot_shift);
+            continue;
+        }
+#endif
         if ((ptr = anon_mmap_alloc( pages_vprot_mask + 1, PROT_READ | PROT_WRITE )) == MAP_FAILED)
         {
             ERR( "anon mmap error %s for vprot table, size %08lx\n", strerror(errno), pages_vprot_mask + 1 );
