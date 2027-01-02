@@ -461,36 +461,6 @@ char *get_alternate_wineloader( WORD machine )
 }
 
 
-#if defined(__APPLE__) && defined(__aarch64__) && !defined(HAVE_WINE_PRELOADER)
-/* A 4K request can cause macOS to kill an unentitled loader at exec time.
- * Only an explicitly configured, entitled loader may request it. Otherwise
- * virtual.c uses the host page size reported by sysconf. */
-static BOOL use_4k_pages(void)
-{
-    const char *opt = getenv( "UMESHU_WINE_4K_PAGES" );
-    CFTypeRef (*create_task)(CFAllocatorRef);
-    CFTypeRef (*copy_entitlement)(CFTypeRef, CFStringRef, CFErrorRef *);
-    CFTypeRef task, value;
-    BOOL allowed = FALSE;
-    void *security;
-
-    if (!opt || strcmp( opt, "1" )) return FALSE;
-    security = dlopen( "/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY | RTLD_LOCAL );
-    if (!security) return FALSE;
-    create_task = dlsym( security, "SecTaskCreateFromSelf" );
-    copy_entitlement = dlsym( security, "SecTaskCopyValueForEntitlement" );
-    if (create_task && copy_entitlement && (task = create_task( NULL )))
-    {
-        value = copy_entitlement( task, CFSTR("com.apple.developer.cross-architecture-support"), NULL );
-        allowed = value == kCFBooleanTrue;
-        if (value) CFRelease( value );
-        CFRelease( task );
-    }
-    dlclose( security );
-    return allowed;
-}
-#endif
-
 static void preloader_exec( char **argv )
 {
 #ifdef HAVE_WINE_PRELOADER
@@ -508,14 +478,9 @@ static void preloader_exec( char **argv )
     free( argv[0] );
 #elif defined(__APPLE__) && defined(__aarch64__)
     {
-        static int (*p_posix_spawnattr_set_4k_page_size_np)(const posix_spawnattr_t *);
         posix_spawnattr_t attr;
         posix_spawnattr_init( &attr );
         posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC );
-        if (!p_posix_spawnattr_set_4k_page_size_np)
-            p_posix_spawnattr_set_4k_page_size_np = dlsym( RTLD_DEFAULT, "posix_spawnattr_set_4k_page_size_np" );
-        if (p_posix_spawnattr_set_4k_page_size_np && use_4k_pages())
-            p_posix_spawnattr_set_4k_page_size_np( &attr );
         posix_spawn( NULL, argv[1], NULL, &attr, argv + 1, *_NSGetEnviron() );
         posix_spawnattr_destroy( &attr );
     }
